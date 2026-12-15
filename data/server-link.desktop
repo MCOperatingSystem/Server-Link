@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Server Link
+GenericName=Home server
+Comment=Use a home server on your network for AI, Minecraft servers and files
+Exec=server-link
+Icon=network-server
+Terminal=false
+Categories=Network;Utility;
+Keywords=server;nas;home;lan;ai;minecraft;files;

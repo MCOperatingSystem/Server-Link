@@ -1,0 +1,12 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Server Link: use a home server on this network (AI models, Minecraft servers, files)."""
+import os
+import sys
+
+here = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, here if os.path.isdir(os.path.join(here, "server_link")) else "/usr/lib/server-link")
+
+from server_link.client.app import main  # noqa: E402
+
+sys.exit(main())

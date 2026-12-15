@@ -1,0 +1,28 @@
+# Arch packages of Server Link (both from one build). Built by .github/workflows/build.yml
+# from the repository's files (SERVER_LINK_SRC).
+pkgbase=server-link
+pkgname=(server-link server-link-server)
+pkgver=0.1.0
+pkgrel=1
+arch=(any)
+url="https://github.com/MCOperatingSystem/Server-Link"
+license=(GPL-3.0-or-later)
+
+package_server-link() {
+    pkgdesc="Use a home server on your network for AI models, Minecraft servers and files"
+    depends=(python python-pyqt6 python-zeroconf systemd)
+    optdepends=('mcos-local-ai: run Local AI on the home server')
+    local src=${SERVER_LINK_SRC:-$startdir/../..}
+    "$src/packaging/install.sh" "$pkgdir" "$pkgver" client
+    install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+package_server-link-server() {
+    pkgdesc="Share this computer's AI models, Minecraft servers and folders with your other computers"
+    depends=(python python-pyqt6 python-zeroconf openssl systemd polkit)
+    optdepends=('mcos-local-ai: share AI models' 'mcos-server: share Minecraft servers')
+    install=server-link-server.install
+    local src=${SERVER_LINK_SRC:-$startdir/../..}
+    "$src/packaging/install.sh" "$pkgdir" "$pkgver" server
+    install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

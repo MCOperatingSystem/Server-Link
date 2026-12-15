@@ -1,0 +1,17 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Lets Server Link Server through the firewall (firewalld on MC OS/Fedora, ufw on
+# Ubuntu) when one is switched on: its port, and mDNS so the others can find it.
+# Run by the package when installed, and by the window's "let it through" button.
+if command -v firewall-cmd >/dev/null && [ "$(firewall-cmd --state 2>/dev/null)" = running ]; then
+    firewall-cmd --reload >/dev/null 2>&1   # (so it knows the new service file)
+    for s in server-link mdns; do
+        firewall-cmd --permanent --add-service=$s >/dev/null 2>&1
+        firewall-cmd --add-service=$s >/dev/null 2>&1
+    done
+fi
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow 47820:47839/tcp >/dev/null 2>&1
+    ufw allow 5353/udp >/dev/null 2>&1
+fi
+exit 0

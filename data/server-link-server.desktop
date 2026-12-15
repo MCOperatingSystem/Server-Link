@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Server Link Server
+GenericName=Home server sharing
+Comment=Share this computer's AI, Minecraft servers and folders with your other computers
+Exec=server-link-server
+Icon=network-server
+Terminal=false
+Categories=Network;Settings;
+Keywords=server;nas;home;lan;share;ai;minecraft;files;

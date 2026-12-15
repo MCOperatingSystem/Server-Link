@@ -1,0 +1,13 @@
+# Shares this computer with paired computers on the same network (Server Link Server).
+# Switched on in Server Link Server's window (or `server-link-server on`).
+[Unit]
+Description=Server Link Server (share this computer on the network)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/server-link-server --daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
