@@ -1,0 +1,145 @@
+# Tests Server Link and builds its two packages (server-link for the computers you use,
+# server-link-server for the home server), each as .rpm (MC OS, Fedora), .deb (Debian,
+# Ubuntu) and Arch package. Every merge to main publishes all six as a new release by itself: the newest
+# release's version with its last number raised (v0.1.0 -> v0.1.1). To start a bigger
+# version, make that release on GitHub's Releases page (e.g. v0.2.0); the packages are
+# added to it. The MCOS Store lists both apps from these releases (see mcos-store.json).
+
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+# merges to main are released one after another, so two never get the same version
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            version=${GITHUB_REF_NAME#v}
+          elif [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/main ]]; then
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' |
+                     grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -1)
+            latest=${latest:-0.0.0}
+            version=${latest%.*}.$(( ${latest##*.} + 1 ))
+          else
+            version=0.0.$(date -u +%Y%m%d%H%M)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version"
+
+  rpm:
+    needs: version
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: dnf -y install rpm-build rpmdevtools desktop-file-utils systemd-rpm-macros python3 python3-pyqt6 python3-zeroconf openssl mesa-libEGL libxkbcommon
+      - name: Test
+        run: |
+          bash -n packaging/install.sh packaging/debian/build-deb.sh packaging/mcos-build.sh data/open-firewall
+          python3 -c "import json; json.load(open('mcos-build.json')); json.load(open('mcos-store.json'))"
+          python3 -m py_compile src/server-link src/server-link-agent src/server-link-server src/server_link/*.py src/server_link/*/*.py
+          python3 -m unittest discover -s tests -v
+          # every module loads (the windows too)
+          cd src && QT_QPA_PLATFORM=offscreen python3 -c "import server_link.client.app, server_link.server.window"
+      - name: Build the .rpm
+        run: |
+          version=${{ needs.version.outputs.version }}
+          rpmdev-setuptree
+          tar --exclude=./.git --exclude=./out --transform "s|^\.|server-link-$version|" \
+              -czf ~/rpmbuild/SOURCES/server-link-$version.tar.gz .
+          rpmbuild -bb --define "app_version $version" packaging/server-link.spec
+          mkdir -p out && cp ~/rpmbuild/RPMS/noarch/*.rpm out/
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-link-rpm
+          path: out/*.rpm
+
+  arch:
+    needs: version
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Arch package
+        run: |
+          pacman -Syu --noconfirm --needed base-devel
+          version=${{ needs.version.outputs.version }}
+          useradd -m builder
+          mkdir /tmp/pkg && cp packaging/arch/PKGBUILD packaging/arch/*.install /tmp/pkg/
+          sed -i "s/^pkgver=.*/pkgver=$version/" /tmp/pkg/PKGBUILD
+          chown -R builder /tmp/pkg
+          # nodeps: python-pyqt6 etc. are only needed to run it, not to pack it
+          su builder -c "cd /tmp/pkg && SERVER_LINK_SRC='$PWD' makepkg --nodeps --noconfirm"
+          mkdir -p out && cp /tmp/pkg/*.pkg.tar.zst out/
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-link-arch
+          path: out/*.pkg.tar.zst
+
+  deb:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the .deb
+        run: |
+          version=${{ needs.version.outputs.version }}
+          packaging/debian/build-deb.sh "$version"
+          for f in out/*.deb; do dpkg-deb -I "$f"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-link-deb
+          path: out/*.deb
+
+  release:
+    if: github.event_name == 'push'
+    needs: [version, rpm, arch, deb]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l out
+          # both packages, all three kinds
+          test "$(ls out | wc -l)" -eq 6
+          tag=v${{ needs.version.outputs.version }}
+          # a release made on GitHub's Releases page already exists: add the packages to it
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" out/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            # (the tag is made by GitHub's own token, which doesn't start this workflow again)
+            gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Server Link $tag" --generate-notes --latest
+          fi

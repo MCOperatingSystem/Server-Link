@@ -1,0 +1,13 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Server Link's background part (server-link-agent.service): makes the paired home
+servers' AI and folders reachable on this computer."""
+import os
+import sys
+
+here = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, here if os.path.isdir(os.path.join(here, "server_link")) else "/usr/lib/server-link")
+
+from server_link.client.agent import main  # noqa: E402
+
+sys.exit(main())
