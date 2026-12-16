@@ -52,11 +52,13 @@ double-click empty space to add, Delete to remove, Ctrl+A picks all, Ctrl+L tidi
 
 ## Windows and Android
 
-- **Windows**: `server-link-VERSION-windows-setup.exe` from the release. It starts Server Link's
+- **Windows**: `server-link-VERSION-windows-setup.exe` from the release. (Windows may say it
+  "protected your PC" because the installer isn't signed: click **More info**, then **Run anyway**.) It starts Server Link's
   service when you sign in, lets it through the firewall for machines on the same network, and brings
   ffmpeg along. Virtual machines need QEMU for Windows installed; the virtual camera and
   app sound aren't on Windows.
-- **Android**: `server-link-VERSION.apk` from the release. Join with the network code; the
+- **Android**: `server-link-VERSION.apk` from the release (the phone asks once to allow installing
+  apps from the browser or file manager). Join with the network code; the
   phone gets text and file channels, MCOS Messenger and notifications, and live video and
   sound: tap a live channel to watch or listen, or to send the phone's camera or microphone
   (only while that screen is open; hold the phone sideways for the camera). Make sure the

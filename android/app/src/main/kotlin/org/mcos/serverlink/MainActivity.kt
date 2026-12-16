@@ -66,7 +66,28 @@ class MainActivity : Activity() {
             } else buildJoin()
             invalidateOptionsMenu()
         }
-        if (joined) fillNetwork()
+        if (joined) {
+            fillNetwork()
+            askBackground()
+        }
+    }
+
+    /** Once: lets the phone keep Server Link running, or messages only arrive while it's open. */
+    private fun askBackground() {
+        val pm = getSystemService(android.os.PowerManager::class.java) ?: return
+        val s = app.node.settings()
+        if (pm.isIgnoringBatteryOptimizations(packageName) || s["asked_battery"] == true) return
+        s["asked_battery"] = true
+        app.node.saveSettings(s)
+        AlertDialog.Builder(this).setTitle("Get messages when the app is closed?")
+            .setMessage("Your phone may stop Server Link in the background to save battery. Then messages and files only arrive while it's open. Allow it to keep running?")
+            .setPositiveButton("Allow") { _, _ ->
+                try {
+                    startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:$packageName")))
+                } catch (e: Exception) {
+                }
+            }.setNegativeButton("Not now", null).show()
     }
 
     // ------------------------------------------------------------------ joining
@@ -78,7 +99,9 @@ class MainActivity : Activity() {
         col.add(text("Join your home network. The network's admin finds its code in Server Link on their computer."))
         val name = EditText(this).apply {
             hint = "This phone's name (like \"Anna's phone\")"
-            setText(app.node.name.takeIf { it != "Phone" } ?: Build.MODEL ?: "")
+            setText(app.node.name.takeIf { it != "Phone" }
+                ?: android.provider.Settings.Global.getString(contentResolver, "device_name")?.takeIf { it.isNotBlank() }
+                ?: Build.MODEL ?: "")
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
         }
         col.add(name)

@@ -39,7 +39,12 @@ class NewVm(QDialog):
         row.addWidget(pick)
         form.addRow("ISO", row)
         self.disk = QSpinBox(minimum=4, maximum=4000, value=40, suffix=" GB")
-        self.ram = QDoubleSpinBox(minimum=0.5, maximum=512, value=4, singleStep=1, decimals=1, suffix=" GB")
+        total = osdep.total_ram_gb()
+        most = max(0.5, round(total - 1.5, 1)) if total else 512  # (the computer itself keeps some)
+        self.ram = QDoubleSpinBox(minimum=0.5, maximum=most, value=min(4, max(0.5, round(total / 2, 1)) if total else 4),
+                                  singleStep=1, decimals=1, suffix=" GB")
+        if total:
+            self.ram.setToolTip(f"This computer has {total:.0f} GB; it keeps some for itself.")
         self.cpus = QSpinBox(minimum=1, maximum=max(1, os.cpu_count() or 1), value=min(2, os.cpu_count() or 1))
         form.addRow("Hard disk", self.disk)
         form.addRow("Memory", self.ram)

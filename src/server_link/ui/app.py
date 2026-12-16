@@ -118,7 +118,7 @@ class JoinDialog(QDialog):
         self.setMinimumWidth(440)
         lay = QVBoxLayout(self)
         lay.addWidget(label(f"Type <b>{html(netname)}</b>'s network code. The network's admin finds it in "
-                            "Server Link, at the top of the Network tab."))
+                            "Server Link, at the top right of its window."))
         self.code = QLineEdit()
         self.code.setPlaceholderText("XXXXX-XXXXX")
         self.code.setStyleSheet("font-size: 18pt; font-family: monospace;")
@@ -176,7 +176,8 @@ class Welcome(QWidget):
         c.addWidget(by_address, 0, Qt.AlignmentFlag.AlignLeft)
         lay.addWidget(frame)
         frame, c = card("Make a new network")
-        c.addWidget(label("You'll be its admin: you decide which machine may use what on which.", "muted"))
+        c.addWidget(label("Only one person at home does this. If someone already made a network, join theirs "
+                          "above instead. You'll be its admin: you decide which machine may use what.", "muted"))
         row = QHBoxLayout()
         self.netname = QLineEdit(f"{state.nice_hostname()}'s network")
         create = QPushButton("Make the network")
@@ -238,6 +239,10 @@ class Welcome(QWidget):
             return
         state.create(name)
         self.window.show_network()
+
+
+REMOTE_NOTE = ("Its screen opens here in a window in a few seconds; click in it to use the server. If the server's "
+               "desktop is Wayland, someone at it has to allow screen sharing there once.")
 
 
 def lan_address():
@@ -329,7 +334,7 @@ class Side(QWidget):
                     name = plan["members"].get(who, {}).get("name") or "another computer"
                     self.lay.addWidget(label(f"Remote desktop is open on {html(name)}.", "muted"))
                     rd = QPushButton("Remote desktop here instead")
-                    rd.clicked.connect(lambda: self.page.change(remote.start, did))
+                    rd.clicked.connect(lambda: self.page.change(remote.start, did, done=REMOTE_NOTE))
                     self.lay.addWidget(rd)
                     end = QPushButton("Stop remote desktop")
                     end.clicked.connect(lambda: self.page.change(remote.stop, did))
@@ -345,7 +350,7 @@ class Side(QWidget):
                 else:
                     rd = QPushButton("Remote desktop")
                     rd.setToolTip("See its screen and use it with your mouse and keyboard (on the home network).")
-                    rd.clicked.connect(lambda: self.page.change(remote.start, did))
+                    rd.clicked.connect(lambda: self.page.change(remote.start, did, done=REMOTE_NOTE))
                     self.lay.addWidget(rd)
             if state.is_creator() and did != plan["admin"] and (m.get("kind") != "phone" or did in state.admins(plan)):
                 is_adm = did in state.admins(plan)
@@ -746,13 +751,13 @@ class NetworkPage(QWidget):
         self.tick()
         self.ask()
 
-    def change(self, fn, *args, **kw):
+    def change(self, fn, *args, done=None, **kw):
         try:
             fn(*args, **kw)
         except admin.AdminError as e:
             self.status.setText(red(str(e)))
             return
-        self.status.setText("Saved. It reaches the other machines in a few seconds.")
+        self.status.setText(done or "Saved. It reaches the other machines in a few seconds.")
         self.tick()
 
     def look_inside(self, did):
@@ -762,6 +767,29 @@ class NetworkPage(QWidget):
         d = SuggestDialog(self, did)
         if d.exec():
             self.status.setText(f"Suggested. {html(self.plan['members'][did]['name'])} decides what to do with it.")
+
+    def next_step(self):
+        """A line on what to do next, while the network is new."""
+        from ..node import messenger
+        members = self.plan.get("members", {})
+        mine = state.channels_for(self.plan, self.me)
+        if self.admin and len(members) == 1:
+            hint = ("<b>Next:</b> install Server Link on the other computers and phones, open it there and pick "
+                    "<b>Join</b>, then type the network code shown at the top right.")
+        elif self.admin and not self.plan.get("channels") and not messenger.on_for_network(self.plan):
+            hint = ("<b>Next:</b> to chat, turn on Messenger in its tab. To send video, sound, files or text "
+                    "between two machines, click a machine's <b>New channel</b> dot.")
+        elif not self.admin and not mine:
+            hint = ("You're in the network. The admin decides what this computer is connected to; "
+                    "nothing is shared until they do.")
+        else:
+            hint = ""
+        cur = self.status.text()
+        if hint and (not cur or cur == getattr(self, "hint", None)):
+            self.status.setText(hint)
+        elif not hint and cur and cur == getattr(self, "hint", None):
+            self.status.setText("")
+        self.hint = hint
 
     def tick(self):
         net = state.network()
@@ -784,6 +812,7 @@ class NetworkPage(QWidget):
             self.build_menu()
             self.view.load(self.plan, self.info, self.me, self.admin)
             self.side.show_pick(*(self.view.picked_now() or ("", None)))
+            self.next_step()
         waiting = state.suggestion_state(net) == "waiting"
         self.tabs.setTabText(1, "This computer (suggestion waiting)" if waiting else "This computer")
         self.here.refresh()
