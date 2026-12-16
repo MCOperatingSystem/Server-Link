@@ -21,49 +21,20 @@ CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"   # no 0/O or 1/I mix-ups
 CODE_LENGTH = 10
 CODE_TRIES = 5
 LOCK_MINUTES = 10
-# on each machine, only for its own apps (127.0.0.1):
-AI_PORT = int(os.environ.get("SERVER_LINK_AI_PORT") or 11436)            # Local AI on another machine
-FILES_FIRST_PORT = int(os.environ.get("SERVER_LINK_FILES_PORT") or 47840)  # other machines' folders (WebDAV)
+# on each machine, only for its own apps (127.0.0.1): where inside nodes plug into channels
+CHANNEL_PORT = int(os.environ.get("SERVER_LINK_CHANNEL_PORT") or 47850)
 
-# What one machine can let another use. "options" are the admin's choices on each wire.
-SERVICES = {
-    "text": {"label": "Text", "color": "#e07b20", "options": {},
-             "help": "Send text messages to it"},
-    "files": {"label": "Files", "color": "#2f7fd6",
-              "options": {"send": True, "browse": "read"},
-              "help": "Send files to it, and open its shared folders"},
-    "screen": {"label": "Screen", "color": "#d6486e", "options": {}, "later": True,
-               "help": "See its screen"},
-    "input": {"label": "Mouse & keyboard", "color": "#8c8c8c", "options": {}, "later": True,
-              "help": "Use its mouse and keyboard"},
-    "sound": {"label": "Sound", "color": "#2878d2", "options": {}, "later": True,
-              "help": "Hear its sound or microphone"},
-    "video": {"label": "Video", "color": "#c8508c", "options": {}, "later": True,
-              "help": "See its camera"},
-    "ai": {"label": "AI", "color": "#a05ad2", "options": {},
-           "help": "Run Local AI's models on it"},
-    "minecraft": {"label": "Minecraft", "color": "#3aa845", "options": {"control": True},
-                  "help": "See its Minecraft servers (and start or stop them)"},
-    "vm": {"label": "Virtual computers", "color": "#e1761f", "options": {}, "servers_only": True, "later": True,
-           "help": "Open a virtual computer on it (servers only)"},
+# What travels between machines. The admin makes channels (any number of each kind
+# between any two machines, one way or both ways); what a channel is plugged into on a
+# machine is that machine's own inside setup.
+CHANNEL_TYPES = {
+    "text": {"label": "Text", "color": "#e07b20"},
+    "files": {"label": "Files", "color": "#2f7fd6"},
+    "video": {"label": "Live video", "color": "#c8508c"},
+    "audio": {"label": "Live audio", "color": "#3aa845"},
 }
 
 KINDS = {"pc": "Computer", "server": "Server", "phone": "Phone"}
-
-# Rule nodes the admin can put on a wire (in a chain). They only ever narrow a wire.
-RULES = {
-    "time": {"label": "Time window", "color": "#c9a227",
-             "options": {"days": [0, 1, 2, 3, 4, 5, 6], "start": "08:00", "end": "22:00"},
-             "help": "Only works on these days, between these times (the receiving machine's clock)"},
-    "size": {"label": "Size limit", "color": "#c9a227", "options": {"gb": 5}, "for": ["files"],
-             "help": "At most this much in files from this sender"},
-    "expires": {"label": "Expires", "color": "#c9a227", "options": {"date": ""},
-                "help": "Stops working after this day"},
-    "ask": {"label": "Always ask first", "color": "#c9a227", "options": {},
-            "help": "Needs a yes at the receiving machine, even when it accepts changes by itself"},
-    "readonly": {"label": "Look only", "color": "#c9a227", "options": {}, "for": ["files", "minecraft"],
-                 "help": "Files: open folders but not change them or send. Minecraft: no start or stop"},
-}
 
 
 def new_code():

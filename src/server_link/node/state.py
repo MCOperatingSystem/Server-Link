@@ -5,17 +5,20 @@
   identity.json   this machine's key (and its certificate while not in a network)
   network.json    the network: its certificate, this machine's certificate, the plan signed
                   by the admin (and, on the admin's machine only, the network's key and code)
-  settings.json   what the person at this machine allows (their veto and limits)
-  approvals.json  this machine's answer to each wire that ends at it
-  ports.json      which local port shows which machine's folders
+  settings.json   the person's choices (auto-accept)
+  setup.json      this machine's inside setup: what its channels are plugged into, which
+                  parts are locked, and what it did with the admin's suggestions
+  local-token     the secret this machine's own apps show to plug into channels
 
 The plan (signed by the admin):
   {"network": {"id", "name"}, "version", "admin": DEVICE, "deleted": false,
    "members": {DEVICE: {"name", "kind", "x", "y"}},
-   "links": {ID: {"from": DEVICE, "to": DEVICE, "service", "options"}},
-   "managed": {DEVICE: SETTINGS}}          (servers: their settings, set by the admin)
-A wire goes one way: "from" may use that service on "to". Only the admin adds or widens
-wires; the person at "to" can only refuse them or limit them on their own machine."""
+   "channels": {ID: {"type", "a": DEVICE, "b": DEVICE, "both": bool, "name"}},
+   "suggestions": {DEVICE: {"id", "setup"}}}
+A channel goes from a to b, or both ways when "both". The admin makes channels and may
+suggest any machine's inside setup; the machine decides: a server takes suggestions by
+itself, a computer with auto-accept on takes them at once (and can change them after),
+otherwise the person accepts, declines or just looks. Locked parts are never touched."""
 
 import hashlib
 import os
@@ -24,12 +27,9 @@ import socket
 import time
 
 from .. import crypto, paths, protocol, store
+from . import setup as setups
 
-DEFAULT_SETTINGS = {"auto_accept": True,
-                    "allow": {s: True for s in protocol.SERVICES},
-                    "inbox_limit_gb": 20,
-                    "folders": [],
-                    "ai_from": None}
+DEFAULT_SETTINGS = {"auto_accept": True}
 
 
 def _p(name):
@@ -63,20 +63,10 @@ def kind():
 
 
 def settings():
-    """What this machine allows. A server's come from the network admin."""
     s = dict(DEFAULT_SETTINGS)
-    s["allow"] = dict(DEFAULT_SETTINGS["allow"])
-    s["folders"] = [{"name": "Shared", "path": os.path.join(os.path.expanduser("~"), "Shared")}]
-    mine = store.load(_p("settings.json"), {})
-    s.update({k: v for k, v in mine.items() if k in s})
+    s.update({k: v for k, v in store.load(_p("settings.json"), {}).items() if k in s})
     if kind() == "server":
-        net = network()
-        managed = ((net or {}).get("plan") or {}).get("managed", {}).get(identity()["device"]) or {}
-        local_only = {k: s[k] for k in ("ai_from",)}
-        s.update({k: v for k, v in managed.items() if k in s})
-        s.update(local_only)
         s["auto_accept"] = True  # (the admin decides for a server)
-    s["allow"] = {k: bool(s.get("allow", {}).get(k, True)) for k in protocol.SERVICES}
     return s
 
 
@@ -86,19 +76,19 @@ def save_settings(new):
     store.save(_p("settings.json"), mine)
 
 
-def folders(s=None):
-    """{name: folder} this machine shares (the default one is made when missing)."""
-    s = s or settings()
-    out = {}
-    default = os.path.join(os.path.expanduser("~"), "Shared")
-    for f in s.get("folders") or []:
-        name, path = (f.get("name") or "").strip(), os.path.expanduser(f.get("path") or "")
-        if not name or not path or "/" in name:
-            continue
-        if path == default:
-            os.makedirs(path, exist_ok=True)
-        out[name] = path
-    return out
+def local_token():
+    """What this machine's own apps show to plug into channels (only this user can read it)."""
+    path = _p("local-token")
+    try:
+        with open(path) as f:
+            tok = f.read().strip()
+        if tok:
+            return tok
+    except OSError:
+        pass
+    tok = secrets.token_hex(24)
+    store.save_text(path, tok, private=True)
+    return tok
 
 
 # ------------------------------------------------------------------ the network
@@ -114,7 +104,7 @@ def save_network(net):
 
 
 def leave():
-    for name in ("network.json", "approvals.json", "ports.json"):
+    for name in ("network.json",):
         try:
             os.remove(_p(name))
         except OSError:
@@ -126,7 +116,7 @@ def network_stamp():
 
 
 def stamps():
-    return tuple(store.mtime(_p(n)) for n in ("network.json", "settings.json", "approvals.json"))
+    return tuple(store.mtime(_p(n)) for n in ("network.json", "settings.json", "setup.json"))
 
 
 def is_admin(net=None):
@@ -141,7 +131,7 @@ def create(name):
     did, cert = crypto.issue(ca_key, ca_cert, crypto.public_pem(crypto.load_key(ident["key"])))
     plan = {"network": {"id": secrets.token_hex(8), "name": name[:60]}, "version": 1, "admin": did,
             "deleted": False, "members": {did: {"name": nice_hostname(), "kind": kind(), "x": 0, "y": 0}},
-            "links": {}, "managed": {}}
+            "channels": {}, "suggestions": {}}
     net = {"ca": crypto.cert_pem(ca_cert), "cert": crypto.cert_pem(cert), "ca_key": crypto.key_pem(ca_key),
            "code": protocol.new_code(), "plan": plan}
     net["signature"] = crypto.sign(ca_key, plan)
@@ -179,211 +169,108 @@ def adopt(plan, signature):
     return True
 
 
-# ------------------------------------------------------------------ wires and approvals
+# ------------------------------------------------------------------ channels
 
-def link_hash(link):
-    rules = [{k: r.get(k) for k in ("type", "options")} for r in link.get("rules") or []]
-    data = {k: link.get(k) for k in ("from", "to", "service", "options")}
-    data["rules"] = rules
-    return hashlib.sha256(crypto.canonical(data)).hexdigest()[:16]
+def channel(cid, net=None):
+    net = net or network()
+    return ((net or {}).get("plan") or {}).get("channels", {}).get(cid)
 
 
-def rules_of(link, kind_=None):
-    return [r for r in link.get("rules") or [] if not kind_ or r.get("type") == kind_]
-
-
-def effective_options(link):
-    """The wire's options after its rules (rules only narrow)."""
-    opts = dict(protocol.SERVICES[link["service"]]["options"], **(link.get("options") or {}))
-    if rules_of(link, "readonly"):
-        if link["service"] == "files":
-            opts["send"] = False
-            if opts.get("browse") == "write":
-                opts["browse"] = "read"
-        if link["service"] == "minecraft":
-            opts["control"] = False
-    return opts
-
-
-def size_limit(link):
-    """Bytes this sender may have here (its Size limit rules), or None."""
-    gbs = [float((r.get("options") or {}).get("gb") or 0) for r in rules_of(link, "size")]
-    return int(min(gbs) * 1024 ** 3) if gbs else None
-
-
-def rules_ok(link, now=None):
-    """(True, "") when the wire's time rules let it work right now, else (False, why)."""
-    now = time.localtime(now)
-    for r in link.get("rules") or []:
-        o = r.get("options") or {}
-        if r.get("type") == "expires" and o.get("date"):
-            if time.strftime("%Y-%m-%d", now) > str(o["date"]):
-                return False, f"This permission ended on {o['date']}."
-        if r.get("type") == "time":
-            days = o.get("days") or list(range(7))
-            hm = time.strftime("%H:%M", now)
-            start, end = str(o.get("start") or "00:00"), str(o.get("end") or "24:00")
-            inside = start <= hm < end if start <= end else (hm >= start or hm < end)
-            if now.tm_wday not in days or not inside:
-                return False, f"This only works {_days(days)} between {start} and {end}."
-    return True, ""
-
-
-def _days(days):
-    names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    return "every day" if len(days) == 7 else "on " + ", ".join(names[d] for d in sorted(days))
-
-
-def approvals():
-    return store.load(_p("approvals.json"), {})
-
-
-def answer(link_id, approved):
-    """The person at this machine approves or refuses a wire that ends here."""
-    net = network()
-    link = (net or {}).get("plan", {}).get("links", {}).get(link_id)
-    if not link:
-        return
-    a = approvals()
-    a[link_id] = {"hash": link_hash(link), "state": "approved" if approved else "refused", "time": time.time()}
-    store.save(_p("approvals.json"), a)
-
-
-def link_state(link_id, link, s=None, a=None, me=None):
-    """At the machine the wire ends at: "approved", "waiting", "refused" or "blocked"
-    (this machine doesn't share that at all)."""
-    s = s or settings()
-    me = me or identity()["device"]
-    if link.get("to") != me:
+def may_send(device, cid, net=None):
+    """True when DEVICE may send into channel CID (and to whom)."""
+    ch = channel(cid, net)
+    if not ch:
         return None
-    if not s["allow"].get(link["service"], True):
-        return "blocked"
-    if link["service"] == "vm" and kind() != "server":
-        return "blocked"
-    a = approvals() if a is None else a
-    mine = a.get(link_id)
-    ask = bool(rules_of(link, "ask")) and kind() != "server"
-    if mine and mine.get("hash") == link_hash(link) and not (ask and mine.get("auto")):
-        return mine["state"]
-    return "approved" if s["auto_accept"] and not ask else "waiting"
-
-
-def record_auto():
-    """Wires this machine took by itself (auto-accept) are written down as approved, so
-    turning auto-accept off later doesn't take back what was already allowed."""
-    net = network()
-    if not net:
-        return
-    s = settings()
-    if not s["auto_accept"]:
-        return
-    a, me, changed = approvals(), identity()["device"], False
-    for lid, link in net["plan"]["links"].items():
-        if link.get("to") == me and link_state(lid, link, s, a, me) == "approved":
-            if (a.get(lid) or {}).get("hash") != link_hash(link):
-                a[lid] = {"hash": link_hash(link), "state": "approved", "time": time.time(), "auto": True}
-                changed = True
-    for lid in [k for k in a if k not in net["plan"]["links"]]:
-        a.pop(lid)
-        changed = True
-    if changed:
-        store.save(_p("approvals.json"), a)
-
-
-def my_states():
-    net = network()
-    if not net:
-        return {}
-    s, a, me = settings(), approvals(), identity()["device"]
-    return {lid: link_state(lid, link, s, a, me) for lid, link in net["plan"]["links"].items()
-            if link.get("to") == me}
-
-
-def allowed(from_device, service, now=None):
-    """The approved wire that lets from_device use service on this machine right now
-    (its rules allowing), or None."""
-    net = network()
-    if not net:
-        return None
-    s, a, me = settings(), approvals(), identity()["device"]
-    for lid, link in net["plan"]["links"].items():
-        if link.get("from") == from_device and link.get("to") == me and link.get("service") == service:
-            if link_state(lid, link, s, a, me) == "approved" and rules_ok(link, now)[0]:
-                return link
+    if device == ch["a"]:
+        return ch["b"]
+    if device == ch["b"] and ch.get("both"):
+        return ch["a"]
     return None
 
 
-def why_not(from_device, service):
-    """Plain words for why from_device can't use service here right now."""
-    net = network()
+def my_channels(net=None):
+    """{ID: channel + "other", "send", "receive"} of the channels that touch this machine."""
+    net = net or network()
     me = identity()["device"]
-    for lid, link in (net or {}).get("plan", {}).get("links", {}).items():
-        if link.get("from") == from_device and link.get("to") == me and link.get("service") == service:
-            st = link_state(lid, link)
-            if st == "waiting":
-                return "This machine's person hasn't said yes to that yet."
-            if st == "refused":
-                return "This machine's person said no to that."
-            if st == "blocked":
-                return "This machine doesn't share that."
-            ok, why = rules_ok(link)
-            if not ok:
-                return why
-    return None
+    out = {}
+    for cid, ch in ((net or {}).get("plan") or {}).get("channels", {}).items():
+        if me not in (ch["a"], ch["b"]):
+            continue
+        mine_a = me == ch["a"]
+        out[cid] = dict(ch, other=ch["b"] if mine_a else ch["a"],
+                        send=mine_a or bool(ch.get("both")), receive=(not mine_a) or bool(ch.get("both")))
+    return out
 
 
-def usable(service):
-    """{device: link} of the machines this one may use service on (wires from here)."""
-    net = network()
-    if not net:
-        return {}
-    me = identity()["device"]
-    return {link["to"]: link for link in net["plan"]["links"].values()
-            if link.get("from") == me and link.get("service") == service}
+def channel_label(ch, plan=None):
+    t = protocol.CHANNEL_TYPES.get(ch.get("type"), {}).get("label", ch.get("type"))
+    return (ch.get("name") or t)
 
 
-# ------------------------------------------------------------------ local ports for other machines' folders
+# ------------------------------------------------------------------ the inside setup
 
-def ports():
-    """{device: port} for every machine whose folders this one may open (stable)."""
-    saved = store.load(_p("ports.json"), {})
-    want = usable("files")
-    changed = False
-    for did in list(saved):
-        if did not in want:
-            saved.pop(did)
-            changed = True
-    for did in want:
-        if did not in saved:
-            port = protocol.FILES_FIRST_PORT
-            while port in saved.values():
-                port += 1
-            saved[did] = port
-            changed = True
-    if changed:
-        store.save(_p("ports.json"), saved)
-    return saved
+def setup_state():
+    """{"setup", "locks": [node ids], "answered": {suggestion id: "applied"|"declined"},
+    "applied": suggestion id or None}"""
+    st = store.load(_p("setup.json"), {})
+    st.setdefault("setup", setups.empty())
+    st.setdefault("locks", [])
+    st.setdefault("answered", {})
+    st.setdefault("applied", None)
+    return st
 
 
-def inbox_used():
-    total = 0
-    for root, _dirs, files in os.walk(paths.received()):
-        for f in files:
-            try:
-                total += os.lstat(os.path.join(root, f)).st_size
-            except OSError:
-                pass
-    return total
+def save_setup_state(st):
+    store.save(_p("setup.json"), st)
 
 
-# ------------------------------------------------------------------ text messages
+def save_setup(setup=None, locks=None):
+    """The person changed their own setup (or locks)."""
+    st = setup_state()
+    if setup is not None:
+        st["setup"] = setups.clean(setup)
+    if locks is not None:
+        st["locks"] = sorted(set(locks))
+    save_setup_state(st)
 
-def messages():
-    return store.load(_p("messages.json"), [])
+
+def suggestion(net=None):
+    """The admin's suggestion for this machine, or None."""
+    net = net or network()
+    return ((net or {}).get("plan") or {}).get("suggestions", {}).get(identity()["device"])
 
 
-def add_message(other, text, sent):
-    """Keeps the last 2000 messages ({"with", "text", "sent", "time"})."""
-    m = messages()
-    m.append({"with": other, "text": text, "sent": bool(sent), "time": time.time()})
-    store.save(_p("messages.json"), m[-2000:])
+def suggestion_state(net=None):
+    """"none", "applied", "declined" or "waiting" (for the person's answer)."""
+    sug = suggestion(net)
+    if not sug:
+        return "none"
+    return setup_state()["answered"].get(sug["id"], "waiting")
+
+
+def answer_suggestion(yes, net=None):
+    sug = suggestion(net)
+    if not sug:
+        return False
+    st = setup_state()
+    if yes:
+        types = {c: ch["type"] for c, ch in ((net or network() or {}).get("plan") or {}).get("channels", {}).items()}
+        st["setup"] = setups.merge(st["setup"], sug["setup"], st["locks"], types)
+        st["applied"] = sug["id"]
+    st["answered"][sug["id"]] = "applied" if yes else "declined"
+    save_setup_state(st)
+    return True
+
+
+def auto_apply(net=None):
+    """Servers and machines with auto-accept on take a new suggestion by themselves."""
+    if suggestion_state(net) == "waiting" and settings()["auto_accept"]:
+        return answer_suggestion(True, net)
+    return False
+
+
+def describe_setup():
+    """What the admin may see of this machine's inside."""
+    st = setup_state()
+    return {"setup": st["setup"], "locks": st["locks"], "suggestion": suggestion_state(),
+            "auto_accept": settings()["auto_accept"], "kind": kind()}

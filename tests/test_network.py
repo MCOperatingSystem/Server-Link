@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A whole network on this computer: three machines (each its own home folder and its own
-background service): an admin PC, a sister's PC and a server. Creating, joining with the
-code, wires one way only, the person's veto and limits, the admin running the server,
-files, AI and Minecraft through the wires, removing a machine."""
+background service): the admin's PC, a sister's PC and a server. Creating, joining with
+the code, channels one way and both ways, each machine's own inside setup deciding what
+flows, the admin's suggestions (server takes them, auto-accept takes them, otherwise the
+person answers), locks, text into a chat, files into a folder with a limit, a live stream
+through the local port, removing a machine."""
 
-import http.client
-import http.server
 import json
 import os
 import shutil
@@ -20,6 +20,7 @@ import unittest
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 SRC = os.path.join(ROOT, "src")
 TMP = tempfile.mkdtemp(prefix="server-link-net-")
+sys.path.insert(0, SRC)
 
 
 def free_port():
@@ -28,77 +29,21 @@ def free_port():
         return s.getsockname()[1]
 
 
-class FakeOllama(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
-
-    def do_GET(self):
-        body = json.dumps({"version": "0.99", "who": self.server.who}).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.send_response(200)
-        self.end_headers()
-        for word in ("Done", " by ", self.server.who):
-            self.wfile.write(json.dumps({"message": {"content": word}, "model": data["model"]}).encode() + b"\n")
-        self.wfile.write(b'{"done": true}\n')
-
-
-def fake_local_ai(home, who):
-    port = free_port()
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), FakeOllama)
-    srv.who = who
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    pkg = os.path.join(home, "lib", "local-ai", "mcos_local_ai")
-    os.makedirs(pkg)
-    open(os.path.join(pkg, "__init__.py"), "w").close()
-    with open(os.path.join(pkg, "ollama.py"), "w") as f:
-        f.write(f"HOST = '127.0.0.1:{port}'\ndef running():\n    return '0.99'\n"
-                "def start(progress=None, amd=False):\n    pass\n")
-    with open(os.path.join(pkg, "hardware.py"), "w") as f:
-        f.write("from dataclasses import dataclass, field\n@dataclass\nclass Specs:\n    ram_total: int = 32\n"
-                "    cpu_flags: set = field(default_factory=set)\n    gpus: list = field(default_factory=list)\n"
-                "def detect(disk_path=None):\n    return Specs()\n")
-    return os.path.dirname(pkg)
-
-
-def fake_mcos_server(home):
-    pkg = os.path.join(home, "lib", "mcos-server", "mcos_server")
-    os.makedirs(pkg)
-    open(os.path.join(pkg, "__init__.py"), "w").close()
-    with open(os.path.join(pkg, "players.py"), "w") as f:
-        f.write("def online(s):\n    return []\n")
-    with open(os.path.join(pkg, "servers.py"), "w") as f:
-        f.write("import os\nFLAG = os.path.expanduser('~/mc-on')\n"
-                "class S:\n    id = 'survival'\n    name = 'Survival'\n    kind = 'paper'\n    mc = '1.21.11'\n"
-                "    port = 25565\n    cfg = {'eula': True}\n"
-                "    def state(self):\n        return 'running' if os.path.exists(FLAG) else 'stopped'\n"
-                "    def properties(self):\n        return {}\n"
-                "    def start(self):\n        open(FLAG, 'w').close()\n"
-                "    def stop(self):\n        os.remove(FLAG)\n"
-                "def all_servers():\n    return [S()]\n")
-    return os.path.dirname(pkg)
-
-
 class Machine:
     def __init__(self, name, server=False):
         self.name = name
         self.home = os.path.join(TMP, name)
         os.makedirs(self.home)
         self.port = free_port()
+        self.chan_port = free_port()
         self.env = dict(os.environ, HOME=self.home, USER=name, XDG_CONFIG_HOME=os.path.join(self.home, ".config"),
                         XDG_STATE_HOME=os.path.join(self.home, ".local/state"),
                         XDG_DATA_HOME=os.path.join(self.home, ".local/share"),
-                        SERVER_LINK_PORT=str(self.port), SERVER_LINK_NAME=name.title(), SERVER_LINK_AI_PORT=str(free_port()),
-                        SERVER_LINK_FILES_PORT=str(free_port()), SERVER_LINK_NO_DISCOVERY="1",
-                        SERVER_LINK_TICK="0.3", MCOS_BLOCK_DIR=os.path.join(self.home, "blocked"),
+                        SERVER_LINK_PORT=str(self.port), SERVER_LINK_NAME=name.title(),
+                        SERVER_LINK_CHANNEL_PORT=str(self.chan_port), SERVER_LINK_NO_DISCOVERY="1",
+                        SERVER_LINK_TICK="0.3",
                         SERVER_LINK_SERVER_MARK=os.path.join(self.home, "server-mark" if server else "no-mark"),
-                        SERVER_LINK_LOCAL_AI_LIB=fake_local_ai(self.home, name),
-                        SERVER_LINK_MCOS_SERVER_LIB=fake_mcos_server(self.home), PYTHONPATH=SRC)
+                        PYTHONPATH=SRC)
         if server:
             open(os.path.join(self.home, "server-mark"), "w").close()
         self.device = self.py("from server_link.node import state; print(state.identity()['device'])").strip()
@@ -126,18 +71,29 @@ class Machine:
             json.dump(found, f)
 
     def state(self, expr):
-        return json.loads(self.py(f"import json\nfrom server_link.node import state\nprint(json.dumps({expr}))"))
+        return json.loads(self.py(f"import json\nfrom server_link.node import state, setup\nprint(json.dumps({expr}))"))
 
-    def local(self, method, path, port, body=None, headers=None):
-        c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
-        c.request(method, path, body=body, headers=headers or {})
-        r = c.getresponse()
-        data = r.read()
-        c.close()
-        return r.status, data
+    def write(self, name, data):
+        path = os.path.join(self.home, name)
+        with open(path, "w") as f:
+            json.dump(data, f)
+        return path
 
-    def files_port(self, other):
-        return self.state("state.ports()")[other.device]
+    def token(self):
+        with open(os.path.join(self.env["XDG_STATE_HOME"], "server-link", "local-token")) as f:
+            return f.read().strip()
+
+    def plug(self, cid, direction):
+        """(socket, answer) of plugging into a channel like an app on this machine would."""
+        s = socket.create_connection(("127.0.0.1", self.chan_port), timeout=10)
+        s.sendall(json.dumps({"token": self.token(), "channel": cid, "dir": direction}).encode() + b"\n")
+        line = b""
+        while not line.endswith(b"\n"):
+            c = s.recv(1)
+            if not c:
+                break
+            line += c
+        return s, json.loads(line or b"{}")
 
     def stop(self):
         self.proc.terminate()
@@ -150,10 +106,16 @@ def wait(check, timeout=20):
         try:
             if check():
                 return True
-        except (AssertionError, KeyError, OSError, ValueError):
+        except (AssertionError, KeyError, OSError, ValueError, TypeError):
             pass
         time.sleep(0.3)
     raise AssertionError("waited too long")
+
+
+def wired(*pairs, nodes=None):
+    """A setup: nodes {id: (type, props)} and links [(a, b)]."""
+    return {"nodes": {nid: {"type": t, "x": 0, "y": 0, "props": p} for nid, (t, p) in (nodes or {}).items()},
+            "links": [[a, b, 0, 0] for a, b in pairs]}
 
 
 class NetworkTest(unittest.TestCase):
@@ -175,9 +137,7 @@ class NetworkTest(unittest.TestCase):
 
     def test_network(self):
         me, sister, server = self.me, self.sister, self.server
-        out = me.cli("create", "Home").stdout
-        code = out.rsplit(" ", 1)[1].strip()
-        # wrong code, then the right one
+        code = me.cli("create", "Home").stdout.rsplit(" ", 1)[1].strip()
         r = sister.cli("join", "ABCDE-FGHJK", "--host", f"127.0.0.1:{me.port}", ok=False)
         self.assertIn("isn't right", r.stderr)
         sister.cli("join", code.lower(), "--host", f"127.0.0.1:{me.port}")
@@ -185,122 +145,135 @@ class NetworkTest(unittest.TestCase):
         members = me.state("state.network()['plan']['members']")
         self.assertEqual(sorted(m["name"] for m in members.values()), ["Me", "Server", "Sister"])
         self.assertEqual(members[server.device]["kind"], "server")
-        # only the admin changes the plan
-        r = sister.cli("wire", "Sister", "Me", "files", ok=False)
+        r = sister.cli("channel", "text", "Sister", "Me", ok=False)
         self.assertIn("Only the network's admin", r.stderr)
 
-        # me -> sister: send files only (no wire back)
-        wire = me.cli("wire", "Me", "Sister", "files", "send=yes", "browse=none").stdout.strip()
-        wait(lambda: sister.state("state.my_states()").get(wire) == "approved")
-        wait(lambda: me.files_port(sister))
-        port = me.files_port(sister)
-        st, body = me.local("PROPFIND", "/", port, headers={"Depth": "1"})
-        self.assertEqual(st, 207)
-        self.assertIn(b"Send%20to%20Sister", body)
-        self.assertNotIn(b"<D:href>/Shared/", body)  # (no browsing on this wire)
-        self.assertEqual(me.local("PUT", "/Send%20to%20Sister/hello.txt", port, b"hi sis")[0], 201)
-        with open(os.path.join(sister.home, "Server Link", "Received", "Me", "hello.txt")) as f:
-            self.assertEqual(f.read(), "hi sis")
-        # she can't send back: no wire, no port, and asking directly is refused
-        self.assertEqual(sister.state("state.ports()"), {})
-        r = sister.py("from server_link.node import peers\ntry:\n    peers.call(%r, 'GET', '/files/')\n"
-                      "except peers.PeerError as e:\n    print(e)" % me.device)
-        self.assertIn("may not use this machine's files", r)
+        # channels: me -> sister text (one way), me -> sister files, sister <-> server audio, two video ones
+        text = me.cli("channel", "text", "Me", "Sister", "name=Notes").stdout.strip()
+        files = me.cli("channel", "files", "Me", "Sister").stdout.strip()
+        cam = me.cli("channel", "video", "Sister", "Me", "name=Sister's camera").stdout.strip()
+        call = me.cli("channel", "audio", "Sister", "Server", "both=yes").stdout.strip()
+        wait(lambda: text in sister.state("state.my_channels()") and call in server.state("state.my_channels()"))
 
-        # her veto: limit, then "ask me" and a widened wire waits for her yes
-        sister.py("from server_link.node import state; state.save_settings({'inbox_limit_gb': 0.00001})")
-        st, body = me.local("PUT", "/Send%20to%20Sister/big.bin", port, os.urandom(50000))
-        self.assertEqual(st, 507)
-        self.assertIn(b"doesn't take more than", body)
-        sister.py("from server_link.node import state; state.save_settings({'inbox_limit_gb': 20, 'auto_accept': False})")
+        # nothing is plugged in on her side yet: nothing arrives
+        s, ans = me.plug(text, "send")
+        s.close()
+        self.assertIn("isn't plugged into anything on Me", ans.get("error", ""))
+        me.write("s.json", wired(("t", "x"), nodes={"t": ("channel-out", {"channel": text}), "x": ("chat", {})}))
+        me.cli("setup", os.path.join(me.home, "s.json"))
+        r = me.cli("send", "Notes", "hi sis", ok=False)
+        self.assertIn("isn't plugged into anything on Sister", r.stderr)
+
+        # the admin suggests her setup; she has auto-accept on, so it's applied (and she may change it)
+        sug = wired(("in", "chat"), ("fin", "folder"),
+                    nodes={"in": ("channel-in", {"channel": text}), "chat": ("chat", {}),
+                           "fin": ("channel-in", {"channel": files}),
+                           "folder": ("folder", {"path": os.path.join(sister.home, "Got"), "limit_gb": "0.00001"})})
+        me.cli("suggest", "Sister", me.write("sug.json", sug))
+        wait(lambda: sister.state("state.suggestion_state()") == "applied")
+        self.assertIn("chat", sister.state("state.setup_state()['setup']['nodes']"))
+        # the admin can look at it
+        seen = me.py("from server_link.node import peers; import json; "
+                     f"print(json.dumps(peers.call({sister.device!r}, 'GET', '/net/setup')))")
+        self.assertIn('"chat"', seen)
+        # and nobody else can
+        r = server.py("from server_link.node import peers\ntry:\n"
+                      f"    peers.call({sister.device!r}, 'GET', '/net/setup')\nexcept peers.PeerError as e:\n    print(e)")
+        self.assertIn("Only the network's admin", r)
+
+        # text into her chat
+        wait(lambda: me.cli("send", "Notes", "hi sis", ok=False).returncode == 0)
+        wait(lambda: any(m["text"] == "hi sis" for m in json.loads(sister.py(
+            "import json\nfrom server_link.node import channels\nprint(json.dumps(channels.messages()))"))))
+        # one way: she can't send back on it
+        s, ans = sister.plug(text, "send")
+        s.close()
+        self.assertIn("only goes the other way", ans.get("error", ""))
+
+        # files into her folder, with her limit
+        me.write("s.json", wired(("t", "x"), ("f", "x"), nodes={"t": ("channel-out", {"channel": text}),
+                                                                "f": ("channel-out", {"channel": files}),
+                                                                "x": ("chat", {})}))
+        me.cli("setup", os.path.join(me.home, "s.json"))
+        small = os.path.join(me.home, "small.txt")
+        with open(small, "w") as f:
+            f.write("hello")
+        big = os.path.join(me.home, "big.bin")
+        with open(big, "wb") as f:
+            f.write(os.urandom(50000))
+        wait(lambda: me.cli("send-files", files, small, big, ok=False).returncode == 0)
+        got = os.path.join(sister.home, "Got", "Me")
+        wait(lambda: os.path.exists(os.path.join(got, "small.txt")) and os.path.getsize(os.path.join(got, "small.txt")) == 5)
         time.sleep(1)
-        self.assertEqual(sister.state("state.my_states()").get(wire), "approved")  # (what she had stays)
-        me.cli("wire", "Me", "Sister", "files", "send=yes", "browse=read")
-        wait(lambda: sister.state("state.my_states()").get(wire) == "waiting")
-        self.assertEqual(me.local("PUT", "/Send%20to%20Sister/x.txt", port, b"x")[0], 403)
-        sister.cli("approve", wire)
-        os.makedirs(os.path.join(sister.home, "Shared"), exist_ok=True)
-        with open(os.path.join(sister.home, "Shared", "photo.txt"), "w") as f:
-            f.write("p")
-        try:
-            wait(lambda: me.local("GET", "/Shared/photo.txt", port) == (200, b"p"))
-        except AssertionError:
-            print(sister.state("state.my_states()"), me.local("GET", "/Shared/photo.txt", port))
-            raise
-        self.assertEqual(me.local("PUT", "/Shared/new.txt", port, b"n")[0], 403)  # read only
-        def say_yes():
-            wait(lambda: sister.state("state.my_states()").get(wire) == "waiting")
-            sister.cli("approve", wire)
+        self.assertFalse(os.path.exists(os.path.join(got, "big.bin")))
 
-        # rule nodes on the wire: look only, a size limit, a time window that's closed now, ask first
-        ro = me.cli("rule", wire, "readonly").stdout.strip()
-        say_yes()
-        wait(lambda: me.local("PROPFIND", "/", port, headers={"Depth": "1"})[1].count(b"Send%20to") == 0)
-        me.cli("unrule", ro)
-        say_yes()
-        size = me.cli("rule", wire, "size", "gb=0.00001").stdout.strip()
-        say_yes()
-        wait(lambda: me.local("PUT", "/Send%20to%20Sister/big.bin", port, os.urandom(50000))[0] == 507)
-        me.cli("unrule", size)
-        closed = time.strftime("%H:%M", time.localtime(time.time() + 7200))
-        tw = me.cli("rule", wire, "time", f"start={closed}", f"end={closed[:2]}:59").stdout.strip()
-        say_yes()
-        wait(lambda: b"only works" in me.local("GET", "/Shared/photo.txt", port)[1])
-        me.cli("unrule", tw)
-        sister.py("from server_link.node import state; state.save_settings({'auto_accept': True})")
-        me.cli("rule", wire, "ask")
-        say_yes()  # (it waits for her yes even with auto-accept)
-        wait(lambda: me.local("GET", "/Shared/photo.txt", port) == (200, b"p"))
+        # her lock: no sending video, ever, whatever the admin suggests
+        sister.cli("lock", "send:video")
+        sister.py("from server_link.node import state; state.save_settings({'auto_accept': False})")
+        spy = wired(("camnode", "out"), ("in", "chat"),
+                    nodes={"camnode": ("camera", {}), "out": ("channel-out", {"channel": cam}),
+                           "in": ("channel-in", {"channel": text}), "chat": ("chat", {})})
+        me.cli("suggest", "Sister", me.write("spy.json", spy))
+        wait(lambda: sister.state("state.suggestion_state()") == "waiting")
+        self.assertEqual(me.state("state.suggestion_state()"), "none")
+        sister.cli("accept")
+        nodes = sister.state("state.setup_state()['setup']['nodes']")
+        self.assertNotIn("out", nodes)       # (her lock kept the video out away)
+        self.assertIn("camnode", nodes)      # (the rest of the suggestion was taken)
+        # declining another one leaves her setup as it is
+        me.cli("suggest", "Sister", me.write("sug2.json", wired()))
+        wait(lambda: sister.state("state.suggestion_state()") == "waiting")
+        sister.cli("decline")
+        self.assertIn("camnode", sister.state("state.setup_state()['setup']['nodes']"))
 
-        # she can say no to everything of a kind
-        sister.py("from server_link.node import state; s = state.settings(); s['allow']['files'] = False; "
-                  "state.save_settings({'allow': s['allow']})")
-        wait(lambda: sister.state("state.my_states()").get(wire) == "blocked")
-        self.assertEqual(me.local("GET", "/Shared/photo.txt", port)[0], 403)
-
-        # the server: the admin decides, not the person at its screen
+        # the server takes the admin's setup by itself, even with auto-accept off
         server.py("from server_link.node import state; state.save_settings({'auto_accept': False})")
-        ai_wire = me.cli("wire", "Server", "Me", "ai").stdout.strip()   # the server's big agent uses my PC's AI
-        mc_wire = me.cli("wire", "Me", "Server", "minecraft", "control=yes").stdout.strip()
-        wait(lambda: server.state("state.my_states()").get(mc_wire) == "approved")
-        me.py("from server_link.node import admin; admin.set_managed(%r, {'allow': {'minecraft': True, 'ai': True, "
-              "'files': True, 'vm': True}, 'inbox_limit_gb': 5})" % server.device)
-        wait(lambda: server.state("state.settings()['inbox_limit_gb']") == 5)
-        r = me.py("from server_link.node import peers\nprint(peers.call(%r, 'GET', '/api/minecraft'))" % server.device)
-        self.assertIn("'state': 'stopped'", r)
-        me.py("from server_link.node import peers\npeers.call(%r, 'POST', '/api/minecraft/survival/start')" % server.device)
-        self.assertTrue(os.path.exists(os.path.join(server.home, "mc-on")))
-        # the AI: the server sends work to my PC and gets the answer back on the same wire
-        wait(lambda: me.state("state.my_states()").get(ai_wire) == "approved")
-        server.py("from server_link.node import state; state.save_settings({'ai_from': %r})" % me.device)
-        ai_port = int(server.env["SERVER_LINK_AI_PORT"])
-        wait(lambda: server.local("GET", "/api/version", ai_port)[0] == 200)
-        st, body = server.local("POST", "/api/chat", ai_port, json.dumps({"model": "small"}).encode(),
-                                {"Content-Type": "application/json"})
-        text = "".join(json.loads(x).get("message", {}).get("content", "") for x in body.splitlines())
-        self.assertEqual(text, "Done by me")
-        # and not the other way: my PC has no wire to the server's AI
-        r = me.py("from server_link.node import peers\ntry:\n    peers.call(%r, 'GET', '/ai/api/version')\n"
-                  "except peers.PeerError as e:\n    print(e)" % server.device)
-        self.assertIn("may not use this machine's AI", r)
+        srv = wired(("in", "out"), nodes={"in": ("channel-in", {"channel": call}),
+                                          "out": ("channel-out", {"channel": call})})
+        me.cli("suggest", "Server", me.write("srv.json", srv))
+        wait(lambda: server.state("state.suggestion_state()") == "applied")
 
-        # text: one way only
-        me.cli("wire", "Me", "Server", "text")
-        wait(lambda: me.py("from server_link.node import peers\npeers.send_text(%r, 'dinner is ready')" % server.device) == "")
-        self.assertEqual(server.state("[m['text'] for m in state.messages()]"), ["dinner is ready"])
-        r = server.py("from server_link.node import peers\ntry:\n    peers.send_text(%r, 'no')\n"
-                      "except peers.PeerError as e:\n    print(e)" % me.device)
-        self.assertIn("may not send messages", r)
+        # a live stream both ways on the audio channel: sister -> server
+        sister.write("s.json", wired(("o", "spk"), nodes={"o": ("channel-out", {"channel": call}), "spk": ("mic", {})}))
+        sister.cli("setup", os.path.join(sister.home, "s.json"))
+        ear, ans = server.plug(call, "receive")
+        self.assertTrue(ans.get("ok"), ans)
+        mouth, ans = sister.plug(call, "send")
+        self.assertTrue(ans.get("ok"), ans)
+        sound = os.urandom(300000)
+        threading.Thread(target=lambda: (mouth.sendall(sound), mouth.close()), daemon=True).start()
+        heard = b""
+        ear.settimeout(10)
+        while len(heard) < len(sound):
+            block = ear.recv(65536)
+            if not block:
+                break
+            heard += block
+        self.assertEqual(heard, sound)
+        ear.close()
 
-        # removing a machine: it leaves by itself when it hears about it
+        # removing her takes her out of the network
         me.py("from server_link.node import admin; admin.remove(%r)" % sister.device)
         wait(lambda: sister.state("state.network() is None"))
-        self.assertNotIn(sister.device, me.state("state.network()['plan']['members']"))
+        self.assertNotIn(cam, me.state("state.network()['plan']['channels']"))
 
 
-class CodeTest(unittest.TestCase):
+class SetupTest(unittest.TestCase):
+    def test_merge_and_atm(self):
+        from server_link.node import setup
+        cur = wired(("a", "b"), ("b", "c"), nodes={"a": ("mic", {}), "b": ("gain", {"x": "1"}), "c": ("out", {})})
+        sug = wired(("a", "z"), nodes={"a": ("tone", {}), "b": ("gain", {"x": "9"}), "z": ("out", {})})
+        m = setup.merge(cur, sug, ["b"])
+        self.assertEqual(m["nodes"]["b"]["props"]["x"], "1")         # locked: kept
+        self.assertEqual(m["nodes"]["a"]["type"], "tone")            # not locked: suggested
+        self.assertNotIn("c", m["nodes"])                             # the suggestion drops it
+        self.assertIn(["a", "z", 0, 0], m["links"])
+        atm = "node\t1\tscreen\t0\t340\tMax size=1080\x1e1080p\nnode\t2\tvcam\t300\t340\nlink\t1\t2\t0\t0\n"
+        s = setup.from_atm(atm)
+        self.assertEqual(s["nodes"]["1"]["props"]["Max size"], "1080\x1e1080p")
+        self.assertEqual(setup.from_atm(setup.to_atm(s)), s)
+
     def test_code(self):
-        sys.path.insert(0, SRC)
         from server_link import protocol
         c = protocol.new_code()
         self.assertTrue(protocol.code_ok(c))

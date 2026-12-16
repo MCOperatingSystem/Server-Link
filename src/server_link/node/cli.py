@@ -38,6 +38,16 @@ def _opts(args):
     return out
 
 
+def _read_setup(path):
+    import json
+    from . import setup
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if path.endswith(".atm"):
+        return setup.from_atm(text)
+    return setup.clean(json.loads(text))
+
+
 def main(args):
     cmd, rest = args[0], args[1:]
     try:
@@ -87,34 +97,46 @@ def main(args):
                 tags = [protocol.KINDS.get(m.get("kind"), "?")] + (["admin"] if did == plan["admin"] else []) + \
                        (["this computer"] if did == me else [])
                 print(f"  {m['name']}  [{', '.join(tags)}]  {did}")
-            states = state.my_states()
-            for lid, link in plan["links"].items():
-                extra = f"  ({states[lid]})" if lid in states else ""
-                print(f"  wire {lid}: {plan['members'][link['from']]['name']} -> {plan['members'][link['to']]['name']}"
-                      f"  {admin.link_label(link)}{extra}")
+            for cid, ch in plan.get("channels", {}).items():
+                arrow = "<->" if ch.get("both") else "->"
+                print(f"  channel {cid}: {plan['members'][ch['a']]['name']} {arrow} {plan['members'][ch['b']]['name']}"
+                      f"  {protocol.CHANNEL_TYPES[ch['type']]['label']}" + (f" \"{ch['name']}\"" if ch.get("name") else ""))
+            print(f"  admin's suggestion for this computer: {state.suggestion_state(net)}")
             return 0
-        if cmd == "wire":
-            src, dst, svc = admin.find_member(rest[0]), admin.find_member(rest[1]), rest[2]
-            print(admin.add_link(src, dst, svc, _opts(rest[3:])))
+        if cmd == "channel":   # channel KIND FROM TO [both] [name=...]
+            opts = _opts(rest[3:])
+            print(admin.add_channel(rest[0], admin.find_member(rest[1]), admin.find_member(rest[2]),
+                                    both=bool(opts.get("both")), name=opts.get("name") or ""))
             return 0
-        if cmd == "rule":   # rule WIRE TYPE [key=value...]
-            opts = _opts(rest[2:])
-            if "days" in opts:
-                opts["days"] = [int(d) for d in str(opts["days"]).split(",") if d.strip()]
-            if "gb" in opts:
-                opts["gb"] = float(opts["gb"])
-            print(admin.add_rule(rest[0], rest[1], opts))
+        if cmd == "unchannel":
+            admin.remove_channel(admin.find_channel(rest[0]))
             return 0
-        if cmd == "unrule":
-            admin.remove_rule(rest[0])
+        if cmd == "suggest":   # suggest MACHINE FILE (.json setup or Audio Nodes .atm)
+            print(admin.suggest(admin.find_member(rest[0]), _read_setup(rest[1])))
             return 0
-        if cmd == "unwire":
-            admin.remove_link(rest[0])
+        if cmd == "setup":     # setup FILE: this machine's own setup
+            state.save_setup(_read_setup(rest[0]))
             return 0
-        if cmd in ("approve", "refuse"):
-            targets = list(state.my_states()) if rest and rest[0] == "all" else rest
-            for lid in targets:
-                state.answer(lid, cmd == "approve")
+        if cmd == "lock":      # lock NODE-ID or KIND like send:video
+            st = state.setup_state()
+            state.save_setup(locks=st["locks"] + rest)
+            return 0
+        if cmd == "unlock":
+            st = state.setup_state()
+            state.save_setup(locks=[x for x in st["locks"] if x not in rest])
+            return 0
+        if cmd in ("accept", "decline"):
+            if not state.answer_suggestion(cmd == "accept"):
+                print("The admin hasn't suggested anything for this computer.", file=sys.stderr)
+                return 1
+            return 0
+        if cmd == "send":      # send CHANNEL TEXT...
+            from . import channels
+            channels.send_text(admin.find_channel(rest[0]), " ".join(rest[1:]))
+            return 0
+        if cmd == "send-files":
+            from . import channels
+            channels.send_files(admin.find_channel(rest[0]), rest[1:])
             return 0
         if cmd == "leave":
             net = state.network()
@@ -129,7 +151,7 @@ def main(args):
                 return 0
             state.leave()
             return 0
-    except (admin.AdminError, peers.PeerError, IndexError, KeyError) as e:
+    except (admin.AdminError, peers.PeerError, IndexError, KeyError, OSError, ValueError) as e:
         print(str(e) or "Missing something: see server-link --help", file=sys.stderr)
         return 1
     print(f"Unknown command {cmd}. See server-link --help", file=sys.stderr)

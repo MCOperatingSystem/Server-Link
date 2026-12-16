@@ -28,3 +28,12 @@ def mtime(path):
         return os.stat(path).st_mtime_ns
     except OSError:
         return 0
+
+
+def save_text(path, text, private=False):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)

@@ -173,9 +173,31 @@ def join(host, port, code, name=None):
     return net["plan"]["network"]["name"]
 
 
-def send_text(device, text):
-    text = (text or "").strip()
-    if not text:
-        return
-    call(device, "POST", "/api/text", {"text": text[:4000]})
-    state.add_message(device, text[:4000], sent=True)
+def open_stream(device, cid, timeout=10):
+    """A raw encrypted stream into channel CID on DEVICE (what's written arrives there)."""
+    ctx = _context()
+    last = None
+    for host, port in targets(device):
+        conn = Connection(host, port, ctx, expect=device, timeout=timeout)
+        try:
+            conn.connect()
+            sock = conn.sock
+            sock.sendall(f"POST /chan/{cid} HTTP/1.1\r\nHost: server-link\r\nUpgrade: server-link-channel\r\n"
+                         f"Connection: Upgrade\r\nContent-Length: 0\r\n\r\n".encode())
+            r = http.client.HTTPResponse(sock)
+            r.begin()
+            if r.status != 101:
+                raw = r.read()
+                conn.close()
+                raise PeerError(_error_text(raw, f"{name_of(device)} said no ({r.status})."))
+            _good[device] = (host, port)
+            sock.settimeout(None)
+            conn.sock = None  # (the caller owns the socket now)
+            return sock
+        except PeerError:
+            raise
+        except (OSError, http.client.HTTPException) as e:
+            last = e
+            conn.close()
+    raise PeerError(f"{name_of(device)} can't be reached right now. Check that it's switched on and on "
+                    f"this network.") from last
