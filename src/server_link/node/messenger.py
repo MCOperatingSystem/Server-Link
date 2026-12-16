@@ -204,3 +204,90 @@ def mark_read(device):
     data = store.load(path, {})
     data[device] = time.time()
     store.save(path, data)
+
+
+# ---------------------------------------------------------------------- waiting to be sent
+# A message to a machine that's switched off (or away from home) waits here and goes as
+# soon as that machine is back, like a phone messenger. Only reachability waits: a channel
+# that isn't wired, or was taken away, still says so at once.
+
+def outbox_path():
+    return os.path.join(paths.state(), "outbox.json")
+
+
+def outbox():
+    return store.load(outbox_path(), [])
+
+
+def _save_outbox(items):
+    store.save(outbox_path(), items)
+
+
+def _can_wait(cid, error):
+    from . import channels, peers
+    return isinstance(error, (peers.PeerError, OSError)) and channels.why_not(cid, "send") is None
+
+
+def send_text(cid, text):
+    """Sends now, or keeps it for when the other machine is back. "sent" or "waiting"."""
+    from . import channels
+    text = (text or "").strip()[:20000]
+    if not text:
+        return "sent"
+    try:
+        channels.send_text(cid, text)
+        return "sent"
+    except Exception as e:  # noqa: BLE001 - sorted out below
+        if not _can_wait(cid, e):
+            raise
+    mid = channels.state_add_message(cid, None, text, sent=True, waiting=True)
+    _save_outbox(outbox() + [{"id": mid, "channel": cid, "text": text}])
+    return "waiting"
+
+
+def send_files(cid, files):
+    from . import channels
+    try:
+        channels.send_files(cid, files)
+        for f in files:
+            channels.state_add_message(cid, None, os.path.basename(f), True, file=f)
+        return "sent"
+    except Exception as e:  # noqa: BLE001
+        if not _can_wait(cid, e):
+            raise
+    box = outbox()
+    for f in files:
+        mid = channels.state_add_message(cid, None, os.path.basename(f), True, file=f, waiting=True)
+        box.append({"id": mid, "channel": cid, "file": f})
+    _save_outbox(box)
+    return "waiting"
+
+
+def flush_outbox():
+    """(the service, now and then) Sends what waits, oldest first, per channel."""
+    from . import channels
+    box = outbox()
+    if not box:
+        return
+    left, stuck, done = [], set(), []
+    for item in box:
+        cid = item.get("channel")
+        if cid in stuck:
+            left.append(item)
+            continue
+        if not state.my_channels().get(cid):
+            done.append((item.get("id"), "gone"))  # (the channel was taken away)
+            continue
+        try:
+            if item.get("file"):
+                if os.path.isfile(item["file"]):
+                    channels.send_files(cid, [item["file"]])
+            else:
+                channels.send_text(cid, item["text"], record=False)
+            done.append((item.get("id"), "sent"))
+        except Exception:  # noqa: BLE001 - still away: try again later
+            stuck.add(cid)
+            left.append(item)
+    if len(left) != len(box):
+        _save_outbox(left)
+        channels.mark_messages(dict(done))

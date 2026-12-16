@@ -405,6 +405,7 @@ def step(node, announcer, builtins, media=None):
         messenger.admin_sync()
     from . import messenger, remote
     messenger.keep_setup()
+    _flush_outbox()
     remote.keep_setup()
     builtins.sync()
     if media:
@@ -412,6 +413,23 @@ def step(node, announcer, builtins, media=None):
         flow.FLOW.sync()
         media.sync()
     notify_waiting(node)
+
+
+_outbox_busy = threading.Lock()
+
+
+def _flush_outbox():
+    """Messenger messages waiting for a machine to be back: tried in the background."""
+    from . import messenger
+    if not os.path.exists(messenger.outbox_path()) or not _outbox_busy.acquire(blocking=False):
+        return
+
+    def run():
+        try:
+            messenger.flush_outbox()
+        finally:
+            _outbox_busy.release()
+    threading.Thread(target=run, daemon=True).start()
 
 
 def main(host="0.0.0.0", announce=None):

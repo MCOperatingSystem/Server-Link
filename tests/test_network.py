@@ -47,6 +47,9 @@ class Machine:
         if server:
             open(os.path.join(self.home, "server-mark"), "w").close()
         self.device = self.py("from server_link.node import state; print(state.identity()['device'])").strip()
+        self.start()
+
+    def start(self):
         self.proc = subprocess.Popen([sys.executable, os.path.join(SRC, "server-link"), "--daemon"], env=self.env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

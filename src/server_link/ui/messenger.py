@@ -104,7 +104,7 @@ class Messenger(QWidget):
         msgs = chans.messages()
         read = messenger.last_read()
         key = (sorted((d, c["name"]) for d, c in people.items()), len(msgs), msgs[-1]["time"] if msgs else 0,
-               self.current)
+               self.current, sum(1 for m in msgs if m.get("waiting")))
         if self.contacts_key != key[:3]:
             self.contacts_key = key[:3]
             self.fill_contacts(people, msgs, read)
@@ -174,6 +174,9 @@ class Messenger(QWidget):
                     "Others join with the network code in Server Link.")
         else:
             text = ""
+        note, until = getattr(self, "warning", ("", 0))
+        if note and time.time() < until:
+            text = note if not text else text + "<br>" + note
         if self.info.text() != text:
             self.info.setText(text)
         self.info.setVisible(bool(text))
@@ -213,8 +216,10 @@ class Messenger(QWidget):
             text = f"📎 <a href='{QUrl.fromLocalFile(m['file']).toString()}' style='color:inherit'>{esc(m['text'])}</a>"
         else:
             text = esc(m["text"])
+        status = (" · 🕓 waiting for them to be on" if m.get("waiting") else
+                  " · not sent: the chat was taken away" if m.get("failed") else "")
         lab = QLabel(f"{text}<br><span style='font-size:8pt;color:#cbd5e1'>"
-                     f"{time.strftime('%H:%M', time.localtime(m['time']))}</span>")
+                     f"{time.strftime('%H:%M', time.localtime(m['time']))}{status}</span>")
         lab.setTextFormat(Qt.TextFormat.RichText)
         lab.setWordWrap(True)
         lab.setMaximumWidth(520)
@@ -248,11 +253,13 @@ class Messenger(QWidget):
             return
         self.input.clear()
 
-        def done(_, error):
+        def done(how, error):
             if error:
                 self.warn(f"Couldn't send to {c['name']}: {error}")
+            elif how == "waiting":
+                self.warn(f"{c['name']} isn't on right now: it goes as soon as they're back.", muted=True)
             self.refresh()
-        background(lambda: chans.send_text(c["text"], text), done)
+        background(lambda: messenger.send_text(c["text"], text), done)
 
     def send_paths(self, files):
         c = self.contact()
@@ -261,21 +268,24 @@ class Messenger(QWidget):
             return
 
         def work():
-            chans.send_files(c["files"], files)
-            for f in files:
-                chans.state_add_message(c["files"], None, os.path.basename(f), True, file=f)
+            return messenger.send_files(c["files"], files)
 
-        def done(_, error):
+        def done(how, error):
             if error:
                 self.warn(f"Couldn't send the files to {c['name']}: {error}")
+            elif how == "waiting":
+                self.warn(f"{c['name']} isn't on right now: the files go as soon as they're back.", muted=True)
+            else:
+                self.warn("", muted=True)
             self.refresh()
         self.warn(f"Sending {len(files)} file{'s' if len(files) > 1 else ''}…", muted=True)
         background(work, done)
 
     def warn(self, text, muted=False):
-        self.info.setText(f"<span style='color:{'#888' if muted else '#d9534f'}'>{esc(text)}</span>")
-        self.info.setVisible(True)
-        QTimer.singleShot(6000, lambda: self.info.setText(""))
+        """A note for a few seconds (under any lasting one)."""
+        self.warning = (f"<span style='color:{'#6b5a1e' if muted else '#c9302c'}'>{esc(text)}</span>" if text else "",
+                        time.time() + 8)
+        self.show_state(state.network(), messenger.contacts() if state.network() else {})
 
     def pick_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Send files", os.path.expanduser("~"))

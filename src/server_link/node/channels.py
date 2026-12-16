@@ -218,7 +218,7 @@ def open_local(cid, direction, port=None, timeout=10):
     return sock
 
 
-def send_text(cid, text, port=None):
+def send_text(cid, text, port=None, record=True):
     text = (text or "").strip()[:20000]
     if not text:
         return
@@ -227,7 +227,8 @@ def send_text(cid, text, port=None):
         sock.sendall(json.dumps({"text": text}).encode() + b"\n")
     finally:
         sock.close()
-    state_add_message(cid, None, text, sent=True)
+    if record:
+        state_add_message(cid, None, text, sent=True)
 
 
 def send_files(cid, files, port=None, progress=None):
@@ -258,14 +259,32 @@ def messages():
 _msg_lock = threading.Lock()
 
 
-def state_add_message(cid, who, text, sent, file=None):
-    item = {"channel": cid, "from": who, "text": text, "sent": sent, "time": time.time()}
+def state_add_message(cid, who, text, sent, file=None, waiting=False):
+    """Keeps a message for the chats. Its id."""
+    import secrets
+    item = {"id": secrets.token_hex(6), "channel": cid, "from": who, "text": text, "sent": sent, "time": time.time()}
     if file:
         item["file"] = file
+    if waiting:
+        item["waiting"] = True
     with _msg_lock:
         msgs = messages()
         msgs.append(item)
         store.save(messages_path(), msgs[-5000:])
+    return item["id"]
+
+
+def mark_messages(outcome):
+    """{message id: "sent" | "gone"} for messages that were waiting."""
+    with _msg_lock:
+        msgs = messages()
+        for m in msgs:
+            how = outcome.get(m.get("id"))
+            if how:
+                m.pop("waiting", None)
+                if how == "gone":
+                    m["failed"] = True
+        store.save(messages_path(), msgs)
 
 
 class Lines:

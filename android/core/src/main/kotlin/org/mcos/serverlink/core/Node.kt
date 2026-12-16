@@ -289,6 +289,7 @@ class Node(val dir: File, val events: Events = Events()) {
             if (network() == null) return
         }
         keepKey()
+        flushOutbox()
     }
 
     /** Puts this phone's public key in the plan (older networks didn't take it when joining). */
@@ -366,16 +367,58 @@ class Node(val dir: File, val events: Events = Events()) {
         emptyList()
     }).map { it.asMap() }
 
-    fun addMessage(cid: String, who: String?, text: String, sent: Boolean, path: String? = null) {
-        val item = linkedMapOf<String, Any?>("channel" to cid, "from" to who, "text" to text, "sent" to sent,
+    fun addMessage(cid: String, who: String?, text: String, sent: Boolean, path: String? = null, waiting: Boolean = false): String {
+        val id = Crypto.sha256hex((cid + text + System.nanoTime()).toByteArray()).take(12)
+        val item = linkedMapOf<String, Any?>("id" to id, "channel" to cid, "from" to who, "text" to text, "sent" to sent,
             "time" to System.currentTimeMillis() / 1000.0)
         if (path != null) item["file"] = path
+        if (waiting) item["waiting"] = true
         synchronized(lock) {
             val all = messages().toMutableList()
             all.add(item)
             save("messages.json", all.takeLast(5000))
         }
         events.message(item)
+        return id
+    }
+
+    // A message to a machine that's off (or while this phone is away from home) waits here
+    // and goes once that machine can be reached, like a phone messenger.
+    fun outbox(): List<Map<String, Any?>> = (try {
+        Json.parse(file("outbox.json").readText()).asList()
+    } catch (e: Exception) {
+        emptyList()
+    }).map { it.asMap() }
+
+    /** Sends what waits (oldest first); called now and then. */
+    fun flushOutbox() {
+        val box = outbox()
+        if (box.isEmpty()) return
+        val left = mutableListOf<Map<String, Any?>>()
+        val stuck = mutableSetOf<String>()
+        val done = mutableMapOf<String, String>()
+        for (item in box) {
+            val cid = item["channel"].asStr()
+            if (cid in stuck) { left.add(item); continue }
+            if (myChannels()[cid] == null) { done[item["id"].asStr()] = "gone"; continue }
+            try {
+                sendNow(cid, item["text"].asStr())
+                done[item["id"].asStr()] = "sent"
+            } catch (e: Exception) {
+                stuck.add(cid)
+                left.add(item)
+            }
+        }
+        if (left.size == box.size) return
+        synchronized(lock) {
+            save("outbox.json", left)
+            val all = messages().map { m ->
+                val how = done[m["id"].asStr()] ?: return@map m
+                LinkedHashMap(m).apply { remove("waiting"); if (how == "gone") put("failed", true) }
+            }
+            save("messages.json", all)
+        }
+        events.changed()
     }
 
     fun receivedDir(): File = File(settings()["received"].asStr(File(dir, "Received").path))
@@ -410,16 +453,33 @@ class Node(val dir: File, val events: Events = Events()) {
         throw PeerError("${nameOf(other)} can't be reached right now. Check that it's switched on and on this network.")
     }
 
-    fun sendText(cid: String, text: String) {
+    /** Sends now ("sent"), or keeps it for when the other machine can be reached ("waiting"). */
+    fun sendText(cid: String, text: String): String {
         val t = text.trim().take(20000)
-        if (t.isEmpty()) return
+        if (t.isEmpty()) return "sent"
         whyNot(cid, "send")?.let { throw PeerError(it) }
-        val other = myChannels()[cid]!!["other"].asStr()
-        openStream(other, cid).use { s ->
-            s.outputStream.write((Json.dumps(linkedMapOf("text" to t)) + "\n").toByteArray())
-            s.outputStream.flush()
+        try {
+            sendNow(cid, t)
+        } catch (e: PeerError) {
+            val id = addMessage(cid, null, t, true, waiting = true)
+            synchronized(lock) { save("outbox.json", outbox() + linkedMapOf<String, Any?>("id" to id, "channel" to cid, "text" to t)) }
+            return "waiting"
         }
         addMessage(cid, null, t, true)
+        return "sent"
+    }
+
+    private fun sendNow(cid: String, t: String) {
+        whyNot(cid, "send")?.let { throw PeerError(it) }
+        val other = myChannels()[cid]!!["other"].asStr()
+        try {
+            openStream(other, cid).use { s ->
+                s.outputStream.write((Json.dumps(linkedMapOf("text" to t)) + "\n").toByteArray())
+                s.outputStream.flush()
+            }
+        } catch (e: java.io.IOException) {
+            throw PeerError("Couldn't reach it.")
+        }
     }
 
     /** Sends files: (name, size, stream) each. */

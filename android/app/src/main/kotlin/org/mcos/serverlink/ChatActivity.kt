@@ -115,7 +115,8 @@ class ChatActivity : Activity() {
             val time = (m["time"] as? Number)?.toDouble()?.let { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date((it * 1000).toLong())) } ?: ""
             val body = if (file != null || (sent && filesChannel() == m["channel"])) "📄 ${m["text"].asStr()}" else m["text"].asStr()
             val who = if (device == null && !sent) app.node.nameOf(m["from"].asStr()) + ": " else ""
-            val bubble = text("$who$body\n$time", 16f).apply {
+            val status = if (m["waiting"] == true) " · 🕓 waiting" else if (m["failed"] == true) " · not sent" else ""
+            val bubble = text("$who$body\n$time$status", 16f).apply {
                 setPadding(dp(12), dp(8), dp(12), dp(8))
                 setBackgroundColor(if (sent) 0x332F7FD6 else 0x22888888)
                 setTextIsSelectable(false)
@@ -146,11 +147,15 @@ class ChatActivity : Activity() {
         val t = input.text.toString()
         if (t.isBlank()) return
         input.setText("")
-        app.background({ app.node.sendText(cid, t) }) { error ->
+        var how = "sent"
+        app.background({ how = app.node.sendText(cid, t) }) { error ->
             if (error != null) {
                 input.setText(t)
                 Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+            } else if (how == "waiting") {
+                Toast.makeText(this, "They can't be reached right now: it goes as soon as they can.", Toast.LENGTH_LONG).show()
             }
+            fill()
         }
     }
 

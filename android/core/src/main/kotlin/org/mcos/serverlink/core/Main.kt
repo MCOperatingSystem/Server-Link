@@ -44,7 +44,7 @@ fun main(args: Array<String>) {
                 try {
                     when (p[0]) {
                         "found" -> { val (d, h, pt) = p[1].let { listOf(it) + p[2].split(" ") }; node.rememberFound(d, h, pt.toInt()); say("ok" to true) }
-                        "send" -> { node.sendText(p[1], p[2]); say("ok" to true) }
+                        "send" -> { val how = node.sendText(p[1], p[2]); say("ok" to true, "how" to how) }
                         "sendfile" -> { val f = File(p[2]); node.sendFiles(p[1], listOf(Triple(f.name, f.length()) { f.inputStream() })); say("ok" to true) }
                         "sync" -> { node.syncPlans(); say("ok" to true) }
                         "leave" -> { node.leave(); say("ok" to true) }

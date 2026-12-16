@@ -155,6 +155,18 @@ class PhoneTest(unittest.TestCase):
         ev = phone.next(lambda e: e.get("event") == "message" and e["message"].get("file"), 30)
         self.assertEqual(os.path.getsize(ev["message"]["file"]), 200000)
 
+        # her computer is off: the phone's message waits, and goes once it's back
+        to_sis = self.status()["contacts"][sister.device]["text"]
+        sister.stop()
+        self.assertEqual(phone.do(f"send {to_sis} see you later").get("how"), "waiting")
+        sister.start()
+
+        def arrived():
+            phone.do("sync")
+            return any(m["text"] == "see you later" for m in json.loads(sister.py(
+                "import json\nfrom server_link.node import channels\nprint(json.dumps(channels.messages()))")))
+        wait(arrived, timeout=40)
+
         # a second admin's change reaches the phone too (signed with her own key)
         me.cli("admin", "add", "P-Sister")
         wait(lambda: sister.state("state.has_code()"), timeout=40)

@@ -234,6 +234,16 @@ class MessengerTest(unittest.TestCase):
             got = os.path.join(sis.home, "Server Link", "Received", "Mme", "photo.txt")
             wait(lambda: os.path.exists(got), 30)
             self.assertIn("photo.txt", look(sis, inbox))
+            # sis's computer is off: the message waits, and goes when it's back
+            sis.stop()
+            how = me.py(f"from server_link.node import messenger; print(messenger.send_text({to_sis['text']!r}, 'while you were away'))")
+            self.assertEqual(how.strip(), "waiting")
+            self.assertEqual(len(look(me, "messenger.outbox()")), 1)
+            sis.start()
+            wait(lambda: "while you were away" in look(sis, inbox), 40)
+            wait(lambda: not look(me, "messenger.outbox()"), 20)
+            waiting = "[m for m in __import__('server_link.node.channels', fromlist=['x']).messages() if m.get('waiting')]"
+            self.assertEqual(look(me, waiting), [])
             # the server becomes an AI contact
             me.py(f"from server_link.node import messenger; messenger.set_ai_contact({ai.device!r}, True)")
             wait(lambda: look(ai, "messenger.ai_settings()").get("ai") == "1", 30)
