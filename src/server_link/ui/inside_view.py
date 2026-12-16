@@ -106,11 +106,16 @@ class InsideView(Canvas):
                 other = self.names.get(ch["other"], "?")
                 name = f" \"{ch['name']}\"" if ch.get("name") else ""
                 if t == setups.CHANNEL_IN:
-                    title, sub, ports = f"From {other}", f"{kind['label']}{name}", [Port("o0", "arrives", kind["color"], right=True)]
+                    title, sub, ports = "Network input", f"from {other} · {kind['label']}{name}", [
+                        Port("o0", "arrives", kind["color"], right=True)]
                 else:
-                    title, sub, ports = f"To {other}", f"{kind['label']}{name}", [Port("i0", "goes out", kind["color"], left=True)]
+                    title, sub, ports = "Network output", f"to {other} · {kind['label']}{name}", [
+                        Port("i0", "goes out", kind["color"], left=True)]
                 return Box(self, nid, title, sub, ports, width=210, color=kind["color"], movable=self.editable,
                            locked=locked)
+            if not cid:
+                return Box(self, nid, "Network input" if t == setups.CHANNEL_IN else "Network output",
+                           "click it, then pick the channel", [], width=210, movable=self.editable, locked=locked)
             return Box(self, nid, "A channel that's gone", "the admin removed it", [], width=210,
                        movable=self.editable, locked=locked)
         spec = BUILTIN.get(t)
@@ -220,8 +225,8 @@ class InsideView(Canvas):
                 m.addAction("Remove this wire", lambda: self.delete_wire(key))
         elif self.editable:
             have = {(n["type"], n["props"].get("channel")) for n in self.setup["nodes"].values()}
-            got = m.addMenu("What arrives from a channel")
-            send = m.addMenu("Send into a channel")
+            got = m.addMenu("Network input (what arrives)")
+            send = m.addMenu("Network output (what goes out)")
             for cid, ch in self.channels.items():
                 label = f"{self.names.get(ch['other'], '?')}: {protocol.CHANNEL_TYPES[ch['type']]['label']}" + (
                     f" \"{ch['name']}\"" if ch.get("name") else "")
@@ -229,8 +234,11 @@ class InsideView(Canvas):
                     got.addAction(label, lambda c=cid: self.add_node(setups.CHANNEL_IN, {"channel": c}, scene_pos))
                 if ch.get("send") and (setups.CHANNEL_OUT, cid) not in have:
                     send.addAction(label, lambda c=cid: self.add_node(setups.CHANNEL_OUT, {"channel": c}, scene_pos))
-            got.setEnabled(not got.isEmpty())
-            send.setEnabled(not send.isEmpty())
+            for menu, t in ((got, setups.CHANNEL_IN), (send, setups.CHANNEL_OUT)):
+                if menu.isEmpty():
+                    menu.addAction("No channel for it yet: pick one later" if not self.channels else
+                                   "Every channel already has one: add a blank one",
+                                   lambda t=t: self.add_node(t, {"channel": ""}, scene_pos))
             m.addSeparator()
             m.addAction("Chat", lambda: self.add_node("chat", {}, scene_pos))
             m.addAction("Folder", lambda: self.add_node("folder", {"path": paths.received(), "limit_gb": "20"},
@@ -323,7 +331,7 @@ class Settings(QWidget):
         t = n["type"]
         spec = catalog.NODES.get(t)
         title = spec["title"] if spec else BUILTIN.get(t, {}).get("title") or {
-            setups.CHANNEL_IN: "What arrives", setups.CHANNEL_OUT: "What goes out"}.get(t, t)
+            setups.CHANNEL_IN: "Network input", setups.CHANNEL_OUT: "Network output"}.get(t, t)
         self.note(f"<b style='font-size:12pt'>{title}</b>")
         if self.nid in self.view.locks:
             self.note("🔒 Locked: the admin's suggestions don't touch it.", True)
@@ -336,9 +344,18 @@ class Settings(QWidget):
         elif t == "folder":
             opts = [catalog.Opt("path", "Folder", "folder", paths.received()),
                     catalog.Opt("limit_gb", "Keep at most (GB, 0 = no limit)", "number", "20", lo=0, hi=100000)]
-        elif t == setups.CHANNEL_OUT:
+        if t in (setups.CHANNEL_IN, setups.CHANNEL_OUT):
+            way = "receive" if t == setups.CHANNEL_IN else "send"
+            names = self.view.names
+            pick = [(cid, f"{'from' if way == 'receive' else 'to'} {names.get(ch['other'], '?')}: "
+                          f"{protocol.CHANNEL_TYPES[ch['type']]['label']}" + (f" \"{ch['name']}\"" if ch.get("name") else ""))
+                    for cid, ch in self.view.channels.items() if ch.get(way)]
+            if not n["props"].get("channel"):
+                pick = [("", "Pick a channel…")] + pick
+            opts = [catalog.Opt("channel", "Channel", "choice", "", choices=lambda p=pick: p)]
+        if t == setups.CHANNEL_OUT:
             ch = self.view.channels.get(n["props"].get("channel")) or {}
-            opts = CHANNEL_OPTS.get(ch.get("type"), [])
+            opts = opts + CHANNEL_OPTS.get(ch.get("type"), [])
             if ch.get("type") == "video":
                 self.note("Sent at up to 4K. The graphics card does the work when it can.", True)
         if not opts:
