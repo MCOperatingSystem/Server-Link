@@ -84,10 +84,27 @@ class AdminsTest(unittest.TestCase):
 
         # taking admin away: a new code, her keys go, her later plans aren't taken
         kept_key = sister.state("state.network()['ca_key']")
+        # (a change she makes while away, with many more versions than the creator's)
+        away = sister.py("import json\nfrom server_link.node import state\nstate.save_network = lambda net: None\n"
+                         "net = state.network(); p = json.loads(json.dumps(net['plan']))\n"
+                         "p['version'] += 20; p['network']['name'] = 'While away'\n"
+                         "net = state.sign_plan(net, p)\n"
+                         "print(json.dumps({'plan': net['plan'], 'signature': net['signature']}))")
         old = me.cli("code").stdout.strip()
         me.cli("admin", "remove", "A-Sister")
         wait(lambda: not sister.state("state.is_admin()") and not sister.state("'ca_key' in state.network()"),
              timeout=30)
+        # she comes back with it: nobody takes it, and she takes the creator's plan instead
+        r = sister.py("import json\nfrom server_link.node import peers\n"
+                      f"d = json.loads({away!r})\n"
+                      f"print(peers.call({me.device!r}, 'POST', '/net/plan', d))\n"
+                      f"print(peers.call({dad.device!r}, 'POST', '/net/plan', d))")
+        self.assertNotIn("True", r)
+        sister.py("import json\nfrom server_link.node import state\n"
+                  f"d = json.loads({away!r}); net = state.network()\n"
+                  "net['plan'], net['signature'] = d['plan'], d['signature']; state.save_network(net)")
+        wait(lambda: self.plan(sister)["network"]["name"] == "Home", timeout=40)
+        self.assertEqual(self.plan(dad)["network"]["name"], "Home")
         self.assertNotEqual(me.cli("code").stdout.strip(), old)
         r = sister.cli("channel", "text", "A-Sister", "A-Me", ok=False)
         self.assertIn("admins", r.stderr)

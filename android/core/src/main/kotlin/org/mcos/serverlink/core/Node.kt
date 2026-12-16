@@ -194,11 +194,13 @@ class Node(val dir: File, val events: Events = Events()) {
             .filter { it != creator && it in members }
     }
 
-    fun order(plan: Map<String, Any?>, signature: String): Pair<Long, String> =
-        plan["version"].asLong() to Crypto.sha256hex(signature.toByteArray()).substring(0, 16)
+    /** Which plan wins: the creator's newest admin list first, then the version, then the signature. */
+    fun order(plan: Map<String, Any?>, signature: String): Triple<Long, Long, String> =
+        Triple(plan["admins_grant"].asMap()["n"].asLong(), plan["version"].asLong(),
+            Crypto.sha256hex(signature.toByteArray()).substring(0, 16))
 
-    private fun less(a: Pair<Long, String>, b: Pair<Long, String>) =
-        a.first < b.first || (a.first == b.first && a.second < b.second)
+    private fun less(a: Triple<Long, Long, String>, b: Triple<Long, Long, String>) =
+        a.first < b.first || (a.first == b.first && (a.second < b.second || (a.second == b.second && a.third < b.third)))
 
     private fun memberKey(plans: List<Map<String, Any?>>, device: String): java.security.PublicKey? {
         for (p in plans) {
@@ -269,7 +271,11 @@ class Node(val dir: File, val events: Events = Events()) {
             try {
                 val got = call(did, "GET", "/net/state", null, 8000)
                 val o = got["order"].asList()
-                val theirs = if (o.size == 2) o[0].asLong() to o[1].asStr() else got["version"].asLong() to ""
+                val theirs = when (o.size) {
+                    3 -> Triple(o[0].asLong(), o[1].asLong(), o[2].asStr())
+                    2 -> Triple(0L, o[0].asLong(), o[1].asStr())
+                    else -> Triple(0L, got["version"].asLong(), "")
+                }
                 val net = network() ?: return
                 val mine = order(net["plan"].asMap(), net["signature"].asStr())
                 if (less(mine, theirs)) {
@@ -569,7 +575,7 @@ class Node(val dir: File, val events: Events = Events()) {
                 head.method == "GET" && path == "/net/state" -> {
                     val o = order(net["plan"].asMap(), net["signature"].asStr())
                     Http.respond(out, 200, linkedMapOf("device" to device, "version" to net["plan"].asMap()["version"],
-                        "order" to listOf(o.first, o.second), "app_version" to VERSION, "kind" to KIND,
+                        "order" to listOf(o.first, o.second, o.third), "app_version" to VERSION, "kind" to KIND,
                         "suggestion" to "none", "auto_accept" to false))
                 }
                 head.method == "GET" && path == "/net/setup" ->

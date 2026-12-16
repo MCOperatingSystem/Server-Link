@@ -36,7 +36,7 @@ admins.
   messenger over the text and file channels. Contacts are the machines' names; rename
   them for yourself only.
 - **Remote desktop to servers** on the home network: the admin's *Remote desktop* button.
-- **Servers can show up as several machines** (*Another machine on this computer*, in the virtual machines tab), each with its
+- **Servers can show up as several machines** (*Another machine on this computer*, in the More machines tab), each with its
   own channels and setup, without a VM.
 
 download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the MCOS Store)

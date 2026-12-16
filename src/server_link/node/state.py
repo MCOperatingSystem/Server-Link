@@ -228,9 +228,20 @@ def plan_ok(net, plan, signature):
 
 
 def plan_order(plan, signature):
-    """Which of two plans wins: the higher version; two admins' changes made at the same moment
-    (same version) are settled the same way on every machine, by their signatures."""
-    return (int(plan.get("version", 0)), hashlib.sha256(str(signature).encode()).hexdigest()[:16])
+    """Which of two plans wins: the one with the creator's newest admin list (so an admin who
+    was taken out can't win with changes made after that, while away), then the higher
+    version; two admins' changes made at the same moment are settled the same way on every
+    machine, by their signatures."""
+    return (int((plan.get("admins_grant") or {}).get("n", 0)), int(plan.get("version", 0)),
+            hashlib.sha256(str(signature).encode()).hexdigest()[:16])
+
+
+def order_of(got):
+    """A plan order another machine told (older versions sent [version, hash])."""
+    o = list(got.get("order") or [got.get("version", 0), ""])
+    if len(o) == 2:
+        o = [0] + o
+    return (int(o[0]), int(o[1]), str(o[2]))
 
 
 def adopt(plan, signature):

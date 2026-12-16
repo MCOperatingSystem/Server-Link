@@ -338,9 +338,9 @@ def sync_plans():
             continue
         try:
             got = peers.call(did, "GET", "/net/state", timeout=8)
-            theirs = tuple(got.get("order") or (got.get("version", 0), ""))
+            theirs = state.order_of(got)
             cur = state.network()
-            mine = state.plan_order(cur["plan"], cur.get("signature", "")) if cur else (0, "")
+            mine = state.plan_order(cur["plan"], cur.get("signature", "")) if cur else (0, 0, "")
             if theirs > mine:
                 data = peers.call(did, "GET", "/net/plan", timeout=8)
                 state.adopt(data.get("plan") or {}, data.get("signature") or "")
