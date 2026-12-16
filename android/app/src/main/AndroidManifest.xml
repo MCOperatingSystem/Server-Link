@@ -40,6 +40,10 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".AdminActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".LiveActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />

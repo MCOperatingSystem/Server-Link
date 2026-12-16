@@ -168,8 +168,8 @@ def join(host, port, code, name=None):
         r = conn.getresponse()
         raw = r.read()
     except OSError as e:
-        raise PeerError("The network's admin computer didn't answer. It has to be switched on for "
-                        "someone to join.") from e
+        raise PeerError("The network's admin didn't answer. Its computer has to be switched on (or, on a "
+                        "phone, Server Link open) for someone to join.") from e
     finally:
         conn.close()
     if r.status != 200:

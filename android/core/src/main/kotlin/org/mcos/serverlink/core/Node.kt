@@ -15,8 +15,8 @@ import javax.net.ssl.SSLSocket
 class PeerError(msg: String) : Exception(msg)
 
 /**
- * Server Link on a phone: a member of a network (never its admin). It joins with the network
- * code, keeps the signed plan the same as everyone (checking every signature like the
+ * Server Link on a phone: a member of a network, or its admin (it can make a network, or be
+ * made an admin by the network's creator, like a computer). It joins with the network code, keeps the signed plan the same as everyone (checking every signature like the
  * computers do), answers the other machines over TLS where both sides show the network's
  * certificates, and takes and sends text and files on its channels (MCOS Messenger too).
  *
@@ -144,7 +144,7 @@ class Node(val dir: File, val events: Events = Events()) {
                 Triple(r.status, r.body, fp)
             }
         } catch (e: java.io.IOException) {
-            throw PeerError("The network's admin computer didn't answer. It has to be switched on for someone to join.")
+            throw PeerError("The network's admin didn't answer. Its computer has to be switched on (or, on a phone, Server Link open) for someone to join.")
         }
         if (status != 200) throw PeerError(errorText(raw, "The admin's computer said no. Try again."))
         val answer = try { Json.obj(String(raw)) } catch (e: Exception) { throw PeerError("The answer was garbled. Try again.") }
@@ -167,13 +167,29 @@ class Node(val dir: File, val events: Events = Events()) {
     }
 
     fun leave() {
-        val plan = plan()
+        val net = network() ?: return
+        if (isCreator(net)) throw PeerError("The phone that made the network can't leave it. Delete the network instead.")
+        val plan = net["plan"].asMap()
+        var told = false
         for (admin in admins(plan)) {
             if (admin == device) continue
             try {
                 call(admin, "POST", "/net/leave", null, 6000)
+                told = true
                 break
             } catch (e: PeerError) {
+            }
+        }
+        if (!told && isAdmin(net)) {  // (no other admin answered: this one signs its own leaving)
+            val after = synchronized(lock) {
+                val cur = network() ?: return
+                signPlan(cur, withoutMember(Json.obj(Json.dumps(cur["plan"])), device))
+            }
+            for (did in after["plan"].asMap()["members"].asMap().keys) {
+                try {
+                    call(did, "POST", "/net/plan", linkedMapOf("plan" to after["plan"], "signature" to after["signature"]), 5000)
+                } catch (e: PeerError) {
+                }
             }
         }
         forget("You left the network.")
@@ -251,6 +267,10 @@ class Node(val dir: File, val events: Events = Events()) {
             if (!gone) {
                 net["plan"] = plan
                 net["signature"] = signature
+                if (net["ca_key"] != null && device !in admins(plan)) {  // (not an admin any more: the keys go)
+                    net.remove("ca_key")
+                    net.remove("code")
+                }
                 save("network.json", net)
             }
         }
@@ -279,12 +299,7 @@ class Node(val dir: File, val events: Events = Events()) {
                     if (network() == null) return
                     continue
                 }
-                val o = got["order"].asList()
-                val theirs = when (o.size) {
-                    3 -> Triple(o[0].asLong(), o[1].asLong(), o[2].asStr())
-                    2 -> Triple(0L, o[0].asLong(), o[1].asStr())
-                    else -> Triple(0L, got["version"].asLong(), "")
-                }
+                val theirs = orderOf(got)
                 val net = network() ?: return
                 val mine = order(net["plan"].asMap(), net["signature"].asStr())
                 if (less(mine, theirs)) {
@@ -297,21 +312,389 @@ class Node(val dir: File, val events: Events = Events()) {
             }
             if (network() == null) return
         }
-        keepKey()
+        keepKeys()
+        try { messengerSync() } catch (e: PeerError) { }
         flushOutbox()
     }
 
-    /** Puts this phone's public key in the plan (older networks didn't take it when joining). */
-    private fun keepKey() {
-        val plan = plan()
-        if (plan["members"].asMap()[device].asMap()["key"] != null) return
-        for (admin in admins(plan)) {
-            try {
-                call(admin, "POST", "/net/key", linkedMapOf("key" to identity()["public"]), 6000)
+    private fun orderOf(got: Map<String, Any?>): Triple<Long, Long, String> {
+        val o = got["order"].asList()
+        return when (o.size) {
+            3 -> Triple(o[0].asLong(), o[1].asLong(), o[2].asStr())
+            2 -> Triple(0L, o[0].asLong(), o[1].asStr())
+            else -> Triple(0L, got["version"].asLong(), "")
+        }
+    }
+
+    /** This phone's public key is in the plan (older networks didn't take it when joining), and
+     * an admin phone has the network's keys and newest code (from another admin). */
+    private fun keepKeys() {
+        val net = network() ?: return
+        val plan = net["plan"].asMap()
+        if (plan["members"].asMap()[device].asMap()["key"] == null) {
+            if (isAdmin(net)) {
+                change(catch = false) { it["members"].asMap()[device].asMap()["key"] = identity()["public"] }
                 return
+            }
+            for (admin in admins(plan)) {
+                try {
+                    call(admin, "POST", "/net/key", linkedMapOf("key" to identity()["public"]), 6000)
+                    break
+                } catch (e: PeerError) {
+                }
+            }
+        }
+        val want = device in admins(plan) && (net["ca_key"] == null || net["code_n"].asLong() < plan["code_n"].asLong())
+        if (!want) return
+        for (did in admins(plan)) {
+            if (did == device) continue
+            try {
+                val got = call(did, "POST", "/net/keys", linkedMapOf<String, Any?>(), 6000)
+                if (got["code_n"].asLong() >= plan["code_n"].asLong() && got["ca_key"] is String) {
+                    synchronized(lock) {
+                        val cur = network() ?: return
+                        cur["ca_key"] = got["ca_key"]
+                        cur["code"] = got["code"]
+                        cur["code_n"] = got["code_n"].asLong()
+                        save("network.json", cur)
+                    }
+                    events.changed()
+                    return
+                }
             } catch (e: PeerError) {
             }
         }
+    }
+
+    // ------------------------------------------------------------------ being an admin (like admin.py)
+
+    fun isAdmin(net: Map<String, Any?>? = network()): Boolean =
+        net != null && net["ca_key"] is String && device in admins(net["plan"].asMap())
+
+    fun isCreator(net: Map<String, Any?>? = network()): Boolean = net != null && net["plan"].asMap()["admin"] == device
+
+    /** An admin that has the newest network code (only that one lets machines join). */
+    fun hasCode(net: Map<String, Any?>? = network()): Boolean =
+        isAdmin(net) && net!!["code"] is String && net["code_n"].asLong() >= net["plan"].asMap()["code_n"].asLong()
+
+    /** The network code as people type it (K7QM2-XPA9D), for admins. */
+    fun code(): String? = network()?.takeIf { hasCode(it) }?.get("code")?.asStr()?.let { it.take(5) + "-" + it.drop(5) }
+
+    private fun newCodeText(): String {
+        val r = java.security.SecureRandom()
+        val abc = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+        return (1..10).map { abc[r.nextInt(abc.length)] }.joinToString("")
+    }
+
+    /** A new network with this phone as its admin. */
+    fun create(networkName: String) {
+        if (network() != null) throw PeerError("This phone is already in a network. Leave it (or delete it) first.")
+        val netName = networkName.trim().take(60).ifEmpty { "Home" }
+        val pub = identity()["public"].asStr()
+        val (caKey, ca) = Crypto.newCa(netName)
+        val (did, cert) = Crypto.issue(caKey, ca, pub)
+        val plan = linkedMapOf<String, Any?>(
+            "network" to linkedMapOf("id" to Crypto.nonce().take(16), "name" to netName, "messenger" to true), "version" to 1L, "admin" to did,
+            "deleted" to false,  // (MCOS Messenger on from the start: it's what a phone is for)
+            "members" to linkedMapOf(did to linkedMapOf<String, Any?>("name" to name, "kind" to KIND, "x" to 0L, "y" to 0L, "key" to pub)),
+            "channels" to linkedMapOf<String, Any?>(), "suggestions" to linkedMapOf<String, Any?>())
+        synchronized(lock) {
+            if (network() != null) throw PeerError("This phone is already in a network. Leave it (or delete it) first.")
+            save("network.json", linkedMapOf("ca" to ca, "cert" to cert, "ca_key" to caKey, "code" to newCodeText(),
+                "plan" to plan, "signature" to Crypto.sign(caKey, plan)))
+        }
+        events.changed()
+    }
+
+    private fun signPlan(net: MutableMap<String, Any?>, plan: MutableMap<String, Any?>): MutableMap<String, Any?> {
+        val p = LinkedHashMap(plan)
+        p["version"] = net["plan"].asMap()["version"].asLong() + 1
+        if (p["admins_grant"].asMap().isNotEmpty() || net["plan"].asMap()["admins_grant"].asMap().isNotEmpty()) {
+            val body = LinkedHashMap(p).apply { put("signer", linkedMapOf("device" to device)) }
+            p["signer"] = linkedMapOf("device" to device, "sig" to Crypto.sign(identity()["key"].asStr(), body))
+        }
+        net["plan"] = p
+        net["signature"] = Crypto.sign(net["ca_key"].asStr(), p)
+        save("network.json", net)
+        return net
+    }
+
+    @Volatile private var caught = 0L
+
+    /** With more than one admin: first takes a newer plan another admin may have just made. */
+    private fun catchUp() {
+        val net = network() ?: return
+        val plan = net["plan"].asMap()
+        val now = System.currentTimeMillis() / 1000.0
+        val found = found()
+        for (did in admins(plan)) {
+            if (did == device) continue
+            val seen = found[did].asMap()["seen"]
+            if (seen !is Number || now - seen.toDouble() > 600) continue
+            try {
+                val theirs = orderOf(call(did, "GET", "/net/state", null, 1500))
+                val cur = network() ?: return
+                if (less(order(cur["plan"].asMap(), cur["signature"].asStr()), theirs)) {
+                    val data = call(did, "GET", "/net/plan", null, 3000)
+                    adopt(data["plan"].asMap(), data["signature"].asStr())
+                }
+            } catch (e: PeerError) {
+            }
+        }
+    }
+
+    private fun <T> change(catch: Boolean = true, fn: (MutableMap<String, Any?>) -> T): T {
+        var net = network() ?: throw PeerError("This phone isn't in a network.")
+        if (!isAdmin(net)) throw PeerError("Only the network's admins can change that.")
+        if (catch && net["plan"].asMap()["admins_grant"].asMap().isNotEmpty() && System.currentTimeMillis() - caught > 3000) {
+            catchUp()
+            caught = System.currentTimeMillis()
+            net = network() ?: throw PeerError("This phone isn't in a network any more.")
+            if (!isAdmin(net)) throw PeerError("Only the network's admins can change that.")
+        }
+        val r = synchronized(lock) {
+            val cur = network() ?: throw PeerError("This phone isn't in a network any more.")
+            val plan = Json.obj(Json.dumps(cur["plan"]))
+            val r = fn(plan)
+            signPlan(cur, plan)
+            r
+        }
+        events.changed()
+        Thread({ try { syncPlans() } catch (e: Exception) { } }, "server-link-spread").apply { isDaemon = true; start() }
+        return r
+    }
+
+    private fun members(plan: Map<String, Any?>) = plan["members"].asMap()
+
+    private fun uniqueName(plan: Map<String, Any?>, wanted: String, dev: String?): String {
+        val base = wanted.trim().take(56).ifEmpty { "A computer" }
+        val taken = members(plan).filter { it.key != dev }.map { it.value.asMap()["name"].asStr().lowercase() }.toSet()
+        var out = base
+        var n = 2
+        while (out.lowercase() in taken) out = "$base ${n++}"
+        return out
+    }
+
+    private fun withoutMember(plan: MutableMap<String, Any?>, dev: String): MutableMap<String, Any?> {
+        members(plan).remove(dev)
+        plan["suggestions"].asMap().remove(dev)
+        val chans = plan["channels"].asMap()
+        for (v in chans.values) for (end in listOf("a", "b")) if (v.asMap()[end] == dev) v.asMap()[end] = ""
+        plan["channels"] = LinkedHashMap(chans.filter { it.value.asMap()["a"].asStr().isNotEmpty() || it.value.asMap()["b"].asStr().isNotEmpty() })
+        return plan
+    }
+
+    /** A member by device id or (any case) name. */
+    fun findMember(text: String): String {
+        val m = members(plan())
+        if (text in m) return text
+        val hits = m.filter { it.value.asMap()["name"].asStr().equals(text, true) }.keys
+        return hits.singleOrNull() ?: throw PeerError("No single machine called \"$text\" in the network.")
+    }
+
+    val channelKinds = linkedMapOf("text" to "Text", "files" to "Files", "video" to "Live video", "audio" to "Live audio",
+        "input" to "Mouse & keyboard")
+
+    /** A new channel from machine a to b (both ways when both); either end may be "" (not connected yet). */
+    fun addChannel(kind: String, a: String, b: String, both: Boolean = false, chName: String = ""): String {
+        if (kind !in channelKinds) throw PeerError("There's no channel kind called \"$kind\".")
+        if (a.isNotEmpty() && a == b) throw PeerError("A channel goes between two different machines.")
+        return change { plan ->
+            for (d in listOf(a, b)) if (d.isNotEmpty() && d !in members(plan)) throw PeerError("That machine isn't in the network.")
+            val cid = Crypto.nonce().take(10)
+            plan["channels"] = plan["channels"].asMap().also {
+                it[cid] = linkedMapOf("type" to kind, "a" to a, "b" to b, "both" to both, "name" to chName.trim().take(60))
+            }
+            cid
+        }
+    }
+
+    fun setChannel(cid: String, a: String? = null, b: String? = null, both: Boolean? = null, chName: String? = null, flip: Boolean = false) =
+        change { plan ->
+            val ch = plan["channels"].asMap()[cid]?.asMap() ?: throw PeerError("That channel isn't there any more.")
+            if (both != null) ch["both"] = both
+            if (chName != null) ch["name"] = chName.trim().take(60)
+            if (flip) ch["a"] = ch["b"].also { ch["b"] = ch["a"] }
+            for ((end, d) in listOf("a" to a, "b" to b)) {
+                if (d == null) continue
+                if (d.isNotEmpty() && d !in members(plan)) throw PeerError("That machine isn't in the network.")
+                ch[end] = d
+            }
+            if (ch["a"].asStr().isNotEmpty() && ch["a"] == ch["b"]) throw PeerError("A channel goes between two different machines.")
+        }
+
+    fun removeChannel(cid: String) = change { plan ->
+        plan["channels"].asMap().remove(cid) ?: throw PeerError("That channel isn't there any more.")
+        Unit
+    }
+
+    fun renameMember(dev: String, newName: String) {
+        val n = newName.trim().take(60)
+        if (n.isEmpty()) throw PeerError("A name can't be empty.")
+        change { plan -> members(plan)[dev]?.asMap()?.let { it["name"] = uniqueName(plan, n, dev) }; Unit }
+    }
+
+    fun renameNetwork(newName: String) {
+        val n = newName.trim().take(60)
+        if (n.isNotEmpty()) change { plan -> plan["network"].asMap()["name"] = n }
+    }
+
+    /** Takes a machine out of the network (its channel ends stay, not connected). */
+    fun removeMember(dev: String) {
+        val net = network() ?: throw PeerError("This phone isn't in a network.")
+        if (!isAdmin(net)) throw PeerError("Only the network's admins can change that.")
+        if (dev == device) throw PeerError(if (isCreator(net)) "The phone that made the network can't remove itself. Delete the network instead."
+            else "To take this phone out, choose \"Leave the network\".")
+        val plan = net["plan"].asMap()
+        if (dev in admins(plan) && !isCreator(net)) throw PeerError("Only the machine that made the network can take an admin out.")
+        if (dev in admins(plan)) setAdmin(dev, false)
+        change { p -> withoutMember(p, dev); Unit }
+    }
+
+    /** A new network code (the other admins pick it up by themselves). */
+    fun newCode(): String {
+        val code = newCodeText()
+        change(catch = false) { plan -> plan["code_n"] = plan["code_n"].asLong() + 1 }
+        synchronized(lock) {
+            val net = network() ?: throw PeerError("This phone isn't in a network any more.")
+            net["code"] = code
+            net["code_n"] = net["plan"].asMap()["code_n"].asLong()
+            save("network.json", net)
+        }
+        events.changed()
+        return code
+    }
+
+    /** (only the network's creator) Makes a machine an admin too, or not any more. */
+    fun setAdmin(dev: String, on: Boolean) {
+        val net = network() ?: throw PeerError("This phone isn't in a network.")
+        if (!isCreator(net) || !isAdmin(net)) throw PeerError("Only the machine that made the network can choose its admins.")
+        val plan = net["plan"].asMap()
+        if (dev == plan["admin"]) throw PeerError("The machine that made the network is always its admin.")
+        val m = members(plan)[dev]?.asMap() ?: throw PeerError("That machine isn't in the network.")
+        if (on && m["key"] == null) throw PeerError("${m["name"].asStr("That machine")} needs to be switched on once with a newer Server Link first. Try again in a minute.")
+        val cur = admins(plan).toSet() - plan["admin"].asStr()
+        val want = if (on) cur + dev else cur - dev
+        if (want == cur) return
+        val old = plan["admins_grant"].asMap()
+        val grant = linkedMapOf<String, Any?>("admins" to want.sorted(), "n" to old["n"].asLong() + 1)
+        grant["sig"] = Crypto.sign(identity()["key"].asStr(), grantBody(plan, grant))
+        change { p ->
+            p["admins_grant"] = grant
+            members(p)[p["admin"].asStr()].asMap().let { if (it["key"] == null) it["key"] = identity()["public"] }
+        }
+        if (!on) newCode()  // (the old code goes with the admin who knew it)
+    }
+
+    /** Everyone leaves (the signed "deleted" plan reaches the others). Only its creator. */
+    fun deleteNetwork() {
+        if (!isCreator()) throw PeerError("Only the machine that made the network can delete it.")
+        change { plan ->
+            plan["deleted"] = true
+            plan["channels"] = linkedMapOf<String, Any?>()
+            plan["suggestions"] = linkedMapOf<String, Any?>()
+        }
+        val net = network() ?: return
+        val threads = members(net["plan"].asMap()).keys.filter { it != device }.map { did ->
+            Thread {
+                try {
+                    call(did, "POST", "/net/plan", linkedMapOf("plan" to net["plan"], "signature" to net["signature"]), 5000)
+                } catch (e: PeerError) {
+                }
+            }.apply { start() }
+        }
+        threads.forEach { it.join(6000) }
+        forget("You deleted the network.")
+    }
+
+    // MCOS Messenger for the whole network (like messenger.py's admin side): every two machines
+    // get a two-way "Messenger" text channel and a "Messenger files" channel.
+
+    fun messengerOn(plan: Map<String, Any?> = plan()): Boolean = plan["network"].asMap()["messenger"].asBool()
+
+    private fun messengerChanges(plan: Map<String, Any?>): Pair<List<Triple<String, String, String>>, List<String>> {
+        val ms = members(plan).keys.sorted()
+        val have = HashSet<String>()
+        val remove = mutableListOf<String>()
+        for ((cid, v) in plan["channels"].asMap()) {
+            val ch = v.asMap()
+            if (!ch["messenger"].asBool()) continue
+            val pair = listOf(ch["a"].asStr(), ch["b"].asStr()).sorted()
+            val key = pair.joinToString("|") + "|" + ch["type"].asStr()
+            if (!messengerOn(plan) || ch["a"].asStr() !in ms || ch["b"].asStr() !in ms || key in have) remove.add(cid) else have.add(key)
+        }
+        val add = mutableListOf<Triple<String, String, String>>()
+        if (messengerOn(plan)) for (i in ms.indices) for (j in i + 1 until ms.size) for (kind in listOf("text", "files"))
+            if ("${ms[i]}|${ms[j]}|$kind" !in have) add.add(Triple(kind, ms[i], ms[j]))
+        return add to remove
+    }
+
+    /** (admin) Keeps Messenger's channels matching the network. */
+    fun messengerSync(): Boolean {
+        val net = network() ?: return false
+        if (!isAdmin(net)) return false
+        val (add, remove) = messengerChanges(net["plan"].asMap())
+        if (add.isEmpty() && remove.isEmpty()) return false
+        change(catch = false) { plan ->
+            val (a2, r2) = messengerChanges(plan)
+            val chans = plan["channels"].asMap()
+            r2.forEach { chans.remove(it) }
+            for ((kind, a, b) in a2) chans[Crypto.nonce().take(10)] = linkedMapOf("type" to kind, "a" to a, "b" to b, "both" to true,
+                "name" to (if (kind == "text") "Messenger" else "Messenger files"), "messenger" to true)
+            plan["channels"] = chans
+        }
+        return true
+    }
+
+    fun setMessenger(on: Boolean) {
+        change { plan -> plan["network"].asMap()["messenger"] = on }
+        messengerSync()
+    }
+
+    /** (admin) A machine answers Messenger with its AI (it needs Local AI: computers only). */
+    fun setAiContact(dev: String, on: Boolean) = change { plan ->
+        val m = members(plan)[dev]?.asMap() ?: throw PeerError("That machine isn't in the network.")
+        m["ai_contact"] = on
+    }
+
+    private val joinFails = mutableListOf<Long>()
+
+    private fun answerJoin(inp: InputStream, out: OutputStream, head: Http.Head) {
+        val net = network()
+        if (!isAdmin(net)) return Http.respond(out, 409, mapOf("error" to "This machine isn't a network's admin."))
+        if (!hasCode(net)) return Http.respond(out, 409, mapOf("error" to "This admin doesn't have the newest network code yet. Try again in a minute."))
+        val data = try { Json.obj(String(Http.readBody(inp, head, 262144))) } catch (e: Exception) { linkedMapOf() }
+        val now = System.currentTimeMillis()
+        synchronized(joinFails) {
+            joinFails.removeAll { now - it > 15 * 60_000L }
+            if (joinFails.size >= 5) return Http.respond(out, 429, mapOf("error" to "The code was typed wrong too often. Wait 15 minutes, then try again."))
+        }
+        val pub = data["public_key"].asStr()
+        val nonce = data["nonce"].asStr()
+        val code = net!!["code"].asStr()
+        val fp = Crypto.fingerprintPem(net["cert"].asStr())
+        val proof = data["proof"].asStr()
+        if (nonce.length < 16 || pub.isEmpty() || !java.security.MessageDigest.isEqual(proof.toByteArray(),
+                Crypto.joinProof(code, fp, nonce, pub).toByteArray())) {
+            synchronized(joinFails) { joinFails.add(now) }
+            return Http.respond(out, 403, mapOf("error" to "That network code isn't right. Check it with the network's admin."))
+        }
+        val (did, cert) = try { Crypto.issue(net["ca_key"].asStr(), net["ca"].asStr(), pub) } catch (e: Exception) {
+            return Http.respond(out, 400, mapOf("error" to "That machine's key can't be used."))
+        }
+        val after = synchronized(lock) {
+            val cur = network() ?: return Http.respond(out, 409, mapOf("error" to "This machine isn't a network's admin."))
+            val plan = Json.obj(Json.dumps(cur["plan"]))
+            val kind = data["kind"].asStr().takeIf { it in listOf("pc", "server", "phone") } ?: "pc"
+            val old = members(plan)[did].asMap()
+            val n = members(plan).size
+            members(plan)[did] = linkedMapOf<String, Any?>("name" to (old["name"] as? String ?: uniqueName(plan, data["name"].asStr(), did)),
+                "kind" to kind, "x" to (old["x"] ?: (420L * (n % 3))), "y" to (old["y"] ?: (280L * (n / 3))), "key" to pub)
+            signPlan(cur, plan)
+        }
+        events.changed()
+        Http.respond(out, 200, linkedMapOf("ca" to after["ca"], "cert" to cert, "plan" to after["plan"], "signature" to after["signature"],
+            "proof" to Crypto.adminProof(code, fp, nonce, cert)))
     }
 
     // ------------------------------------------------------------------ channels
@@ -573,7 +956,7 @@ class Node(val dir: File, val events: Events = Events()) {
         val plan = plan()
         return linkedMapOf("name" to (plan["members"].asMap()[device].asMap()["name"] as? String ?: name), "kind" to KIND,
             "net" to plan["network"].asMap()["id"].asStr(), "netname" to plan["network"].asMap()["name"].asStr(),
-            "admin" to "", "v" to VERSION)
+            "admin" to (if (hasCode()) "1" else ""), "v" to VERSION)
     }
 
     /** Starts answering on the first free port from 47820. */
@@ -582,7 +965,7 @@ class Node(val dir: File, val events: Events = Events()) {
         var last: Exception? = null
         for (p in firstPort until firstPort + 20) {
             try {
-                val ctx = network()?.let { context() }
+                val ctx = network()?.let { Crypto.answerContext(it["cert"].asStr(), identity()["key"].asStr(), it["ca"].asStr()) }
                 val ss = if (ctx != null) (ctx.serverSocketFactory.createServerSocket() as SSLServerSocket).apply {
                     wantClientAuth = true
                     if (supportedProtocols.contains("TLSv1.3")) enabledProtocols = arrayOf("TLSv1.3")
@@ -629,9 +1012,10 @@ class Node(val dir: File, val events: Events = Events()) {
             val path = head.path.substringBefore('?')
             if (head.method == "GET" && path == "/net/hello")
                 return Http.respond(out, 200, LinkedHashMap(props()).apply { put("app", "server-link"); put("device", device) })
-            if (path == "/net/join") return Http.respond(out, 409, mapOf("error" to "This machine isn't a network's admin."))
+            if (path == "/net/join") return if (head.method == "POST") answerJoin(inp, out, head)
+                else Http.respond(out, 405, mapOf("error" to "Joining is a POST."))
             val net = network()
-            val who = (sock as? SSLSocket)?.let { Crypto.peerDevice(it) }
+            val who = if (net == null) null else (sock as? SSLSocket)?.let { Crypto.memberOf(it, net["ca"].asStr()) }
             if (net != null && who != null && head.method == "GET" && path == "/net/plan")  // (also to one taken out while away)
                 return Http.respond(out, 200, linkedMapOf("plan" to net["plan"], "signature" to net["signature"]))
             if (net == null || who == null || who !in net["plan"].asMap()["members"].asMap())
@@ -648,6 +1032,33 @@ class Node(val dir: File, val events: Events = Events()) {
                     Http.respond(out, 200, linkedMapOf("device" to device, "version" to net["plan"].asMap()["version"],
                         "order" to listOf(o.first, o.second, o.third), "app_version" to VERSION, "kind" to KIND,
                         "suggestion" to "none", "auto_accept" to false))
+                }
+                head.method == "POST" && path == "/net/leave" -> {
+                    if (!isAdmin(net)) Http.respond(out, 403, mapOf("error" to "Only the network's admins can take a machine out."))
+                    else {
+                        change { p -> withoutMember(p, who); Unit }
+                        Http.respond(out, 200, mapOf("ok" to true))
+                    }
+                }
+                head.method == "POST" && path == "/net/keys" -> {
+                    if (who !in admins(net["plan"].asMap()) || !isAdmin(net))
+                        Http.respond(out, 403, mapOf("error" to "Only the network's admins get its keys."))
+                    else Http.respond(out, 200, linkedMapOf("ca_key" to net["ca_key"], "code" to net["code"], "code_n" to net["code_n"].asLong()))
+                }
+                head.method == "POST" && path == "/net/key" -> {
+                    val data = Json.obj(String(Http.readBody(inp, head, 262144)))
+                    val key = data["key"].asStr()
+                    val ok = try { Crypto.publicKey(key); true } catch (e: Exception) { false }
+                    when {
+                        !isAdmin(net) -> Http.respond(out, 403, mapOf("error" to "Only the network's admins add keys."))
+                        !ok -> Http.respond(out, 400, mapOf("error" to "That isn't a key."))
+                        Crypto.deviceId(key) != who -> Http.respond(out, 403, mapOf("error" to "That key isn't this machine's."))
+                        else -> {
+                            if (members(net["plan"].asMap())[who].asMap()["key"] == null)
+                                change(catch = false) { p -> members(p)[who].asMap()["key"] = key }
+                            Http.respond(out, 200, mapOf("ok" to true))
+                        }
+                    }
                 }
                 head.method == "GET" && path == "/net/setup" ->
                     Http.respond(out, 200, linkedMapOf("setup" to linkedMapOf("nodes" to linkedMapOf<String, Any?>(), "links" to listOf<Any?>()),
