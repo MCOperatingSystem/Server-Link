@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The command line (for servers without a screen, and for scripts)."""
+
+import sys
+import time
+
+from .. import protocol
+from . import admin, peers, state
+
+
+def _admin_address(timeout=8):
+    """Where an admin of a network on this local network answers (from the service's list)."""
+    end = time.time() + timeout
+    while True:
+        admins = [f for f in peers.found(max_age=300).values() if f.get("admin") == "1" and f.get("addresses")]
+        if admins or time.time() > end:
+            break
+        time.sleep(1)
+    if not admins:
+        return None
+    if len(admins) > 1:
+        names = ", ".join(f.get("netname") or "?" for f in admins)
+        print(f"Several networks here ({names}); joining the first. Use --host to pick.", file=sys.stderr)
+    f = admins[0]
+    return f["addresses"][0], int(f.get("port") or protocol.PORT)
+
+
+def _opts(args):
+    out = {}
+    for a in args:
+        k, _, v = a.partition("=")
+        if v.lower() in ("yes", "true", "on", "1"):
+            out[k] = True
+        elif v.lower() in ("no", "false", "off", "0"):
+            out[k] = False
+        else:
+            out[k] = v
+    return out
+
+
+def _read_setup(path):
+    import json
+    from . import setup
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if path.endswith(".atm"):
+        return setup.from_atm(text)
+    return setup.clean(json.loads(text))
+
+
+def main(args):
+    cmd, rest = args[0], args[1:]
+    try:
+        if cmd == "create":
+            net = state.create(" ".join(rest) or f"{state.nice_hostname()}'s network")
+            print(f"Network \"{net['plan']['network']['name']}\" made. Its code: {protocol.format_code(net['code'])}")
+            return 0
+        if cmd == "join":
+            if not rest:
+                print("Usage: server-link join CODE [--host ADDRESS[:PORT]]", file=sys.stderr)
+                return 2
+            host = None
+            if "--host" in rest:
+                i = rest.index("--host")
+                h, _, p = rest[i + 1].partition(":")
+                host = (h, int(p or protocol.PORT))
+                rest = rest[:i] + rest[i + 2:]
+            host = host or _admin_address()
+            if not host:
+                print("No network's admin computer found on this local network. Is it switched on?", file=sys.stderr)
+                return 1
+            name = peers.join(host[0], host[1], rest[0])
+            print(f"Joined \"{name}\".")
+            if state.kind() == "server":
+                from ..ui import system
+                system.set_linger(True)
+            return 0
+        if cmd == "code":
+            if "--new" in rest:
+                print(protocol.format_code(admin.new_code()))
+            else:
+                net = state.network()
+                if not state.is_admin(net):
+                    print("Only the network's admin has the code.", file=sys.stderr)
+                    return 1
+                print(protocol.format_code(net["code"]))
+            return 0
+        if cmd == "status":
+            net = state.network()
+            if not net:
+                print("Not in a network.")
+                return 0
+            plan = net["plan"]
+            me = state.identity()["device"]
+            print(f"Network: {plan['network']['name']} (version {plan['version']})")
+            for did, m in plan["members"].items():
+                tags = [protocol.KINDS.get(m.get("kind"), "?")] + (["admin"] if did == plan["admin"] else []) + \
+                       (["this computer"] if did == me else [])
+                print(f"  {m['name']}  [{', '.join(tags)}]  {did}")
+            for cid, ch in plan.get("channels", {}).items():
+                arrow = "<->" if ch.get("both") else "->"
+                print(f"  channel {cid}: {plan['members'][ch['a']]['name']} {arrow} {plan['members'][ch['b']]['name']}"
+                      f"  {protocol.CHANNEL_TYPES[ch['type']]['label']}" + (f" \"{ch['name']}\"" if ch.get("name") else ""))
+            print(f"  admin's suggestion for this computer: {state.suggestion_state(net)}")
+            return 0
+        if cmd == "channel":   # channel KIND FROM TO [both] [name=...]
+            opts = _opts(rest[3:])
+            print(admin.add_channel(rest[0], admin.find_member(rest[1]), admin.find_member(rest[2]),
+                                    both=bool(opts.get("both")), name=opts.get("name") or ""))
+            return 0
+        if cmd == "unchannel":
+            admin.remove_channel(admin.find_channel(rest[0]))
+            return 0
+        if cmd == "suggest":   # suggest MACHINE FILE (.json setup or Audio Nodes .atm)
+            print(admin.suggest(admin.find_member(rest[0]), _read_setup(rest[1])))
+            return 0
+        if cmd == "setup":     # setup FILE: this machine's own setup
+            state.save_setup(_read_setup(rest[0]))
+            return 0
+        if cmd == "lock":      # lock NODE-ID or KIND like send:video
+            st = state.setup_state()
+            state.save_setup(locks=st["locks"] + rest)
+            return 0
+        if cmd == "unlock":
+            st = state.setup_state()
+            state.save_setup(locks=[x for x in st["locks"] if x not in rest])
+            return 0
+        if cmd in ("accept", "decline"):
+            if not state.answer_suggestion(cmd == "accept"):
+                print("The admin hasn't suggested anything for this computer.", file=sys.stderr)
+                return 1
+            return 0
+        if cmd == "send":      # send CHANNEL TEXT...
+            from . import channels
+            channels.send_text(admin.find_channel(rest[0]), " ".join(rest[1:]))
+            return 0
+        if cmd == "send-files":
+            from . import channels
+            channels.send_files(admin.find_channel(rest[0]), rest[1:])
+            return 0
+        if cmd == "leave":
+            net = state.network()
+            if net and not state.is_admin(net):
+                try:
+                    peers.call(net["plan"]["admin"], "POST", "/net/leave", timeout=8)
+                except peers.PeerError:
+                    pass
+            elif net:
+                admin.delete_network()
+                print("The network is deleted; the others leave it when they hear about it.")
+                return 0
+            state.leave()
+            return 0
+    except (admin.AdminError, peers.PeerError, IndexError, KeyError, OSError, ValueError) as e:
+        print(str(e) or "Missing something: see server-link --help", file=sys.stderr)
+        return 1
+    print(f"Unknown command {cmd}. See server-link --help", file=sys.stderr)
+    return 2

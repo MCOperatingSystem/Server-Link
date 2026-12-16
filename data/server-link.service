@@ -1,0 +1,14 @@
+# Server Link's background service: keeps this computer in its network (wires, approvals,
+# files, AI, Minecraft). On for everyone at login; it does nothing until you create or
+# join a network.
+[Unit]
+Description=Server Link (this computer's place in its network)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/server-link --daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

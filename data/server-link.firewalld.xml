@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <service>
   <short>Server Link</short>
-  <description>Server Link Server: paired computers on this network use this computer's AI, Minecraft servers and shared folders.</description>
+  <description>Server Link: computers in the same Server Link network reach each other (encrypted).</description>
   <port protocol="tcp" port="47820-47839"/>
 </service>

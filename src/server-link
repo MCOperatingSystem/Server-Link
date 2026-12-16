@@ -1,12 +1,47 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Server Link: use a home server on this network (AI models, Minecraft servers, files)."""
+"""Server Link: connect the computers at home. The admin makes channels (text, files,
+live video, live audio) between machines; on each machine its person decides what the
+channels are plugged into (the inside setup).
+
+  server-link                      the window
+  server-link create NAME          make a network (this computer is its admin)
+  server-link join CODE [--host ADDRESS[:PORT]]   join with the network code
+  server-link status               the network, its machines and channels
+  server-link code [--new]         the network code (admin)
+  server-link channel KIND FROM TO [both=yes] [name=NAME]   (admin) KIND: text files video audio
+  server-link unchannel CHANNEL    (admin)
+  server-link suggest MACHINE FILE (admin) suggest a machine's inside setup (.json)
+  server-link setup FILE           this computer's own inside setup
+  server-link lock NODE|send:KIND  / unlock …   parts suggestions never touch
+  server-link accept|decline       answer the admin's suggestion
+  server-link send CHANNEL TEXT    / send-files CHANNEL FILE…
+  server-link leave                leave the network
+  server-link --daemon             the background service itself (server-link.service)
+"""
 import os
 import sys
 
 here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, here if os.path.isdir(os.path.join(here, "server_link")) else "/usr/lib/server-link")
 
-from server_link.client.app import main  # noqa: E402
 
-sys.exit(main())
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "--daemon":
+        from server_link.node import daemon
+        return daemon.main()
+    if cmd == "--screencast":
+        from server_link.media import screencast
+        return screencast.main(argv[2:])
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if cmd:
+        from server_link.node import cli
+        return cli.main(argv[1:])
+    from server_link.ui.app import main as window
+    return window(argv)
+
+
+sys.exit(main(sys.argv))

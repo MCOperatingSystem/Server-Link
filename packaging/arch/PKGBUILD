@@ -9,20 +9,22 @@ url="https://github.com/MCOperatingSystem/Server-Link"
 license=(GPL-3.0-or-later)
 
 package_server-link() {
-    pkgdesc="Use a home server on your network for AI models, Minecraft servers and files"
-    depends=(python python-pyqt6 python-zeroconf systemd)
-    optdepends=('mcos-local-ai: run Local AI on the home server')
+    pkgdesc="Connect the computers at home: text, files, live video and live audio channels, end-to-end encrypted"
+    depends=(python python-pyqt6 python-zeroconf python-cryptography ffmpeg systemd polkit)
+    optdepends=('libpulse: microphones, speakers and app sound'
+                'pipewire: app sound'
+                'python-dbus-next: screen sharing on Wayland'
+                'gst-plugin-pipewire: screen sharing on Wayland'
+                'v4l2loopback-dkms: the virtual camera')
+    install=server-link.install
     local src=${SERVER_LINK_SRC:-$startdir/../..}
-    "$src/packaging/install.sh" "$pkgdir" "$pkgver" client
+    "$src/packaging/install.sh" "$pkgdir" "$pkgver" app
     install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
 
 package_server-link-server() {
-    pkgdesc="Share this computer's AI models, Minecraft servers and folders with your other computers"
-    depends=(python python-pyqt6 python-zeroconf openssl systemd polkit)
-    optdepends=('mcos-local-ai: share AI models' 'mcos-server: share Minecraft servers')
-    install=server-link-server.install
+    pkgdesc="Makes this machine a Server Link server: the network's admin decides its setup"
+    depends=("server-link=$pkgver")
     local src=${SERVER_LINK_SRC:-$startdir/../..}
     "$src/packaging/install.sh" "$pkgdir" "$pkgver" server
-    install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

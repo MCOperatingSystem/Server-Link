@@ -1,0 +1,414 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Channels in action on one machine.
+
+This machine's own apps (Audio Nodes, Server Link's window, anything) plug into channels
+on 127.0.0.1:47850. They send one line of JSON first:
+    {"token": <~/.local/state/server-link/local-token>, "channel": ID, "dir": "send"|"receive"}
+and get one line back: {"ok": true} or {"error": "..."}. After that the connection is the
+channel: what a sender writes arrives at the other machine's receivers, as it is.
+
+What may flow is decided by this machine's inside setup: a channel only sends when its
+"channel-out" node is wired to something, and only receives when its "channel-in" node is.
+So whatever the admin builds, the person here (and their locks) decide.
+
+Text and files have a shape so any app can read them:
+    text   one JSON object per line: {"text": "..."}
+    files  a JSON line {"file": NAME, "size": BYTES}, then exactly that many bytes
+Live video and audio are a stream of whatever the sender encodes (Audio Nodes sends
+MPEG-TS from ffmpeg).
+
+Two of the inside nodes are run by this service itself:
+    chat     text that arrives is kept as messages (the window shows them, and a notice pops up)
+    folder   files that arrive are saved in a folder, up to a size limit
+"""
+
+import json
+import os
+import socket
+import socketserver
+import threading
+import time
+
+from .. import paths, protocol, store
+from . import peers, setup as setups, state
+
+BLOCK = 1 << 16
+
+
+class Hub:
+    """Who on this machine listens to which channel."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.receivers = {}  # cid -> set of objects with .feed(bytes) and .done()
+
+    def add(self, cid, r):
+        with self.lock:
+            self.receivers.setdefault(cid, set()).add(r)
+
+    def remove(self, cid, r):
+        with self.lock:
+            self.receivers.get(cid, set()).discard(r)
+
+    def listeners(self, cid):
+        with self.lock:
+            return list(self.receivers.get(cid, ()))
+
+
+HUB = Hub()
+
+
+def plugged(cid, direction):
+    """True when this machine's setup has that end of the channel wired to something."""
+    ends = setups.channel_ends(state.setup_state()["setup"]).get(cid) or {}
+    return bool(ends.get("in" if direction == "receive" else "out"))
+
+
+def why_not(cid, direction, who=None):
+    """None when it may flow, else a plain sentence."""
+    net = state.network()
+    if not net:
+        return "This computer isn't in a network."
+    ch = state.my_channels(net).get(cid)
+    if not ch:
+        return "That channel isn't there (any more)."
+    if direction == "send" and not ch["send"]:
+        return "That channel only goes the other way."
+    if direction == "receive" and not ch["receive"]:
+        return "That channel only goes the other way."
+    if who and who != ch["other"]:
+        return "That machine isn't on this channel."
+    if not plugged(cid, direction):
+        me = net["plan"]["members"].get(state.identity()["device"], {}).get("name", "this computer")
+        return (f"{state.channel_label(ch)} isn't plugged into anything on {me}, so nothing "
+                f"{'leaves' if direction == 'send' else 'arrives'} there.")
+    return None
+
+
+# ---------------------------------------------------------------------- arriving from the network
+
+def incoming(cid, who, rfile):
+    """Feeds a stream from another machine to the receivers here. Ends when it ends."""
+    targets = HUB.listeners(cid)
+    try:
+        while True:
+            block = rfile.read1(BLOCK) if hasattr(rfile, "read1") else rfile.read(BLOCK)
+            if not block:
+                break
+            for r in list(targets):
+                try:
+                    r.feed(block, who)
+                except Exception:  # noqa: BLE001 - one broken receiver doesn't stop the others
+                    targets.remove(r)
+                    HUB.remove(cid, r)
+            new = [r for r in HUB.listeners(cid) if r not in targets]
+            targets += new
+            if not plugged(cid, "receive"):
+                break  # (unplugged here a moment ago: stop taking it)
+    finally:
+        for r in targets:
+            try:
+                r.done(who)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# ---------------------------------------------------------------------- this machine's apps
+
+class SocketReceiver:
+    def __init__(self, sock):
+        self.sock = sock
+
+    def feed(self, block, who):
+        self.sock.sendall(block)
+
+    def done(self, who):
+        pass
+
+
+class LocalHandler(socketserver.StreamRequestHandler):
+    def handle(self):
+        try:
+            head = json.loads(self.rfile.readline(4096) or b"{}")
+        except ValueError:
+            head = {}
+        if not isinstance(head, dict) or not _token_ok(head.get("token")):
+            return self.say({"error": "Wrong or missing token (it's in ~/.local/state/server-link/local-token)."})
+        cid, direction = str(head.get("channel") or ""), head.get("dir")
+        if direction not in ("send", "receive"):
+            return self.say({"error": "\"dir\" is \"send\" or \"receive\"."})
+        problem = why_not(cid, direction)
+        if problem:
+            return self.say({"error": problem})
+        if direction == "receive":
+            r = SocketReceiver(self.connection)
+            HUB.add(cid, r)
+            self.say({"ok": True})
+            try:
+                while self.rfile.read(BLOCK):  # (until the app goes)
+                    pass
+            except OSError:
+                pass
+            finally:
+                HUB.remove(cid, r)
+            return
+        ch = state.my_channels()[cid]
+        try:
+            remote = peers.open_stream(ch["other"], cid)
+        except peers.PeerError as e:
+            return self.say({"error": str(e)})
+        self.say({"ok": True})
+        try:
+            while block := self.rfile.read1(BLOCK):
+                remote.sendall(block)
+        except OSError:
+            pass
+        finally:
+            try:
+                remote.close()
+            except OSError:
+                pass
+
+    def say(self, data):
+        try:
+            self.wfile.write(json.dumps(data).encode() + b"\n")
+            self.wfile.flush()
+        except OSError:
+            pass
+
+
+def _token_ok(tok):
+    import hmac
+    return isinstance(tok, str) and hmac.compare_digest(tok, state.local_token())
+
+
+class LocalServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def serve_local(port=None):
+    srv = LocalServer(("127.0.0.1", port or protocol.CHANNEL_PORT), LocalHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+# ---------------------------------------------------------------------- sending from code
+
+def open_local(cid, direction, port=None, timeout=10):
+    """A socket plugged into a channel on this machine (for apps written in Python)."""
+    sock = socket.create_connection(("127.0.0.1", port or protocol.CHANNEL_PORT), timeout=timeout)
+    sock.sendall(json.dumps({"token": state.local_token(), "channel": cid, "dir": direction}).encode() + b"\n")
+    line = b""
+    while not line.endswith(b"\n"):
+        c = sock.recv(1)
+        if not c:
+            break
+        line += c
+    try:
+        answer = json.loads(line or b"{}")
+    except ValueError:
+        answer = {}
+    if not answer.get("ok"):
+        sock.close()
+        raise peers.PeerError(answer.get("error") or "Server Link isn't running on this computer.")
+    sock.settimeout(None)
+    return sock
+
+
+def send_text(cid, text, port=None):
+    text = (text or "").strip()[:20000]
+    if not text:
+        return
+    sock = open_local(cid, "send", port)
+    try:
+        sock.sendall(json.dumps({"text": text}).encode() + b"\n")
+    finally:
+        sock.close()
+    state_add_message(cid, None, text, sent=True)
+
+
+def send_files(cid, files, port=None, progress=None):
+    sock = open_local(cid, "send", port)
+    try:
+        for path in files:
+            size = os.path.getsize(path)
+            sock.sendall(json.dumps({"file": os.path.basename(path), "size": size}).encode() + b"\n")
+            with open(path, "rb") as f:
+                while block := f.read(BLOCK):
+                    sock.sendall(block)
+            if progress:
+                progress(path)
+    finally:
+        sock.close()
+
+
+# ---------------------------------------------------------------------- the nodes this service runs
+
+def messages_path():
+    return os.path.join(paths.state(), "messages.json")
+
+
+def messages():
+    return store.load(messages_path(), [])
+
+
+def state_add_message(cid, who, text, sent):
+    msgs = messages()
+    msgs.append({"channel": cid, "from": who, "text": text, "sent": sent, "time": time.time()})
+    store.save(messages_path(), msgs[-2000:])
+
+
+class Lines:
+    """Splits a byte stream per sender into lines."""
+
+    def __init__(self):
+        self.buf = {}
+
+    def take(self, block, who):
+        data = self.buf.get(who, b"") + block
+        *lines, rest = data.split(b"\n")
+        self.buf[who] = rest[-1 << 20:]
+        return lines
+
+
+class ChatNode:
+    def __init__(self, cid, notify):
+        self.cid, self.notify, self.lines = cid, notify, Lines()
+
+    def feed(self, block, who):
+        for line in self.lines.take(block, who):
+            try:
+                text = str(json.loads(line).get("text") or "").strip()
+            except (ValueError, AttributeError):
+                continue
+            if text:
+                state_add_message(self.cid, who, text[:20000], sent=False)
+                self.notify(peers.name_of(who), text)
+
+    def done(self, who):
+        self.lines.buf.pop(who, None)
+
+
+def folder_used(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+class FolderNode:
+    """Saves arriving files in a folder (a subfolder per sender), up to a limit."""
+
+    def __init__(self, cid, path, limit_gb):
+        self.cid, self.path = cid, os.path.expanduser(path or paths.received())
+        try:
+            self.limit = int(float(limit_gb) * 1024 ** 3) if limit_gb not in (None, "") else None
+        except ValueError:
+            self.limit = None
+        self.cur = {}   # who -> [file, left, tmp path, final path] or None
+        self.head = {}  # who -> partial header bytes
+
+    def feed(self, block, who):
+        while block:
+            cur = self.cur.get(who)
+            if not cur:
+                data = self.head.get(who, b"") + block
+                if b"\n" not in data:
+                    self.head[who] = data[-65536:]
+                    return
+                line, block = data.split(b"\n", 1)
+                self.head[who] = b""
+                self.start(who, line)
+                continue
+            f, left, tmp, final = cur
+            part, block = block[:left], block[left:]
+            if f:
+                f.write(part)
+            left -= len(part)
+            cur[1] = left
+            if left == 0:
+                self.finish(who)
+
+    def start(self, who, line):
+        try:
+            head = json.loads(line)
+            name = os.path.basename(str(head.get("file") or "")).strip() or "file"
+            size = int(head.get("size") or 0)
+        except (ValueError, TypeError, AttributeError):
+            self.cur[who] = [None, 0, None, None]
+            return
+        folder = os.path.join(self.path, peers.name_of(who).replace("/", "-"))
+        os.makedirs(folder, exist_ok=True)
+        f = tmp = final = None
+        if self.limit is None or folder_used(self.path) + size <= self.limit:
+            final = _free_name(os.path.join(folder, name))
+            tmp = final + ".part"
+            f = open(tmp, "wb")
+        else:
+            state_add_message(self.cid, who, f"{name} wasn't saved: this computer takes at most "
+                                             f"{self.limit / 1024 ** 3:g} GB of received files.", sent=False)
+        self.cur[who] = [f, size, tmp, final]
+        if size == 0:
+            self.finish(who)
+
+    def finish(self, who):
+        f, _, tmp, final = self.cur.pop(who)
+        if f:
+            f.close()
+            os.replace(tmp, final)
+
+    def done(self, who):
+        cur = self.cur.pop(who, None)
+        if cur and cur[0]:
+            cur[0].close()
+            try:
+                os.remove(cur[2])  # (cut off half way)
+            except OSError:
+                pass
+
+
+def _free_name(path):
+    base, ext = os.path.splitext(path)
+    n = 1
+    while os.path.exists(path) or os.path.exists(path + ".part"):
+        n += 1
+        path = f"{base} ({n}){ext}"
+    return path
+
+
+class Builtins:
+    """Keeps the chat and folder nodes of this machine's setup listening."""
+
+    def __init__(self, notify):
+        self.notify = notify
+        self.running = {}  # (cid, node id, signature) -> receiver
+
+    def sync(self):
+        want = {}
+        st = state.setup_state()
+        setup = setups.clean(st["setup"])
+        mine = state.my_channels() if state.network() else {}
+        for a, b, _, _ in setup["links"]:
+            src, dst = setup["nodes"][a], setup["nodes"][b]
+            if src["type"] != setups.CHANNEL_IN:
+                continue
+            cid = src["props"].get("channel")
+            if cid not in mine or not mine[cid]["receive"]:
+                continue
+            if dst["type"] == "chat":
+                want[(cid, b, "chat")] = lambda c=cid: ChatNode(c, self.notify)
+            elif dst["type"] == "folder":
+                sig = (dst["props"].get("path", ""), dst["props"].get("limit_gb", ""))
+                want[(cid, b, sig)] = lambda c=cid, s=sig: FolderNode(c, *s)
+        for key in list(self.running):
+            if key not in want:
+                HUB.remove(key[0], self.running.pop(key))
+        for key, make in want.items():
+            if key not in self.running:
+                self.running[key] = make()
+                HUB.add(key[0], self.running[key])

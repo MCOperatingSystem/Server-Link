@@ -2,11 +2,11 @@
   "apps": {
     "server-link": {
       "name": "Server Link",
-      "description": "Use a home server on your network: run Local AI's models on it, start and join its Minecraft servers, and open its shared folders. Install this on the computers you use."
+      "description": "Connect the computers at home: the admin makes text, file, live video and live audio channels between them, and each person decides what those channels are plugged into on their own computer. End-to-end encrypted."
     },
     "server-link-server": {
       "name": "Server Link Server",
-      "description": "Make this computer a home server: share its AI models (Local AI), Minecraft servers (MC OS Server) and folders with your other computers on the same network. Install this on the server."
+      "description": "Install this next to Server Link on a home server: the network's admin decides its setup, not whoever is at its screen."
     }
   }
 }

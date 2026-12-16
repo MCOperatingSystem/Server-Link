@@ -1,0 +1,406 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The background service on every machine (server-link.service, a systemd user service).
+
+It answers the other machines of the network on one port (47820, TLS 1.3 where both
+sides show a certificate the network's admin signed):
+  GET  /net/hello                    who this is (anyone on the local network may ask)
+  POST /net/join                     a machine joins with the network code (admin only)
+  -- members only --
+  GET  /net/plan, POST /net/plan     the plan signed by the admin (passed on by everyone)
+  GET  /net/state                    this machine's version and what it did with suggestions
+  GET  /net/setup                    this machine's inside setup (the admin may look)
+  POST /net/leave                    a member leaves (admin only)
+  POST /chan/ID                      a stream into a channel (Upgrade: server-link-channel)
+It lets this machine's own apps plug into channels on 127.0.0.1:47850 (see channels.py),
+runs the chat and folder nodes of the inside setup, takes the admin's suggestions where
+this machine says so, and keeps the plan the same everywhere."""
+
+import http.server
+import json
+import os
+import shutil
+import signal
+import socketserver
+import ssl
+import subprocess
+import threading
+import time
+
+from .. import crypto, discovery, paths, protocol, store
+from . import channels, peers, state
+
+
+class Node:
+    """What the running service holds: the TLS setup for the current network."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.port = None
+        self.context = None
+        self.stamps = None
+        self.join_fails = []
+        self.notified = None
+        self.reload()
+
+    def reload(self):
+        ident = state.identity()
+        net = state.network()
+        cert = net["cert"] if net else ident["cert"]
+        if net:
+            context = crypto.server_context(state.tls_folder(), cert, ident["key"], net["ca"])
+        else:
+            context = crypto.server_context(os.path.join(state.tls_folder(), "alone"), cert, ident["key"])
+        # (the fingerprint of the certificate this context shows: joining proofs cover it)
+        self.context = (context, crypto.fingerprint_der(ssl.PEM_cert_to_DER_cert(cert)))
+        self.stamps = state.stamps()
+        return net
+
+    def props(self):
+        net = state.network()
+        ident = state.identity()
+        plan = (net or {}).get("plan") or {}
+        me = plan.get("members", {}).get(ident["device"], {})
+        return {"name": me.get("name") or state.nice_hostname(), "kind": state.kind(),
+                "net": plan.get("network", {}).get("id", ""), "netname": plan.get("network", {}).get("name", ""),
+                "admin": "1" if state.is_admin(net) else "", "v": paths.version()}
+
+
+def _send_json(h, code, data):
+    body = json.dumps(data).encode()
+    h.send_response(code)
+    h.send_header("Content-Type", "application/json")
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    h.wfile.write(body)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "ServerLink"
+    sys_version = ""
+    node: Node = None
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def __getattr__(self, name):
+        if name.startswith("do_"):
+            return lambda: self.route(name[3:])
+        raise AttributeError(name)
+
+    def error(self, code, message):
+        _drain(self)
+        _send_json(self, code, {"error": message})
+
+    def read_json(self, limit=262144):
+        n = int(self.headers.get("Content-Length") or 0)
+        self._drained = True
+        if n > limit:
+            raise ValueError("too big")
+        try:
+            data = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            data = None
+        return data if isinstance(data, dict) else {}
+
+    def route(self, method):
+        path = self.path.split("?", 1)[0]
+        try:
+            if path == "/net/hello" and method == "GET":
+                return _send_json(self, 200, dict(self.node.props(), app=protocol.APP,
+                                                  device=state.identity()["device"]))
+            if path == "/net/join" and method == "POST":
+                return self.join()
+            net = state.network()
+            who = crypto.peer_device(self.connection)
+            if not net or not who or who not in net["plan"].get("members", {}):
+                return self.error(401, "This machine isn't (or isn't anymore) in this network.")
+            if path == "/net/plan" and method == "GET":
+                return _send_json(self, 200, {"plan": net["plan"], "signature": net["signature"]})
+            if path == "/net/plan" and method == "POST":
+                data = self.read_json(4 << 20)
+                taken = state.adopt(data.get("plan") or {}, data.get("signature") or "")
+                return _send_json(self, 200, {"taken": taken})
+            if path == "/net/state" and method == "GET":
+                return _send_json(self, 200, describe(net))
+            if path == "/net/leave" and method == "POST":
+                _drain(self)
+                if not state.is_admin(net):
+                    return self.error(403, "Only the network's admin can take a machine out.")
+                remove_member(net, who)
+                return _send_json(self, 200, {"ok": True})
+            if path == "/net/setup" and method == "GET":
+                if not state.is_admin(net) and who != net["plan"].get("admin"):
+                    return self.error(403, "Only the network's admin may look at this machine's setup.")
+                return _send_json(self, 200, state.describe_setup())
+            if path.startswith("/chan/") and method == "POST":
+                return self.channel(who, path[len("/chan/"):])
+            return self.error(404, "Not here.")
+        except (ConnectionError, ssl.SSLError, BrokenPipeError):
+            self.close_connection = True
+        except Exception as e:  # noqa: BLE001 - one bad request mustn't stop the service
+            try:
+                self.error(500, f"Something went wrong on that machine: {e}")
+            except OSError:
+                self.close_connection = True
+
+    # ------------------------------------------------------------------ joining
+    def join(self):
+        data = self.read_json()
+        net = state.network()
+        if not state.is_admin(net):
+            return self.error(409, "This machine isn't a network's admin.")
+        now = time.time()
+        fails = [t for t in self.node.join_fails if now - t < protocol.LOCK_MINUTES * 60]
+        self.node.join_fails = fails
+        if len(fails) >= protocol.CODE_TRIES:
+            return self.error(429, f"The code was typed wrong too often. Wait {protocol.LOCK_MINUTES} "
+                                   "minutes, then try again.")
+        pub = str(data.get("public_key") or "")
+        nonce = str(data.get("nonce") or "")
+        fp = self.connection.shown_fingerprint  # (the certificate the joiner saw)
+        if len(nonce) < 16 or not pub or not protocol.same(
+                str(data.get("proof") or ""), protocol.join_proof(net["code"], fp, nonce, pub)):
+            self.node.join_fails.append(now)
+            return self.error(403, "That network code isn't right. Check it with the network's admin.")
+        try:
+            did, cert = crypto.issue(crypto.load_key(net["ca_key"]), crypto.load_cert(net["ca"]), pub)
+        except ValueError:
+            return self.error(400, "That machine's key can't be used.")
+        plan = json.loads(json.dumps(net["plan"]))
+        kind = data.get("kind") if data.get("kind") in protocol.KINDS else "pc"
+        old = plan["members"].get(did, {})
+        n = len(plan["members"])
+        plan["members"][did] = {"name": str(data.get("name") or "A computer")[:60], "kind": kind,
+                                "x": old.get("x", 420 * (n % 3)), "y": old.get("y", 280 * (n // 3))}
+        net = state.sign_plan(net, plan)
+        cert_text = crypto.cert_pem(cert)
+        return _send_json(self, 200, {"ca": net["ca"], "cert": cert_text, "plan": net["plan"],
+                                      "signature": net["signature"],
+                                      "proof": protocol.admin_proof(net["code"], fp, nonce, cert_text)})
+
+    # ------------------------------------------------------------------ channels
+    def channel(self, who, cid):
+        if self.headers.get("Upgrade", "").lower() != "server-link-channel":
+            return self.error(400, "A channel needs \"Upgrade: server-link-channel\".")
+        problem = channels.why_not(cid, "receive", who)
+        if not problem and not channels.HUB.listeners(cid):
+            problem = "Nothing on that machine is listening to this channel right now."
+        if problem:
+            return self.error(409, problem)
+        self.send_response(101)
+        self.send_header("Upgrade", "server-link-channel")
+        self.send_header("Connection", "Upgrade")
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = True
+        self.connection.settimeout(None)
+        channels.incoming(cid, who, self.rfile)
+
+
+def _drain(h):
+    if getattr(h, "_drained", False):
+        return
+    h._drained = True
+    n = int(h.headers.get("Content-Length") or 0) if h.headers else 0
+    while n > 0:
+        block = h.rfile.read(min(n, 65536))
+        if not block:
+            break
+        n -= len(block)
+
+
+def describe(net):
+    """This machine as the others see it."""
+    return {"device": state.identity()["device"], "version": net["plan"].get("version", 0),
+            "app_version": paths.version(), "kind": state.kind(), "suggestion": state.suggestion_state(net),
+            "auto_accept": state.settings()["auto_accept"]}
+
+
+def remove_member(net, device):
+    plan = json.loads(json.dumps(net["plan"]))
+    plan["members"].pop(device, None)
+    plan.setdefault("suggestions", {}).pop(device, None)
+    plan["channels"] = {k: v for k, v in plan.get("channels", {}).items() if device not in (v["a"], v["b"])}
+    return state.sign_plan(net, plan)
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address, handler, node):
+        self.node = node
+        super().__init__(address, handler)
+
+    def get_request(self):
+        sock, addr = self.socket.accept()
+        sock.settimeout(30)
+        return sock, addr
+
+    def finish_request(self, request, client_address):
+        try:
+            if state.stamps() != self.node.stamps:
+                self.node.reload()  # (a network made or joined a moment ago)
+            context, fp = self.node.context
+            wrapped = context.wrap_socket(request, server_side=True)
+            wrapped.shown_fingerprint = fp
+        except (ssl.SSLError, OSError):
+            return
+        try:
+            wrapped.settimeout(600)
+            super().finish_request(wrapped, client_address)
+        finally:
+            wrapped.close()
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+# ---------------------------------------------------------------------- keeping the plan the same everywhere
+
+def sync_plans():
+    """Asks every member it can find for its plan version; takes a newer one, passes its own
+    newer one on. The admin's changes reach everyone this way, even via other members."""
+    net = state.network()
+    if not net:
+        return
+    me = state.identity()["device"]
+    for did in list(net["plan"]["members"]):
+        if did == me or did not in peers.found(max_age=600):
+            continue
+        try:
+            theirs = peers.call(did, "GET", "/net/state", timeout=8).get("version", 0)
+            mine = state.network()["plan"]["version"] if state.network() else 0
+            if theirs > mine:
+                data = peers.call(did, "GET", "/net/plan", timeout=8)
+                state.adopt(data.get("plan") or {}, data.get("signature") or "")
+            elif theirs < mine:
+                cur = state.network()
+                peers.call(did, "POST", "/net/plan", {"plan": cur["plan"], "signature": cur["signature"]}, timeout=8)
+        except peers.PeerError:
+            continue
+        if not state.network():
+            return  # (removed from the network)
+
+
+def notify(title, text):
+    if shutil.which("notify-send"):
+        try:
+            subprocess.Popen(["notify-send", "--app-name=Server Link", "--icon=mail-message-new", title, text[:300]],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+
+def notify_waiting(node):
+    """Tells the person at this machine about a suggestion waiting for their answer."""
+    net = state.network()
+    sug = state.suggestion(net) if net else None
+    waiting = sug["id"] if sug and state.suggestion_state(net) == "waiting" else None
+    if waiting == node.notified:
+        return
+    node.notified = waiting
+    if waiting and shutil.which("notify-send"):
+        try:
+            subprocess.Popen(["notify-send", "--app-name=Server Link", "--icon=network-server",
+                              "Server Link: the admin suggests a setup",
+                              "Open Server Link → This computer to look at it, then take it or say no."],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+
+def bind(node, host="0.0.0.0", port=protocol.PORT):
+    handler = type("BoundHandler", (Handler,), {"node": node})
+    last = None
+    for p in range(port, port + 20):
+        try:
+            srv = Server((host, p), handler, node)
+            node.port = p
+            return srv
+        except OSError as e:
+            last = e
+    raise OSError(f"No free port for Server Link: {last}")
+
+
+def step(node, announcer, builtins, media=None):
+    """One round of the service's upkeep."""
+    net = state.network()
+    if net and net["plan"].get("deleted"):  # the admin deleted the network: tell everyone, then go
+        for did in net["plan"]["members"]:
+            if did != state.identity()["device"]:
+                try:
+                    peers.call(did, "POST", "/net/plan", {"plan": net["plan"], "signature": net["signature"]}, timeout=5)
+                except peers.PeerError:
+                    pass
+        state.leave()
+    if state.stamps() != node.stamps:
+        node.reload()
+        if announcer:
+            announcer.update(node.props())
+    if state.network():
+        state.auto_apply()
+    builtins.sync()
+    if media:
+        media.sync()
+    notify_waiting(node)
+
+
+def main(host="0.0.0.0", announce=None):
+    if announce is None:
+        announce = not os.environ.get("SERVER_LINK_NO_DISCOVERY")
+    tick = float(os.environ.get("SERVER_LINK_TICK") or 2)
+    node = Node()
+    srv = bind(node, host)
+    announcer = browser = None
+    if announce:
+        announcer = discovery.Announcer(state.identity()["device"], node.props(), node.port)
+        browser = discovery.Browser(peers.remember_found)
+        try:
+            announcer.start()
+            browser.start()
+        except Exception as e:  # noqa: BLE001 - addresses typed in still work
+            print(f"Can't use the local network's discovery: {e}", flush=True)
+    store.save(os.path.join(paths.state(), "service.json"), {"port": node.port, "pid": os.getpid(), "time": time.time()})
+    print(f"Server Link: listening on port {node.port}", flush=True)
+    try:
+        local = channels.serve_local()
+    except OSError as e:
+        local = None
+        print(f"Server Link: apps on this computer can't plug into channels ({e})", flush=True)
+    state.local_token()  # (made now, so apps can read it)
+    builtins = channels.Builtins(notify)
+    from ..media.runner import Runner
+    media = Runner()
+    stop = threading.Event()
+
+    def bye(*_):
+        stop.set()
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, bye)
+    signal.signal(signal.SIGINT, bye)
+
+    def upkeep():
+        n = 0
+        while not stop.wait(tick):
+            try:
+                step(node, announcer, builtins, media)
+                if n % 5 == 0:
+                    sync_plans()
+                    if announcer:
+                        announcer.update(node.props())
+            except Exception as e:  # noqa: BLE001
+                print(f"Server Link: {e}", flush=True)
+            n += 1
+    threading.Thread(target=upkeep, daemon=True).start()
+    try:
+        srv.serve_forever()
+    finally:
+        media.stop()
+        if local:
+            local.shutdown()
+        for z in (announcer, browser):
+            if z:
+                z.stop()
+    return 0

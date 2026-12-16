@@ -3,6 +3,9 @@
 
 import os
 
+# the server package adds this file: the machine is a server (its admin decides for it)
+SERVER_MARK = os.environ.get("SERVER_LINK_SERVER_MARK", "/usr/share/server-link/server")
+
 
 def _xdg(var, default):
     return os.environ.get(var) or os.path.expanduser(default)
@@ -12,20 +15,21 @@ def config():
     return os.path.join(_xdg("XDG_CONFIG_HOME", "~/.config"), "server-link")
 
 
-def server_config():
-    return os.path.join(_xdg("XDG_CONFIG_HOME", "~/.config"), "server-link-server")
-
-
 def state():
     return os.path.join(_xdg("XDG_STATE_HOME", "~/.local/state"), "server-link")
 
 
-def server_state():
-    return os.path.join(_xdg("XDG_STATE_HOME", "~/.local/state"), "server-link-server")
+def received():
+    """Where files other machines send end up (a folder per sender)."""
+    return os.path.join(os.path.expanduser("~"), "Server Link", "Received")
+
+
+def is_server():
+    return os.path.exists(SERVER_MARK)
 
 
 def version():
-    for p in ("/usr/share/server-link/version", "/usr/share/server-link-server/version",
+    for p in ("/usr/share/server-link/version",
               os.path.join(os.path.dirname(__file__), "..", "..", "VERSION")):
         try:
             with open(p) as f:

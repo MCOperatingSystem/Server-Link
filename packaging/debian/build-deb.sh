@@ -3,12 +3,12 @@
 set -euo pipefail
 version=$1
 mkdir -p out
-for which in client server; do
+for which in app server; do
     root=$(mktemp -d)
     chmod 755 "$root"
     packaging/install.sh "$root" "$version" "$which"
     mkdir -p "$root/DEBIAN"
-    if [ "$which" = client ]; then
+    if [ "$which" = app ]; then
         pkg=server-link
         install -Dm644 LICENSE "$root/usr/share/doc/$pkg/copyright"
         cat > "$root/DEBIAN/control" <<CONTROL
@@ -16,15 +16,19 @@ Package: server-link
 Version: $version-1
 Architecture: all
 Maintainer: MC OS <noreply@github.com>
-Depends: python3, python3-pyqt6, python3-zeroconf, systemd
+Depends: python3, python3-pyqt6, python3-zeroconf, python3-cryptography, ffmpeg, systemd, pkexec | policykit-1
+Recommends: pulseaudio-utils, pipewire-bin, python3-dbus-next, gstreamer1.0-pipewire, gstreamer1.0-tools
 Section: net
 Priority: optional
 Homepage: https://github.com/MCOperatingSystem/Server-Link
-Description: Use a home server on your network
- Finds the home servers on your network (Server Link Server), pairs with them
- using a code, and uses what they share: AI models for Local AI, Minecraft
- servers (start, stop, address to join) and shared folders as a network drive.
+Description: Connect the computers at home
+ The network's admin makes channels between the machines (text, files, live
+ video, live audio; one way or both ways); on each machine the person at it
+ decides what the channels are plugged into: a chat, a folder, the camera,
+ the microphone, the speakers, effects. End-to-end encrypted.
 CONTROL
+        printf '#!/bin/sh\nset -e\n/usr/lib/server-link/open-firewall || true\n' > "$root/DEBIAN/postinst"
+        chmod 755 "$root/DEBIAN/postinst"
     else
         pkg=server-link-server
         install -Dm644 LICENSE "$root/usr/share/doc/$pkg/copyright"
@@ -33,17 +37,14 @@ Package: server-link-server
 Version: $version-1
 Architecture: all
 Maintainer: MC OS <noreply@github.com>
-Depends: python3, python3-pyqt6, python3-zeroconf, openssl, systemd, pkexec | policykit-1
+Depends: server-link (= $version-1)
 Section: net
 Priority: optional
 Homepage: https://github.com/MCOperatingSystem/Server-Link
-Description: Share this computer with your other computers
- Makes this computer a home server for Server Link: paired computers on the
- same network use its AI models (Local AI), its Minecraft servers (MC OS
- Server) and its shared folders.
+Description: Makes this machine a Server Link server
+ Marks this machine as a server: its Server Link network's admin decides its
+ setup, not whoever is at its screen.
 CONTROL
-        printf '#!/bin/sh\nset -e\n/usr/lib/server-link-server/open-firewall || true\n' > "$root/DEBIAN/postinst"
-        chmod 755 "$root/DEBIAN/postinst"
     fi
     dpkg-deb --root-owner-group --build "$root" "out/${pkg}_${version}-1_all.deb"
     rm -rf "$root"
