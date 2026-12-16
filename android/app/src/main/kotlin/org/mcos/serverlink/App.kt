@@ -98,7 +98,7 @@ class App : Application() {
             val f = File(path)
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, f.name)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Server Link/" + sender.replace("/", "-"))
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Server Link/" + org.mcos.serverlink.core.safeName(sender, "machine"))
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return

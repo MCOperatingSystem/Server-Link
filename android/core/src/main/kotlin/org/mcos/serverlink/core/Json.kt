@@ -228,3 +228,11 @@ fun Any?.asLong(default: Long = 0): Long = when (this) { is Number -> this.toLon
 fun Any?.asBool(): Boolean = when (this) { is Boolean -> this; is Number -> this.toLong() != 0L; is String -> this.isNotEmpty(); else -> false }
 @Suppress("UNCHECKED_CAST")
 fun Any?.asList(): List<Any?> = (this as? List<Any?>) ?: emptyList()
+
+
+/** A file or folder name that works on the phone's storage (what came from another machine may hold "/", ":" or "?"). */
+fun safeName(name: String, fallback: String = "file"): String {
+    val clean = name.map { if (it in "/\\:*?\"<>|" || it.code < 32) '-' else it }.joinToString("")
+        .trim().trimEnd('.', ' ').take(150).trim()
+    return if (clean.isEmpty() || clean == "." || clean == "..") fallback else clean
+}

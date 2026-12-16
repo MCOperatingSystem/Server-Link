@@ -629,7 +629,7 @@ class MessengerNode(Node):
         cid, who = item.get("channel"), item.get("from")
         name = messenger.contacts().get(who, {}).get("name") or peers.name_of(who)
         if item.get("file"):
-            folder = os.path.join(paths.received(), name.replace("/", "-"))
+            folder = os.path.join(paths.received(), osdep.safe_name(name, "machine"))
             os.makedirs(folder, exist_ok=True)
             dest = channels._free_name(os.path.join(folder, os.path.basename(item["file"])))
             shutil.move(item["file"], dest)

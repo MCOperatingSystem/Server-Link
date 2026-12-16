@@ -126,6 +126,7 @@ class MainActivity : Activity() {
         }
         d.start()
         discovery = d
+        col.add(address)
         col.add(button("Join") {
             val typed = address.text.toString().trim()
             val target = if (typed.isNotEmpty()) typed.substringBefore(':') to (typed.substringAfter(':', "").toIntOrNull() ?: Node.PORT)
@@ -134,7 +135,6 @@ class MainActivity : Activity() {
             else join(target.first, target.second)
         })
         col.add(message)
-        col.add(address)
         setContentView(ScrollView(this).apply { addView(col) })
     }
 

@@ -623,9 +623,9 @@ class Node(val dir: File, val events: Events = Events()) {
         while (true) {
             val line = readLine(inp, 65536) ?: return
             val head = try { Json.obj(line) } catch (e: Exception) { return }
-            val fname = File(head["file"].asStr("file")).name.trim().ifEmpty { "file" }
+            val fname = safeName(head["file"].asStr("file").replace('\\', '/').substringAfterLast('/'))
             var left = head["size"].asLong()
-            val folder = File(receivedDir(), nameOf(who).replace("/", "-")).apply { mkdirs() }
+            val folder = File(receivedDir(), safeName(nameOf(who), "machine")).apply { mkdirs() }
             val target = freeName(File(folder, fname))
             val part = File(target.path + ".part")
             var ok = false

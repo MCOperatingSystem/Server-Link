@@ -29,7 +29,7 @@ import socketserver
 import threading
 import time
 
-from .. import paths, protocol, store
+from .. import osdep, paths, protocol, store
 from . import peers, setup as setups, state
 
 BLOCK = 1 << 16
@@ -337,7 +337,17 @@ class FolderNode:
             f, left, tmp, final = cur
             part, block = block[:left], block[left:]
             if f:
-                f.write(part)
+                try:
+                    f.write(part)
+                except OSError as e:  # (the disk is full, say: the rest of this file is skipped)
+                    f.close()
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                    cur[0] = None
+                    cur[3] = None
+                    state_add_message(self.cid, who, f"{os.path.basename(final)} wasn't saved: {_why(e)}", sent=False)
             left -= len(part)
             cur[1] = left
             if left == 0:
@@ -346,18 +356,22 @@ class FolderNode:
     def start(self, who, line):
         try:
             head = json.loads(line)
-            name = os.path.basename(str(head.get("file") or "")).strip() or "file"
+            name = osdep.safe_name(os.path.basename(str(head.get("file") or "").replace("\\", "/")))
             size = int(head.get("size") or 0)
         except (ValueError, TypeError, AttributeError):
             self.cur[who] = [None, 0, None, None]
             return
-        folder = os.path.join(self.path, peers.name_of(who).replace("/", "-"))
-        os.makedirs(folder, exist_ok=True)
+        folder = os.path.join(self.path, osdep.safe_name(peers.name_of(who), "machine"))
         f = tmp = final = None
         if self.limit is None or folder_used(self.path) + size <= self.limit:
-            final = _free_name(os.path.join(folder, name))
-            tmp = final + ".part"
-            f = open(tmp, "wb")
+            try:
+                os.makedirs(folder, exist_ok=True)
+                final = _free_name(os.path.join(folder, name))
+                tmp = final + ".part"
+                f = open(tmp, "wb")
+            except OSError as e:
+                f = tmp = final = None
+                state_add_message(self.cid, who, f"{name} wasn't saved: {_why(e)}", sent=False)
         else:
             state_add_message(self.cid, who, f"{name} wasn't saved: this computer takes at most "
                                              f"{self.limit / 1024 ** 3:g} GB of received files.", sent=False)
@@ -379,6 +393,15 @@ class FolderNode:
                 os.remove(cur[2])  # (cut off half way)
             except OSError:
                 pass
+
+
+def _why(e):
+    import errno
+    if getattr(e, "errno", None) == errno.ENOSPC:
+        return "this computer's disk is full."
+    if getattr(e, "errno", None) in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return "Server Link may not write in that folder."
+    return "it couldn't be written here."
 
 
 def _free_name(path):

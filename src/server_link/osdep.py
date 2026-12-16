@@ -145,3 +145,18 @@ def shell(cmd, arg=None):
     if arg is None:
         return ["sh", "-c", cmd]
     return ["sh", "-c", cmd + ' "$1"', "sh", arg]
+
+
+_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
+
+
+def safe_name(name, fallback="file"):
+    """A file or folder name that works here (and on Windows): what comes from another
+    machine may hold "/", or ":" and "?" that Windows refuses."""
+    name = "".join("-" if c in '/\\:*?"<>|' or ord(c) < 32 else c for c in str(name or ""))
+    name = name.strip().rstrip(". ")[:150].strip()
+    if not name or name in (".", ".."):
+        return fallback
+    if name.split(".")[0].upper() in _RESERVED:
+        name = "_" + name
+    return name

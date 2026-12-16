@@ -96,6 +96,11 @@ class ChatActivity : Activity() {
         }
         note.visibility = if (note.text.isEmpty()) View.GONE else View.VISIBLE
         input.isEnabled = textChannel() != null && node.myChannels()[textChannel()]?.get("send") == true
+        input.hint = when {
+            input.isEnabled -> "Message"
+            textChannel() == null -> "No text channel here"
+            else -> "This chat only comes in (the admin made it one way)"
+        }
         list.adapter = Bubbles(shown)
     }
 
