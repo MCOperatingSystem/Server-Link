@@ -195,9 +195,9 @@ class NetworkView(Canvas):
         m = QMenu(self)
         names = self.plan["members"]
         for kind, spec in protocol.CHANNEL_TYPES.items():
-            sub = m.addMenu(spec["label"])
-            sub.addAction(f"{names[a]['name']} → {names[b]['name']}", lambda k=kind: self.add(k, a, b, False))
-            sub.addAction(f"{names[a]['name']} ↔ {names[b]['name']} (both ways)", lambda k=kind: self.add(k, a, b, True))
+            sub = m.addMenu(spec["label"].replace("&", "&&"))
+            sub.addAction(f"{names[a]['name']} → {names[b]['name']}".replace("&", "&&"), lambda k=kind: self.add(k, a, b, False))
+            sub.addAction(f"{names[a]['name']} ↔ {names[b]['name']} (both ways)".replace("&", "&&"), lambda k=kind: self.add(k, a, b, True))
         m.exec(QCursor.pos())
 
     def add(self, kind, a, b, both):

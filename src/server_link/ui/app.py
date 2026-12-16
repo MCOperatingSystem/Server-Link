@@ -498,7 +498,7 @@ class HerePage(QWidget):
         locks.addWidget(never)
         self.kind_locks = {}
         for kind, spec in protocol.CHANNEL_TYPES.items():
-            box = QCheckBox(spec["label"].lower())
+            box = QCheckBox(spec["label"].lower().replace("&", "&&"))
             box.toggled.connect(lambda on, k=kind: self.lock_kind(k, on))
             locks.addWidget(box)
             self.kind_locks[kind] = box
@@ -549,9 +549,10 @@ class HerePage(QWidget):
             self.view.load(preview, mine, names, False, st["locks"])
             return
         self.help.setText(("This is a server: the admin's setup is taken by itself. " if server else "") +
-                          "Right-click the empty space to plug a channel into something, drag between dots to "
-                          "wire, right-click a box to lock it or remove it. Nothing leaves or arrives that isn't "
-                          "wired here.")
+                          "Right-click the empty space (or Shift+A) to add a box, drag from a dot to wire it (let go "
+                          "on empty space to add what fits), right-click a box to lock, rename or remove it. "
+                          "Drag on empty space to pick several; middle-drag moves around, the wheel zooms. "
+                          "Nothing leaves or arrives that isn't wired here.")
         self.view.load(st["setup"], mine, names, True, st["locks"], can_lock=True, problems=runner.status())
 
     def toggle_look(self):

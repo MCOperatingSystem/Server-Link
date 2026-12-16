@@ -174,9 +174,12 @@ def main(args):
                 return 2
             admin.set_admin(admin.find_member(rest[1]), rest[0] == "add")
             return 0
-        if cmd == "channel":   # channel KIND FROM TO [both] [name=...]
+        if cmd == "channel":   # channel KIND FROM TO [both] [name=...]  (FROM/TO "-": not connected yet)
             opts = _opts(rest[3:])
-            print(admin.add_channel(rest[0], admin.find_member(rest[1]), admin.find_member(rest[2]),
+
+            def end(text):
+                return "" if text.strip() in ("", "-", "none") else admin.find_member(text)
+            print(admin.add_channel(rest[0], end(rest[1]), end(rest[2]),
                                     both=bool(opts.get("both")), name=opts.get("name") or ""))
             return 0
         if cmd == "unchannel":

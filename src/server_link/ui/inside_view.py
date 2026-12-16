@@ -133,7 +133,7 @@ class InsideView(Canvas):
                 path = n["props"].get("path") or paths.received()
                 limit = n["props"].get("limit_gb")
                 sub = path.replace(os.path.expanduser("~"), "~") + (f" · up to {limit} GB" if limit else "")
-            return Box(self, nid, n["props"].get("#name") or n["props"].get("#title") or spec["title"], sub, ports, width=230,
+            return Box(self, nid, n["props"].get("#label") or n["props"].get("#title") or spec["title"], sub, ports, width=230,
                        movable=self.editable, locked=locked)
         spec = catalog.NODES.get(t)
         if spec:
@@ -142,7 +142,7 @@ class InsideView(Canvas):
             problem = self.problems.get(nid)
             sub = self.summary(spec, n["props"])
             title = n["props"].get("Note")[:40] if t == "note" and n["props"].get("Note") else spec["title"]
-            title = n["props"].get("#name") or title
+            title = n["props"].get("#label") or title
             return Box(self, nid, title, sub, ports, width=220, movable=self.editable, locked=locked,
                        footer=("⚠ " + problem[:60]) if problem else "")
         # something this version doesn't know
@@ -384,12 +384,12 @@ class InsideView(Canvas):
         if not n or nid in self.locks:
             return
         name, ok = QInputDialog.getText(self, "Rename", "Name (empty: its usual name):",
-                                        text=n["props"].get("#name", ""))
+                                        text=n["props"].get("#label", ""))
         if ok:
             if name.strip():
-                n["props"]["#name"] = name.strip()[:40]
+                n["props"]["#label"] = name.strip()[:40]
             else:
-                n["props"].pop("#name", None)
+                n["props"].pop("#label", None)
             self.emit()
 
     def disconnect(self, nids):
@@ -516,9 +516,10 @@ class Settings(QWidget):
         n = self.view.setup["nodes"].get(self.nid) if self.nid else None
         if not n:
             self.note("<b>Inside this computer</b>")
-            self.note("Right-click the empty space to add a box: what arrives from a channel, what to send into one, "
-                      "a chat, a folder, a camera, the microphone, effects… Drag from a dot on the right to a dot on "
-                      "the left to wire them. Click a box for its settings.", True)
+            self.note("Right-click the empty space (or press Shift+A) to add a box: what arrives from a channel, what "
+                      "to send into one, a chat, a folder, a camera, the microphone, effects… Type in the menu to find "
+                      "one. Drag from a dot on the right to a dot on the left to wire them, or let go on empty space "
+                      "to add something that fits. Click a box for its settings.", True)
             self.lay.addStretch()
             return
         t = n["type"]

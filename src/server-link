@@ -10,6 +10,8 @@ channels are plugged into (the inside setup).
   server-link status               the network, its machines and channels
   server-link code [--new]         the network code (admin)
   server-link channel KIND FROM TO [both=yes] [name=NAME]   (admin) KIND: text files video audio input
+                                   (FROM or TO "-": not connected to a machine yet)
+  server-link admin add|remove MACHINE   (the network's creator) more admins
   server-link unchannel CHANNEL    (admin)
   server-link suggest MACHINE FILE (admin) suggest a machine's inside setup (.json)
   server-link setup FILE           this computer's own inside setup

@@ -6,6 +6,10 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLineEdit, QMenu, QWidgetAction
 
 
+def _esc(text):
+    return text.replace("&", "&&")  # (a lone & would underline the next letter instead)
+
+
 class AddMenu(QMenu):
     """entries: [(group or "", title, callback)]; a group of "" puts it at the top level."""
 
@@ -40,18 +44,18 @@ class AddMenu(QMenu):
         if text.strip():
             found = self.matches(text)
             for group, title, fn in found[:40]:
-                self.addAction(f"{title}" + (f"   ({group})" if group else ""), fn)
+                self.addAction(_esc(f"{title}" + (f"   ({group})" if group else "")), fn)
             if not found:
                 self.addAction("Nothing called that").setEnabled(False)
             return
         groups = {}
         for group, title, fn in self.entries:
             if not group:
-                self.addAction(title, fn)
+                self.addAction(_esc(title), fn)
             else:
                 if group not in groups:
-                    groups[group] = self.addMenu(group)
-                groups[group].addAction(title, fn)
+                    groups[group] = self.addMenu(_esc(group))
+                groups[group].addAction(_esc(title), fn)
         if not self.entries:
             self.addAction("Nothing fits here").setEnabled(False)
 
