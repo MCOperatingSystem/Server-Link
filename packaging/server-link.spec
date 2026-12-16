@@ -15,11 +15,13 @@ Requires:       python3-cryptography
 Requires:       /usr/bin/ffmpeg
 Requires:       systemd
 Requires:       polkit
+Requires:       qemu-system-x86-core
+Requires:       qemu-img
+Requires:       qemu-audio-pa
 Recommends:     pulseaudio-utils
 Recommends:     pipewire-utils
 Recommends:     python3-dbus-next
 Recommends:     pipewire-gstreamer
-Suggests:       qemu-kvm
 Suggests:       xdotool
 
 %description

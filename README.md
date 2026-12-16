@@ -40,9 +40,9 @@ download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the M
 | **server-link-server** | servers, next to server-link | marks the machine as a server: the admin decides its setup, not whoever is at its screen |
 
 Each comes as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and an Arch package. Needs
-ffmpeg. Optional: `pactl` / PipeWire (microphones, speakers, app sound), python-dbus-next and
+ffmpeg and QEMU (installed with it). Optional: `pactl` / PipeWire (microphones, speakers, app sound), python-dbus-next and
 GStreamer's PipeWire plugin (screen sharing and being controlled on Wayland), xdotool
-(being controlled on X11), v4l2loopback (virtual camera), QEMU (virtual machines).
+(being controlled on X11), v4l2loopback (virtual camera). QEMU (virtual machines) comes with the package.
 
 ## The nodes inside a machine
 
