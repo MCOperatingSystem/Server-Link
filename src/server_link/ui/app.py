@@ -216,8 +216,9 @@ class Welcome(QWidget):
         if not nets:
             wait = time.time() - self.started < 8
             self.found.addWidget(label("Looking for networks on this local network…" if wait else
-                                       "No network found here yet. The admin's computer has to be on, with "
-                                       "Server Link installed.", "muted"))
+                                       "No network found here yet. The admin's computer has to be on, on the "
+                                       "same Wi-Fi or cable network. If it still doesn't show up, join by its "
+                                       "address: the admin sees it under the network code.", "muted"))
 
     def join(self, netname, host, port):
         d = JoinDialog(self, netname or "the network", host, port)
@@ -237,6 +238,19 @@ class Welcome(QWidget):
             return
         state.create(name)
         self.window.show_network()
+
+
+def lan_address():
+    """This computer's address on the home network (what "Join by the admin computer's
+    address" asks for), or ""."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.168.255.255", 9))  # (sends nothing: only picks the way out)
+            ip = s.getsockname()[0]
+        return "" if ip.startswith("127.") else ip
+    except OSError:
+        return ""
 
 
 # ---------------------------------------------------------------------------- the network tab
@@ -674,6 +688,7 @@ class NetworkPage(QWidget):
         top.addWidget(self.title, 1)
         self.code = label("")
         self.code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.code.setWordWrap(False)
         top.addWidget(self.code)
         menu_button = QToolButton()
         menu_button.setText("☰")
@@ -747,6 +762,11 @@ class NetworkPage(QWidget):
             self.code.setText((f"Network code: <b style='font-family:monospace;font-size:13pt'>"
                                f"{protocol.format_code(net['code'])}</b>" if net.get("code") else
                                "Network code: <i>getting it from the other admins…</i>") if self.admin else "")
+            addr = lan_address()
+            if self.admin and addr:
+                self.code.setText(self.code.text() + f"<br><span style='color:#888;font-size:9pt'>this computer's "
+                                                     f"address: {addr}</span>")
+                self.code.setToolTip("A machine that can't find the network by itself can join with this address.")
             self.build_menu()
             self.view.load(self.plan, self.info, self.me, self.admin)
             self.side.show_pick(*(self.view.picked_now() or ("", None)))
