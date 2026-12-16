@@ -39,6 +39,21 @@ SERVICES = {
 }
 KINDS = {"pc": "Computer", "server": "Server", "phone": "Phone"}
 
+# Rule nodes the admin can put on a wire (in a chain). They only ever narrow a wire.
+RULES = {
+    "time": {"label": "Time window", "color": "#c9a227",
+             "options": {"days": [0, 1, 2, 3, 4, 5, 6], "start": "08:00", "end": "22:00"},
+             "help": "Only works on these days, between these times (the receiving machine's clock)"},
+    "size": {"label": "Size limit", "color": "#c9a227", "options": {"gb": 5}, "for": ["files"],
+             "help": "At most this much in files from this sender"},
+    "expires": {"label": "Expires", "color": "#c9a227", "options": {"date": ""},
+                "help": "Stops working after this day"},
+    "ask": {"label": "Always ask first", "color": "#c9a227", "options": {},
+            "help": "Needs a yes at the receiving machine, even when it accepts changes by itself"},
+    "readonly": {"label": "Look only", "color": "#c9a227", "options": {}, "for": ["files", "minecraft"],
+                 "help": "Files: open folders but not change them or send. Minecraft: no start or stop"},
+}
+
 
 def new_code():
     return "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))

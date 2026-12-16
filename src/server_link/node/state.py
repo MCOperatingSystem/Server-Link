@@ -182,7 +182,56 @@ def adopt(plan, signature):
 # ------------------------------------------------------------------ wires and approvals
 
 def link_hash(link):
-    return hashlib.sha256(crypto.canonical({k: link.get(k) for k in ("from", "to", "service", "options")})).hexdigest()[:16]
+    rules = [{k: r.get(k) for k in ("type", "options")} for r in link.get("rules") or []]
+    data = {k: link.get(k) for k in ("from", "to", "service", "options")}
+    data["rules"] = rules
+    return hashlib.sha256(crypto.canonical(data)).hexdigest()[:16]
+
+
+def rules_of(link, kind_=None):
+    return [r for r in link.get("rules") or [] if not kind_ or r.get("type") == kind_]
+
+
+def effective_options(link):
+    """The wire's options after its rules (rules only narrow)."""
+    opts = dict(protocol.SERVICES[link["service"]]["options"], **(link.get("options") or {}))
+    if rules_of(link, "readonly"):
+        if link["service"] == "files":
+            opts["send"] = False
+            if opts.get("browse") == "write":
+                opts["browse"] = "read"
+        if link["service"] == "minecraft":
+            opts["control"] = False
+    return opts
+
+
+def size_limit(link):
+    """Bytes this sender may have here (its Size limit rules), or None."""
+    gbs = [float((r.get("options") or {}).get("gb") or 0) for r in rules_of(link, "size")]
+    return int(min(gbs) * 1024 ** 3) if gbs else None
+
+
+def rules_ok(link, now=None):
+    """(True, "") when the wire's time rules let it work right now, else (False, why)."""
+    now = time.localtime(now)
+    for r in link.get("rules") or []:
+        o = r.get("options") or {}
+        if r.get("type") == "expires" and o.get("date"):
+            if time.strftime("%Y-%m-%d", now) > str(o["date"]):
+                return False, f"This permission ended on {o['date']}."
+        if r.get("type") == "time":
+            days = o.get("days") or list(range(7))
+            hm = time.strftime("%H:%M", now)
+            start, end = str(o.get("start") or "00:00"), str(o.get("end") or "24:00")
+            inside = start <= hm < end if start <= end else (hm >= start or hm < end)
+            if now.tm_wday not in days or not inside:
+                return False, f"This only works {_days(days)} between {start} and {end}."
+    return True, ""
+
+
+def _days(days):
+    names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    return "every day" if len(days) == 7 else "on " + ", ".join(names[d] for d in sorted(days))
 
 
 def approvals():
@@ -213,9 +262,10 @@ def link_state(link_id, link, s=None, a=None, me=None):
         return "blocked"
     a = approvals() if a is None else a
     mine = a.get(link_id)
-    if mine and mine.get("hash") == link_hash(link):
+    ask = bool(rules_of(link, "ask")) and kind() != "server"
+    if mine and mine.get("hash") == link_hash(link) and not (ask and mine.get("auto")):
         return mine["state"]
-    return "approved" if s["auto_accept"] else "waiting"
+    return "approved" if s["auto_accept"] and not ask else "waiting"
 
 
 def record_auto():
@@ -249,16 +299,36 @@ def my_states():
             if link.get("to") == me}
 
 
-def allowed(from_device, service):
-    """The approved wire that lets from_device use service on this machine, or None."""
+def allowed(from_device, service, now=None):
+    """The approved wire that lets from_device use service on this machine right now
+    (its rules allowing), or None."""
     net = network()
     if not net:
         return None
     s, a, me = settings(), approvals(), identity()["device"]
     for lid, link in net["plan"]["links"].items():
         if link.get("from") == from_device and link.get("to") == me and link.get("service") == service:
-            if link_state(lid, link, s, a, me) == "approved":
+            if link_state(lid, link, s, a, me) == "approved" and rules_ok(link, now)[0]:
                 return link
+    return None
+
+
+def why_not(from_device, service):
+    """Plain words for why from_device can't use service here right now."""
+    net = network()
+    me = identity()["device"]
+    for lid, link in (net or {}).get("plan", {}).get("links", {}).items():
+        if link.get("from") == from_device and link.get("to") == me and link.get("service") == service:
+            st = link_state(lid, link)
+            if st == "waiting":
+                return "This machine's person hasn't said yes to that yet."
+            if st == "refused":
+                return "This machine's person said no to that."
+            if st == "blocked":
+                return "This machine doesn't share that."
+            ok, why = rules_ok(link)
+            if not ok:
+                return why
     return None
 
 

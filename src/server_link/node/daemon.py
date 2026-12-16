@@ -97,6 +97,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return lambda: self.route(name[3:])
         raise AttributeError(name)
 
+    def refuse(self, who, service, message):
+        return self.error(403, state.why_not(who, service) or message)
+
     def error(self, code, message):
         webdav._drain(self)
         _send_json(self, code, {"error": message})
@@ -140,7 +143,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return _send_json(self, 200, {"ok": True})
             if path == "/api/minecraft" and method == "GET":
                 if not state.allowed(who, "minecraft"):
-                    return self.error(403, "You may not see this machine's Minecraft servers.")
+                    return self.refuse(who, "minecraft", "You may not see this machine's Minecraft servers.")
                 return _send_json(self, 200, minecraft.listing())
             if path.startswith("/api/minecraft/") and method == "POST":
                 webdav._drain(self)
@@ -150,7 +153,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/files" or path.startswith("/files/"):
                 link = state.allowed(who, "files")
                 if not link:
-                    return self.error(403, "You may not use this machine's files.")
+                    return self.refuse(who, "files", "You may not use this machine's files.")
                 prefix = "/" if self.headers.get("X-Server-Link-Prefix") == "/" else "/files/"
                 return webdav.Drive(drive_for(net, who, link)).handle(self, method, path[len("/files"):], prefix)
             return self.error(404, "Not here.")
@@ -201,8 +204,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def minecraft_action(self, who, path):
         link = state.allowed(who, "minecraft")
         if not link:
-            return self.error(403, "You may not see this machine's Minecraft servers.")
-        if not (link.get("options") or {}).get("control", True):
+            return self.refuse(who, "minecraft", "You may not see this machine's Minecraft servers.")
+        if not state.effective_options(link).get("control", True):
             return self.error(403, "You may see these Minecraft servers, but not start or stop them.")
         parts = path.split("/")
         if len(parts) != 5 or parts[4] not in ("start", "stop"):
@@ -215,7 +218,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def ai_proxy(self, who, method, rest):
         if not state.allowed(who, "ai"):
-            return self.error(403, "You may not use this machine's AI.")
+            return self.refuse(who, "ai", "You may not use this machine's AI.")
         body = b"".join(webdav.body_reader(self)) if method in ("POST", "PUT", "DELETE", "PATCH") else None
         self._drained = True
         if not ai.installed():
@@ -246,16 +249,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def drive_for(net, who, link):
     """What the member sees of this machine's files, by the wire's options."""
-    opts = dict(protocol.SERVICES["files"]["options"], **(link.get("options") or {}))
+    opts = state.effective_options(link)
     s = state.settings()
     shares = {}
     if opts.get("send"):
         name = peers.name_of(who) if who in net["plan"]["members"] else "Someone"
         inbox = os.path.join(paths.received(), name.replace("/", "-"))
         os.makedirs(inbox, exist_ok=True)
+        quota = (paths.received(), int(float(s.get("inbox_limit_gb") or 0) * 1024 ** 3))
+        mine = state.size_limit(link)
+        if mine is not None:  # (this sender's own limit, inside the machine's)
+            used_by_others = state.inbox_used() - webdav._size(inbox)
+            if mine < quota[1] - used_by_others:
+                quota = (inbox, mine)
         shares[f"Send to {net['plan']['members'].get(state.identity()['device'], {}).get('name', 'this computer')}"] = {
-            "path": inbox, "writable": True,
-            "quota": (paths.received(), int(float(s.get("inbox_limit_gb") or 0) * 1024 ** 3))}
+            "path": inbox, "writable": True, "quota": quota}
     browse = opts.get("browse") or "none"
     if browse in ("read", "write"):
         for n, p in state.folders(s).items():

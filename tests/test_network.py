@@ -228,6 +228,30 @@ class NetworkTest(unittest.TestCase):
             print(sister.state("state.my_states()"), me.local("GET", "/Shared/photo.txt", port))
             raise
         self.assertEqual(me.local("PUT", "/Shared/new.txt", port, b"n")[0], 403)  # read only
+        def say_yes():
+            wait(lambda: sister.state("state.my_states()").get(wire) == "waiting")
+            sister.cli("approve", wire)
+
+        # rule nodes on the wire: look only, a size limit, a time window that's closed now, ask first
+        ro = me.cli("rule", wire, "readonly").stdout.strip()
+        say_yes()
+        wait(lambda: me.local("PROPFIND", "/", port, headers={"Depth": "1"})[1].count(b"Send%20to") == 0)
+        me.cli("unrule", ro)
+        say_yes()
+        size = me.cli("rule", wire, "size", "gb=0.00001").stdout.strip()
+        say_yes()
+        wait(lambda: me.local("PUT", "/Send%20to%20Sister/big.bin", port, os.urandom(50000))[0] == 507)
+        me.cli("unrule", size)
+        closed = time.strftime("%H:%M", time.localtime(time.time() + 7200))
+        tw = me.cli("rule", wire, "time", f"start={closed}", f"end={closed[:2]}:59").stdout.strip()
+        say_yes()
+        wait(lambda: b"only works" in me.local("GET", "/Shared/photo.txt", port)[1])
+        me.cli("unrule", tw)
+        sister.py("from server_link.node import state; state.save_settings({'auto_accept': True})")
+        me.cli("rule", wire, "ask")
+        say_yes()  # (it waits for her yes even with auto-accept)
+        wait(lambda: me.local("GET", "/Shared/photo.txt", port) == (200, b"p"))
+
         # she can say no to everything of a kind
         sister.py("from server_link.node import state; s = state.settings(); s['allow']['files'] = False; "
                   "state.save_settings({'allow': s['allow']})")

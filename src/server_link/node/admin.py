@@ -79,6 +79,52 @@ def remove_link(link_id):
     _change(lambda plan: plan["links"].pop(link_id, None))
 
 
+def add_rule(link_id, rule_type, options=None, at=None, x=None, y=None):
+    """Puts a rule node on a wire (at: its place in the chain, from the sender's side)."""
+    if rule_type not in protocol.RULES:
+        raise AdminError(f"Unknown rule {rule_type}.")
+    spec = protocol.RULES[rule_type]
+
+    def fn(plan):
+        link = plan["links"].get(link_id)
+        if not link:
+            raise AdminError("That wire is gone.")
+        if spec.get("for") and link["service"] not in spec["for"]:
+            raise AdminError(f"{spec['label']} doesn't apply to {protocol.SERVICES[link['service']]['label']} wires.")
+        rid = secrets.token_hex(4)
+        rule = {"id": rid, "type": rule_type, "options": dict(spec["options"], **(options or {})),
+                "x": x, "y": y}
+        rules = link.setdefault("rules", [])
+        rules.insert(len(rules) if at is None else at, rule)
+        return rid
+    return _change(fn)
+
+
+def _rule(plan, rule_id):
+    for lid, link in plan["links"].items():
+        for r in link.get("rules") or []:
+            if r["id"] == rule_id:
+                return link, r
+    raise AdminError("That rule is gone.")
+
+
+def set_rule(rule_id, options=None, x=None, y=None):
+    def fn(plan):
+        _link, r = _rule(plan, rule_id)
+        if options is not None:
+            r["options"] = dict(protocol.RULES[r["type"]]["options"], **options)
+        if x is not None:
+            r["x"], r["y"] = int(x), int(y)
+    _change(fn)
+
+
+def remove_rule(rule_id):
+    def fn(plan):
+        link, r = _rule(plan, rule_id)
+        link["rules"].remove(r)
+    _change(fn)
+
+
 def move(device, x, y):
     def fn(plan):
         if device in plan["members"]:
@@ -135,14 +181,17 @@ def delete_network():
 
 def link_label(link):
     svc = protocol.SERVICES[link["service"]]
-    o = link.get("options") or {}
+    o = state.effective_options(link)
     if link["service"] == "files":
         parts = []
         if o.get("send"):
             parts.append("send")
         if o.get("browse") in ("read", "write"):
             parts.append("open folders" + (" (and change)" if o["browse"] == "write" else ""))
-        return f"{svc['label']}: " + (", ".join(parts) or "nothing")
-    if link["service"] == "minecraft":
-        return svc["label"] + ("" if o.get("control", True) else " (only look)")
-    return svc["label"]
+        text = f"{svc['label']}: " + (", ".join(parts) or "nothing")
+    elif link["service"] == "minecraft":
+        text = svc["label"] + ("" if o.get("control", True) else " (only look)")
+    else:
+        text = svc["label"]
+    rules = [protocol.RULES[r["type"]]["label"] for r in link.get("rules") or []]
+    return text + (f"  [{', '.join(rules)}]" if rules else "")

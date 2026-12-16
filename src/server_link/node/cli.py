@@ -97,6 +97,17 @@ def main(args):
             src, dst, svc = admin.find_member(rest[0]), admin.find_member(rest[1]), rest[2]
             print(admin.add_link(src, dst, svc, _opts(rest[3:])))
             return 0
+        if cmd == "rule":   # rule WIRE TYPE [key=value...]
+            opts = _opts(rest[2:])
+            if "days" in opts:
+                opts["days"] = [int(d) for d in str(opts["days"]).split(",") if d.strip()]
+            if "gb" in opts:
+                opts["gb"] = float(opts["gb"])
+            print(admin.add_rule(rest[0], rest[1], opts))
+            return 0
+        if cmd == "unrule":
+            admin.remove_rule(rest[0])
+            return 0
         if cmd == "unwire":
             admin.remove_link(rest[0])
             return 0

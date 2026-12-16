@@ -10,6 +10,8 @@ servers, virtual computers), set up by the network's admin in a node editor.
   server-link code [--new]         the network code (admin)
   server-link wire FROM TO SERVICE [send=yes browse=read|write|none control=yes]  (admin)
   server-link unwire WIRE          (admin)
+  server-link rule WIRE time|size|expires|ask|readonly [days=0,1,2 start=08:00 end=22:00 gb=5 date=2026-12-31]
+  server-link unrule RULE          (admin)
   server-link approve|refuse WIRE|all   answer wires to this computer
   server-link leave                leave the network
   server-link --daemon             the background service itself (server-link.service)
