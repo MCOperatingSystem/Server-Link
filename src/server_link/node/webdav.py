@@ -27,11 +27,30 @@ def _http_date(ts):
 
 
 class Drive:
-    """shares: {name: folder}. prefix: how the client's URLs start ("/files/", or "/"
-    through the client's own forwarder)."""
+    """shares: {name: folder or {"path", "writable", "quota": (folder, bytes)}}. prefix: how
+    the caller's URLs start ("/files/", or "/" through the caller's own forwarder)."""
 
     def __init__(self, shares):
-        self.shares = {n: os.path.realpath(os.path.expanduser(p)) for n, p in shares.items()}
+        self.shares, self.writable, self.quota = {}, {}, {}
+        for n, p in shares.items():
+            if isinstance(p, str):
+                p = {"path": p, "writable": True}
+            self.shares[n] = os.path.realpath(os.path.expanduser(p["path"]))
+            self.writable[n] = bool(p.get("writable", True))
+            if p.get("quota"):
+                self.quota[n] = p["quota"]
+
+    def check_write(self, h, share, adding=0):
+        if not self.writable.get(share):
+            _drain(h)
+            raise DavError(403, "You can only look at this folder, not change it.")
+        q = self.quota.get(share)
+        if q:
+            root, limit = q
+            if _size(root) + adding > limit:
+                _drain(h)
+                raise DavError(507, f"That computer doesn't take more than {limit / 1024 ** 3:.0f} GB of files. "
+                                    "Ask them to make room (or raise their limit).")
 
     # ------------------------------------------------------------------ paths
     def split(self, rel):
@@ -189,6 +208,7 @@ class Drive:
         if os.path.isdir(target):
             _drain(h)
             raise DavError(405)
+        self.check_write(h, share, int(h.headers.get("Content-Length") or 0))
         folder = os.path.dirname(target)
         if not os.path.isdir(folder):
             _drain(h)
@@ -196,9 +216,15 @@ class Drive:
         existed = os.path.exists(target)
         h._drained = True  # (the body is read here)
         fd, tmp = tempfile.mkstemp(prefix=".server-link-", dir=folder)
+        q = self.quota.get(share)
+        room = q[1] - _size(q[0]) if q else None
         try:
             with os.fdopen(fd, "wb") as f:
+                written = 0
                 for block in _body(h):
+                    written += len(block)
+                    if room is not None and written > room:
+                        raise DavError(507, "That computer's limit for received files was reached.")
                     f.write(block)
             if existed:
                 shutil.copymode(target, tmp)
@@ -218,6 +244,7 @@ class Drive:
         share, _base, target = self.split(rel)
         if share is None or target == self.shares[share]:
             raise DavError(403, "A shared folder itself can't be deleted from here.")
+        self.check_write(h, share)
         if os.path.isdir(target) and not os.path.islink(target):
             shutil.rmtree(target)
         else:
@@ -229,6 +256,8 @@ class Drive:
         share, _base, target = self.split(rel)
         if share is None or os.path.exists(target):
             raise DavError(405)
+        self.check_write(h, share)
+        os.makedirs(self.shares[share], exist_ok=True)
         if not os.path.isdir(os.path.dirname(target)):
             raise DavError(409)
         os.mkdir(target)
@@ -255,6 +284,9 @@ class Drive:
             raise DavError(403)
         if not os.path.exists(src):
             raise DavError(404)
+        self.check_write(h, dshare, 0 if move and share == dshare else _size(src))
+        if move:
+            self.check_write(h, share)
         if src == dst:
             raise DavError(403)
         if os.path.isdir(src) and os.path.commonpath([src, dst]) == src:
@@ -295,6 +327,19 @@ class Drive:
     def do_UNLOCK(self, h, rel, prefix):
         _drain(h)
         _send(h, 204, b"")
+
+
+def _size(path):
+    total = 0
+    if os.path.isfile(path):
+        return os.path.getsize(path)
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
 
 
 def _umask():
