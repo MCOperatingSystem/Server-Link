@@ -314,6 +314,7 @@ class Node(val dir: File, val events: Events = Events()) {
         }
         keepKeys()
         try { messengerSync() } catch (e: PeerError) { }
+        try { nasSync() } catch (e: PeerError) { }
         flushOutbox()
     }
 
@@ -610,7 +611,50 @@ class Node(val dir: File, val events: Events = Events()) {
     // MCOS Messenger for the whole network (like messenger.py's admin side): every two machines
     // get a two-way "Messenger" text channel and a "Messenger files" channel.
 
-    fun messengerOn(plan: Map<String, Any?> = plan()): Boolean = plan["network"].asMap()["messenger"].asBool()
+    fun messengerOn(plan: Map<String, Any?> = plan()): Boolean = plan["network"].asMap()["messenger"] != false  // (on unless turned off)
+
+    // The NAS (like nas.py's admin side): a two-way "NAS" files channel between every two
+    // computers (not phones); each computer's person decides whether it takes part.
+
+    fun nasOn(plan: Map<String, Any?> = plan()): Boolean = plan["network"].asMap()["nas"] != false
+
+    private fun nasChanges(plan: Map<String, Any?>): Pair<List<Pair<String, String>>, List<String>> {
+        val pcs = members(plan).filter { it.value.asMap()["kind"] != "phone" }.keys.sorted()
+        val have = HashSet<String>()
+        val remove = mutableListOf<String>()
+        for ((cid, v) in plan["channels"].asMap()) {
+            val ch = v.asMap()
+            if (!ch["nas"].asBool()) continue
+            val pair = listOf(ch["a"].asStr(), ch["b"].asStr()).sorted()
+            val key = pair.joinToString("|")
+            if (!nasOn(plan) || pair[0] !in pcs || pair[1] !in pcs || key in have) remove.add(cid) else have.add(key)
+        }
+        val add = mutableListOf<Pair<String, String>>()
+        if (nasOn(plan)) for (i in pcs.indices) for (j in i + 1 until pcs.size)
+            if ("${pcs[i]}|${pcs[j]}" !in have) add.add(pcs[i] to pcs[j])
+        return add to remove
+    }
+
+    fun nasSync(): Boolean {
+        val net = network() ?: return false
+        if (!isAdmin(net)) return false
+        val (add, remove) = nasChanges(net["plan"].asMap())
+        if (add.isEmpty() && remove.isEmpty()) return false
+        change(catch = false) { plan ->
+            val (a2, r2) = nasChanges(plan)
+            val chans = plan["channels"].asMap()
+            r2.forEach { chans.remove(it) }
+            for ((a, b) in a2) chans[Crypto.nonce().take(10)] = linkedMapOf("type" to "files", "a" to a, "b" to b, "both" to true,
+                "name" to "NAS", "nas" to true)
+            plan["channels"] = chans
+        }
+        return true
+    }
+
+    fun setNas(on: Boolean) {
+        change { plan -> plan["network"].asMap()["nas"] = on }
+        nasSync()
+    }
 
     private fun messengerChanges(plan: Map<String, Any?>): Pair<List<Triple<String, String, String>>, List<String>> {
         val ms = members(plan).keys.sorted()
@@ -633,6 +677,10 @@ class Node(val dir: File, val events: Events = Events()) {
     fun messengerSync(): Boolean {
         val net = network() ?: return false
         if (!isAdmin(net)) return false
+        if (!net["plan"].asMap()["network"].asMap().containsKey("messenger")) {  // (older versions read none as "off")
+            change(catch = false) { plan -> plan["network"].asMap().putIfAbsent("messenger", true) }
+            return true
+        }
         val (add, remove) = messengerChanges(net["plan"].asMap())
         if (add.isEmpty() && remove.isEmpty()) return false
         change(catch = false) { plan ->
@@ -1031,7 +1079,7 @@ class Node(val dir: File, val events: Events = Events()) {
                     val o = order(net["plan"].asMap(), net["signature"].asStr())
                     Http.respond(out, 200, linkedMapOf("device" to device, "version" to net["plan"].asMap()["version"],
                         "order" to listOf(o.first, o.second, o.third), "app_version" to VERSION, "kind" to KIND,
-                        "suggestion" to "none", "auto_accept" to false))
+                        "suggestion" to "none", "auto_accept" to false, "nas" to false))
                 }
                 head.method == "POST" && path == "/net/leave" -> {
                     if (!isAdmin(net)) Http.respond(out, 403, mapOf("error" to "Only the network's admins can take a machine out."))

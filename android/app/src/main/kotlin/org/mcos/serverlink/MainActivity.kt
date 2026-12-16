@@ -230,7 +230,7 @@ class MainActivity : Activity() {
         status?.text = when {
             node.isAdmin() && node.plan()["members"].asMap().size < 2 ->
                 "Network code: ${code ?: "…"}\nOn the other computers and phones, install Server Link and join with this code. Keep this app open while they join."
-            out.isEmpty() && !node.plan()["network"].asMap()["messenger"].let { it == true } ->
+            out.isEmpty() && !node.messengerOn() ->
                 "Nothing here yet. The admin can turn on MCOS Messenger (in Server Link on their computer) or make channels to this phone."
             out.isEmpty() -> "Getting the contacts…"
             else -> "This phone is \"${node.plan()["members"].asMap()[node.device].asMap()["name"].asStr(node.name)}\" in the network."

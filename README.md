@@ -32,6 +32,11 @@ admins.
   computer being controlled it only works where its person wired *Mouse & keyboard here*,
   and on Wayland the desktop also asks them once.
 
+- **Tabs**: **Network** (opens first: machines and channels, this computer's setup, sending by
+  hand, more machines), **Messenger**, **NAS** and **Settings**.
+- **NAS**: one shared folder that's the same on every computer that takes part (a Mirror
+  folder box over a "NAS" channel between every two computers, made by the admin's service).
+  Each computer's person turns it on in the NAS tab; it's off until they do.
 - **MCOS Messenger** (in the app, or `server-link --messenger`): chats like a phone
   messenger over the text and file channels. Contacts are the machines' names; rename
   them for yourself only.
@@ -124,3 +129,12 @@ accept, send…), handy for servers without a screen.
 machines on one computer, with real ffmpeg video and sound between them).
 
 Licence: GNU GPL v3 or later, see LICENSE.
+
+## Compatibility
+
+Every version from 0.0.9 on works with every other one, on Linux, Windows and Android.
+`tests/test_compat.py` runs earlier releases (from their git tags, computers and phones)
+next to the current one in CI. The rules: never rename or remove a field of the plan,
+`/net/state` or a channel's header; older versions ignore fields they don't know; and a
+new feature either behaves like older versions when its field is missing, or the new
+admin writes the field into the plan once so every version reads it the same way.

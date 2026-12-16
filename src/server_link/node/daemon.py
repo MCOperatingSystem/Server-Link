@@ -244,7 +244,7 @@ def describe(net):
     return {"device": state.identity()["device"], "version": net["plan"].get("version", 0),
             "order": list(state.plan_order(net["plan"], net.get("signature", ""))),
             "app_version": paths.version(), "kind": state.kind(), "suggestion": state.suggestion_state(net),
-            "auto_accept": state.settings()["auto_accept"]}
+            "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"]}
 
 
 def remove_member(net, device):
@@ -352,6 +352,8 @@ def sync_plans():
                 if not state.network():
                     return
                 continue
+            from . import nas
+            nas.seen(did, got.get("nas"))
             theirs = state.order_of(got)
             cur = state.network()
             mine = state.plan_order(cur["plan"], cur.get("signature", "")) if cur else (0, 0, "")
@@ -414,10 +416,12 @@ def step(node, announcer, builtins, media=None):
             announcer.update(node.props())
     if state.network():
         state.auto_apply()
-        from . import messenger
+        from . import messenger, nas
         messenger.admin_sync()
-    from . import messenger, remote
+        nas.admin_sync()
+    from . import messenger, nas, remote
     messenger.keep_setup()
+    nas.keep_setup()
     _flush_outbox()
     remote.keep_setup()
     builtins.sync()

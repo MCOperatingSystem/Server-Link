@@ -53,6 +53,15 @@ class Messenger(QWidget):
         self.list.setObjectName("contacts")
         self.list.currentItemChanged.connect(self.picked)
         left.addWidget(self.list, 1)
+        self.empty = QLabel("")
+        self.empty.setWordWrap(True)
+        self.empty.setStyleSheet("color: #8a8f98; padding: 8px;")
+        left.addWidget(self.empty)
+        if open_server_link:  # (the separate Messenger window: the network itself is in Server Link)
+            back = QPushButton("Open Server Link (the network)")
+            back.setToolTip("Machines, channels, the network code and each computer's setup are in Server Link.")
+            back.clicked.connect(open_server_link)
+            left.addWidget(back)
         lay.addLayout(left)
         right = QVBoxLayout()
         head = QHBoxLayout()
@@ -157,6 +166,9 @@ class Messenger(QWidget):
             self.current = order[0]
             self.list.setCurrentRow(0)
         self.list.blockSignals(False)
+        self.empty.setText("" if order else "No contacts yet. Everyone in your Server Link network shows up here once "
+                           "Messenger is on and they've joined.")
+        self.empty.setVisible(not order)
 
     def show_state(self, net, people):
         can_send = bool(self.current in people)
@@ -324,6 +336,8 @@ class Messenger(QWidget):
     def build_menu(self):
         self.menu.clear()
         net = state.network()
+        if self.open_server_link:
+            self.menu.addAction("Open Server Link (the network)", self.open_server_link)
         if self.contact():
             self.menu.addAction("Rename this contact…", self.rename)
         if net and messenger.on_for_network(net["plan"]) and messenger.here_on():

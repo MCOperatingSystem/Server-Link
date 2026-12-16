@@ -2,12 +2,13 @@
 """Server Link's window.
 
 Not in a network: make one (you're its admin) or join one found on this local network
-with its code. In a network:
-  Network        the machines and the channels between them (the admin makes channels)
-  This computer  what this computer's channels are plugged into: the person here decides;
-                 the admin's suggestions wait here (or are taken by themselves)
-  Messages       the chat: text that arrives, and sending text and files
-  Virtual machines  VMs from any ISO, each its own machine in the network"""
+with its code. In a network, four tabs:
+  Network    (opens first) the machines and the channels between them (the admin makes
+             channels); this computer's own setup (the person here decides; the admin's
+             suggestions wait there); sending text and files by hand; more machines (VMs)
+  Messenger  MCOS Messenger's chats
+  NAS        the shared folder (every computer can take part; each person decides)
+  Settings   this computer and the network"""
 
 import json
 import os
@@ -296,7 +297,7 @@ class Side(QWidget):
             self.lay.addWidget(label("<b>The network</b>"))
             self.lay.addWidget(label(
                 "The admin makes the channels between the machines. What they're plugged into on this "
-                "computer is up to you, in <b>This computer</b>.", "muted"))
+                "computer is up to you, in <b>This computer's setup</b>.", "muted"))
         self.lay.addStretch()
 
     def show_machine(self, did):
@@ -659,7 +660,7 @@ class MessagesPage(QWidget):
         self.send_button.setEnabled(bool(texts))
         self.files_button.setEnabled(bool(files))
         self.where.setText((f"Messages go to: {names(texts)}. " if texts else
-                            "To send messages, wire a Chat's \"What you type\" to a text channel in This computer. ")
+                            "To send messages, wire a Chat's \"What you type\" to a text channel in This computer's setup. ")
                            + (f"Files go to: {names(files)}." if files else ""))
 
     def send(self):
@@ -730,20 +731,31 @@ class NetworkPage(QWidget):
         split.addWidget(self.side)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 1)
-        self.tabs.addTab(split, "Network")
+        # Network (opens first): the map of machines and channels, this computer's own setup,
+        # sending by hand, more machines; then Messenger, NAS and Settings.
+        self.net_tabs = QTabWidget()
+        self.net_tabs.setDocumentMode(True)
+        self.tabs.addTab(self.net_tabs, "Network")
+        self.net_tabs.addTab(split, "Machines and channels")
         self.here = HerePage(self)
-        self.tabs.addTab(self.here, "This computer")
+        self.net_tabs.addTab(self.here, "This computer's setup")
         self.messages = MessagesPage(self)
-        self.tabs.addTab(self.messages, "Messages")
-        from .messenger import Messenger
-        self.messenger = Messenger()
-        self.tabs.addTab(self.messenger, "Messenger")
+        self.net_tabs.addTab(self.messages, "Send text and files")
         self.vms = None
         if not os.environ.get("SERVER_LINK_VM"):  # (a VM's own window doesn't make VMs)
             from .vms import VmsPage
             self.vms = VmsPage(self)
-            self.tabs.addTab(self.vms, "More machines")
-            self.view.show_vms = lambda: (self.tabs.setCurrentWidget(self.vms), self.vms.make())
+            self.net_tabs.addTab(self.vms, "More machines")
+            self.view.show_vms = lambda: (self.show_tab(self.vms), self.vms.make())
+        from .messenger import Messenger
+        from .pages import NasPage, SettingsPage
+        self.messenger = Messenger()
+        self.tabs.addTab(self.messenger, "Messenger")
+        self.nas = NasPage(self)
+        self.tabs.addTab(self.nas, "NAS")
+        self.settings_page = SettingsPage(self)
+        self.tabs.addTab(self.settings_page, "Settings")
+        self.tabs.currentChanged.connect(lambda _: self.tick())
         self.stamp = None
         self.timer = QTimer(self, interval=1000, timeout=self.tick)
         self.timer.start()
@@ -761,9 +773,16 @@ class NetworkPage(QWidget):
         self.status.setText(done or "Saved. It reaches the other machines in a few seconds.")
         self.tick()
 
+    def show_tab(self, widget):
+        if self.net_tabs.indexOf(widget) >= 0:
+            self.tabs.setCurrentWidget(self.net_tabs)
+            self.net_tabs.setCurrentWidget(widget)
+        else:
+            self.tabs.setCurrentWidget(widget)
+
     def look_inside(self, did):
         if did == self.me:
-            self.tabs.setCurrentWidget(self.here)
+            self.show_tab(self.here)
             return
         d = SuggestDialog(self, did)
         if d.exec():
@@ -778,7 +797,7 @@ class NetworkPage(QWidget):
             hint = ("<b>Next:</b> install Server Link on the other computers and phones, open it there and pick "
                     "<b>Join</b>, then type the network code shown at the top right.")
         elif self.admin and not self.plan.get("channels") and not messenger.on_for_network(self.plan):
-            hint = ("<b>Next:</b> to chat, turn on Messenger in its tab. To send video, sound, files or text "
+            hint = ("<b>Next:</b> to chat, turn on Messenger in the Settings tab. To send video, sound, files or text "
                     "between two machines, click a machine's <b>New channel</b> dot.")
         elif not self.admin and not mine:
             hint = ("You're in the network. The admin decides what this computer is connected to; "
@@ -815,11 +834,16 @@ class NetworkPage(QWidget):
             self.side.show_pick(*(self.view.picked_now() or ("", None)))
             self.next_step()
         waiting = state.suggestion_state(net) == "waiting"
-        self.tabs.setTabText(1, "This computer (suggestion waiting)" if waiting else "This computer")
+        self.net_tabs.setTabText(1, "This computer's setup (suggestion waiting)" if waiting else "This computer's setup")
+        self.tabs.setTabText(0, "Network (suggestion waiting)" if waiting else "Network")
         self.here.refresh()
         self.messages.refresh()
-        if self.vms and self.tabs.currentWidget() is self.vms:
+        if self.vms and self.tabs.currentWidget() is self.net_tabs and self.net_tabs.currentWidget() is self.vms:
             self.vms.refresh()
+        if self.tabs.currentWidget() is self.nas:
+            self.nas.refresh()
+        if self.tabs.currentWidget() is self.settings_page:
+            self.settings_page.refresh()
         self.slow += 1
         if self.slow % 4 == 0:
             self.ask()
