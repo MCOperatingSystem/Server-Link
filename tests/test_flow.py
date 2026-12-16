@@ -279,6 +279,18 @@ class ExtraMachineTest(unittest.TestCase):
                                     "setup.json")
             wait(lambda: "rd-screen" in read(vm_setup) and "input-here" in read(vm_setup), 30)
             wait(lambda: f"rd-v-{ai}-ctl" in look("state.setup_state()['setup']['nodes']"), 30)
+            # the computer that had it left the network: pressing Remote desktop again takes it over
+            me.py("from server_link.node import admin\n"
+                  f"def fn(plan):\n    r = plan['members'][{ai!r}]['remote']; r['viewer'] = ''\n"
+                  "    for c in (r['video'], r['input']):\n        ch = plan['channels'][c]\n"
+                  f"        ch['b' if ch['a'] == {ai!r} else 'a'] = ''\n"
+                  "admin._change(fn)")
+            wait(lambda: not any(n.startswith("rd-v") for n in look("state.setup_state()['setup']['nodes']")), 30)
+            me.py(f"from server_link.node import remote; remote.start({ai!r})")
+            r = look(f"state.network()['plan']['members'][{ai!r}]['remote']")
+            self.assertEqual(r["viewer"], me.device)
+            self.assertEqual(look(f"state.network()['plan']['channels'][{r['video']!r}]['b']"), me.device)
+            wait(lambda: f"rd-v-{ai}-ctl" in look("state.setup_state()['setup']['nodes']"), 30)
             me.py(f"from server_link.node import remote; remote.stop({ai!r})")
             wait(lambda: "rd-screen" not in read(vm_setup), 30)
             wait(lambda: not any(n.startswith("rd-") for n in look("state.setup_state()['setup']['nodes']")), 30)

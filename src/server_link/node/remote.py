@@ -22,7 +22,15 @@ def start(server):
         m = plan["members"].get(server)
         if not m:
             raise admin.AdminError("That machine isn't in the network.")
-        if m.get("remote"):
+        r = m.get("remote")
+        if r and r.get("viewer") == me:
+            return
+        if r:  # (someone else had it, or their computer left: it moves over to this one)
+            for cid in (r.get("video"), r.get("input")):
+                ch = plan.get("channels", {}).get(cid)
+                if ch:
+                    ch["b" if ch["a"] == server else "a"] = me
+            r["viewer"] = me
             return
         video, control = secrets.token_hex(5), secrets.token_hex(5)
         plan.setdefault("channels", {})[video] = {"type": "video", "a": server, "b": me, "both": False,
@@ -43,6 +51,11 @@ def stop(server):
 
 def active(plan, server):
     return bool((plan.get("members", {}).get(server) or {}).get("remote"))
+
+
+def viewer(plan, server):
+    """Whose computer shows the server's remote desktop (or None)."""
+    return ((plan.get("members", {}).get(server) or {}).get("remote") or {}).get("viewer")
 
 
 def open_again(server):

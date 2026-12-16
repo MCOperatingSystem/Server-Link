@@ -320,7 +320,17 @@ class Side(QWidget):
             self.lay.addWidget(rename)
             if m.get("kind") == "server" and did != self.page.me:
                 from ..node import remote
-                if remote.active(plan, did):
+                who = remote.viewer(plan, did)
+                if who and who != self.page.me:
+                    name = plan["members"].get(who, {}).get("name") or "another computer"
+                    self.lay.addWidget(label(f"Remote desktop is open on {html(name)}.", "muted"))
+                    rd = QPushButton("Remote desktop here instead")
+                    rd.clicked.connect(lambda: self.page.change(remote.start, did))
+                    self.lay.addWidget(rd)
+                    end = QPushButton("Stop remote desktop")
+                    end.clicked.connect(lambda: self.page.change(remote.stop, did))
+                    self.lay.addWidget(end)
+                elif who:
                     again = QPushButton("Remote desktop: show its window again")
                     again.clicked.connect(lambda: (remote.open_again(did), self.page.status.setText(
                         "Its window opens in a few seconds.")))
