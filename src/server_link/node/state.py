@@ -20,11 +20,9 @@ suggest any machine's inside setup; the machine decides: a server takes suggesti
 itself, a computer with auto-accept on takes them at once (and can change them after),
 otherwise the person accepts, declines or just looks. Locked parts are never touched."""
 
-import hashlib
 import os
 import secrets
 import socket
-import time
 
 from .. import crypto, paths, protocol, store
 from . import setup as setups
@@ -191,9 +189,13 @@ def may_send(device, cid, net=None):
 def my_channels(net=None):
     """{ID: channel + "other", "send", "receive"} of the channels that touch this machine."""
     net = net or network()
-    me = identity()["device"]
+    return channels_for(((net or {}).get("plan") or {}), identity()["device"])
+
+
+def channels_for(plan, me):
+    """The same for any machine of the plan."""
     out = {}
-    for cid, ch in ((net or {}).get("plan") or {}).get("channels", {}).items():
+    for cid, ch in plan.get("channels", {}).items():
         if me not in (ch["a"], ch["b"]):
             continue
         mine_a = me == ch["a"]

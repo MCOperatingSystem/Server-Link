@@ -3,31 +3,29 @@
 
 Not in a network: make one (you're its admin) or join one found on this local network
 with its code. In a network:
-  Network        the node editor (the admin changes it; everyone sees it)
-  Use            what this computer may use on the others: messages, files, AI, Minecraft
-  This computer  what the person here allows: their yes or no, limits, shared folders"""
+  Network        the machines and the channels between them (the admin makes channels)
+  This computer  what this computer's channels are plugged into: the person here decides;
+                 the admin's suggestions wait here (or are taken by themselves)
+  Messages       the chat: text that arrives, and sending text and files"""
 
 import json
-import os
-import shutil
-import subprocess
 import sys
 import threading
 import time
-import urllib.parse
 
-from PyQt6.QtCore import QDate, Qt, QTime, QTimer
-from PyQt6.QtGui import QGuiApplication, QIcon
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDoubleSpinBox, QFileDialog,
-                             QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                             QMenu, QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QSplitter,
-                             QStackedWidget, QTabWidget, QTimeEdit, QToolButton, QVBoxLayout, QWidget)
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QIcon
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
+                             QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
+                             QScrollArea, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import discovery, paths, protocol, store
+from .. import discovery, paths, protocol
 from ..node import admin, peers, state
 from ..qt import STYLE, background
-from . import places, system
-from .editor import Editor, rule_summary, shown_services
+from ..node import channels as chans, setup as setups
+from . import system
+from .inside_view import InsideView
+from .network_view import NetworkView, channel_text
 
 APP_NAME = "Server Link"
 GB = 1024 ** 3
@@ -238,596 +236,383 @@ class Welcome(QWidget):
         self.window.show_network()
 
 
-# ---------------------------------------------------------------------------- the node editor tab
+# ---------------------------------------------------------------------------- the network tab
 
 class Side(QWidget):
-    """What's picked in the editor: a machine, a wire or a rule."""
+    """What's picked in the network: a machine or a channel."""
 
     def __init__(self, page):
         super().__init__()
         self.page = page
-        self.setMinimumWidth(290)
+        self.setMinimumWidth(280)
         self.lay = QVBoxLayout(self)
         self.show_none()
 
     def plan(self):
         return self.page.plan
 
-    def show_pick(self, kind, ident):
+    def show_pick(self, kind, key):
         clear(self.lay)
-        try:
-            {"machine": self.show_machine, "wire": self.show_wire, "rule": self.show_rule}.get(
-                kind, lambda _i: self.show_none())(ident)
-        except KeyError:
+        if kind == "box" and key in self.plan().get("members", {}):
+            self.show_machine(key)
+        elif kind == "wire" and key in self.plan().get("channels", {}):
+            self.show_channel(key)
+        else:
             self.show_none()
         self.lay.addStretch()
 
     def show_none(self):
         clear(self.lay)
         if self.page.admin:
-            self.lay.addWidget(label("<b>How to wire</b>"))
-            self.lay.addWidget(label("Drag from a machine's <b>shares</b> dot (right) to another machine's "
-                                     "<b>uses</b> dot (left) of the same kind. That machine may then use it, one "
-                                     "way only.<br><br>Right-click a wire to put a rule on it (time window, size "
-                                     "limit, expires, always ask first, look only). Click a wire, rule or machine "
-                                     "for its settings. Delete removes what's picked.", "muted"))
+            self.lay.addWidget(label("<b>Channels</b>"))
+            self.lay.addWidget(label(
+                "Drag from a machine's <b>New channel</b> dot onto another machine, then pick what the channel "
+                "carries (text, files, live video or live audio) and if it goes one way or both ways. Make as "
+                "many as you like.<br><br>Click a machine to look at what's inside it and suggest a setup. "
+                "Right-click a channel to turn it around or delete it.", "muted"))
         else:
-            self.lay.addWidget(label("Only the network's admin changes wires. Click anything to see it.", "muted"))
+            self.lay.addWidget(label("<b>The network</b>"))
+            self.lay.addWidget(label(
+                "The admin makes the channels between the machines. What they're plugged into on this "
+                "computer is up to you, in <b>This computer</b>.", "muted"))
         self.lay.addStretch()
 
     def show_machine(self, did):
-        m = self.plan()["members"][did]
+        plan = self.plan()
+        m = plan["members"][did]
         info = self.page.info.get(did) or {}
-        adm = self.page.admin
         self.lay.addWidget(label(f"<b style='font-size:13pt'>{html(m['name'])}</b>"))
-        self.lay.addWidget(label(f"{protocol.KINDS.get(m.get('kind'), '?')} · "
-                                 + ("online" if info.get("online") else "can't be reached right now"), "muted"))
-        if adm:
+        kind = protocol.KINDS.get(m.get("kind"), "?")
+        self.lay.addWidget(label(f"{kind}{' · admin' if did == plan['admin'] else ''} · "
+                                 f"{'online' if info.get('online') else 'can’t be reached'}", "muted"))
+        mine = state.channels_for(plan, did)
+        self.lay.addWidget(label(f"On {len(mine)} channel{'s' if len(mine) != 1 else ''}."))
+        if m.get("kind") == "server":
+            self.lay.addWidget(label("A server takes the admin's setup by itself.", "muted"))
+        elif info.get("online"):
+            self.lay.addWidget(label("Takes suggestions at once (and may change them after)."
+                                     if info.get("auto_accept") else "Looks at suggestions and answers them.",
+                                     "muted"))
+        if self.page.admin:
+            look = QPushButton("Look inside / suggest a setup…" if did != self.page.me else "Open this computer's setup")
+            look.clicked.connect(lambda: self.page.look_inside(did))
+            self.lay.addWidget(look)
             rename = QPushButton("Rename…")
             rename.clicked.connect(lambda: self.rename(did))
-            self.lay.addWidget(rename, 0, Qt.AlignmentFlag.AlignLeft)
-        s = info.get("settings") or {}
-        if m.get("kind") == "server":
-            self.lay.addWidget(label("<b>Run by the admin</b> (the person at its screen can't change this)"))
-            managed = dict(state.DEFAULT_SETTINGS, **(self.plan().get("managed", {}).get(did) or {}))
-            allow = dict(state.DEFAULT_SETTINGS["allow"], **managed.get("allow", {}))
-            for svc in shown_services("server"):
-                box = QCheckBox(f"Shares {protocol.SERVICES[svc]['label']}")
-                box.setChecked(bool(allow.get(svc, True)))
-                box.setEnabled(adm)
-                box.toggled.connect(lambda on, svc=svc: self.manage(did, allow={**allow, svc: on}))
-                self.lay.addWidget(box)
-            spin = QDoubleSpinBox()
-            spin.setRange(0, 100000)
-            spin.setSuffix(" GB for received files")
-            spin.setValue(float(managed.get("inbox_limit_gb") or 0))
-            spin.setEnabled(adm)
-            spin.editingFinished.connect(lambda: self.manage(did, inbox_limit_gb=spin.value()))
-            self.lay.addWidget(spin)
-        elif s:
-            self.lay.addWidget(label("<b>What its person allows</b>"))
-            lines = ["Takes changes by itself" if s.get("auto_accept") else "Asks before every change",
-                     f"Takes up to {s.get('inbox_limit_gb', 0):g} GB of files "
-                     f"({(s.get('inbox_used') or 0) / GB:.1f} GB used)"]
-            off = [protocol.SERVICES[k]["label"] for k, v in (s.get("allow") or {}).items() if not v]
-            if off:
-                lines.append("Never shares: " + ", ".join(off))
-            if s.get("folders"):
-                lines.append("Shared folders: " + ", ".join(s["folders"]))
-            self.lay.addWidget(label("<br>".join(html(x) for x in lines), "muted"))
-        if adm and did != self.page.me:
-            remove = QPushButton(QIcon.fromTheme("list-remove"), "Remove from the network")
-            remove.clicked.connect(lambda: self.remove(did, m["name"]))
-            self.lay.addWidget(remove, 0, Qt.AlignmentFlag.AlignLeft)
+            self.lay.addWidget(rename)
+            if did != self.page.me:
+                remove = QPushButton("Take it out of the network")
+                remove.clicked.connect(lambda: self.remove(did, m["name"]))
+                self.lay.addWidget(remove)
 
-    def show_wire(self, lid):
-        link = self.plan()["links"][lid]
-        members = self.plan()["members"]
-        adm = self.page.admin
-        spec = protocol.SERVICES[link["service"]]
-        self.lay.addWidget(label(f"<b style='font-size:13pt'>{spec['label']}</b>"))
-        self.lay.addWidget(label(f"<b>{html(members[link['from']]['name'])}</b> may use this on "
-                                 f"<b>{html(members[link['to']]['name'])}</b>: {html(spec['help'].lower())}. "
-                                 "Not the other way round.", "muted"))
-        o = dict(spec["options"], **(link.get("options") or {}))
-        if link["service"] == "files":
-            send = QCheckBox("May send files to it")
-            send.setChecked(bool(o.get("send")))
-            send.setEnabled(adm)
-            send.toggled.connect(lambda on: self.page.change(admin.set_options, lid, dict(o, send=on)))
-            self.lay.addWidget(send)
-            browse = QComboBox()
-            browse.addItems(["Can't open its shared folders", "Opens its shared folders (look only)",
-                             "Opens and changes its shared folders"])
-            browse.setCurrentIndex(["none", "read", "write"].index(o.get("browse") or "none"))
-            browse.setEnabled(adm)
-            browse.currentIndexChanged.connect(lambda i: self.page.change(
-                admin.set_options, lid, dict(o, browse=["none", "read", "write"][i])))
-            self.lay.addWidget(browse)
-        if link["service"] == "minecraft":
-            control = QCheckBox("May start and stop them")
-            control.setChecked(bool(o.get("control", True)))
-            control.setEnabled(adm)
-            control.toggled.connect(lambda on: self.page.change(admin.set_options, lid, dict(o, control=on)))
-            self.lay.addWidget(control)
-        st = ((self.page.info.get(link["to"]) or {}).get("approvals") or {}).get(lid)
-        words = {"approved": "Approved by its person.", "waiting": "Waiting for its person's yes.",
-                 "refused": "Its person said no.", "blocked": "That machine doesn't share this at all.",
-                 None: "Can't ask that machine right now."}.get(st, st)
-        ok, why = state.rules_ok(link)
-        self.lay.addWidget(label(html(words) + ("" if ok else "<br>" + red(why))))
-        if link.get("rules"):
-            self.lay.addWidget(label("Rules on it: " + ", ".join(
-                html(protocol.RULES[r["type"]]["label"]) for r in link["rules"]), "muted"))
-        if adm:
-            add = QPushButton("Add a rule ▾")
-            menu = QMenu(add)
-            for key, rs in protocol.RULES.items():
-                if not rs.get("for") or link["service"] in rs["for"]:
-                    menu.addAction(rs["label"], lambda k=key: self.page.change(admin.add_rule, lid, k))
-            add.setMenu(menu)
-            self.lay.addWidget(add, 0, Qt.AlignmentFlag.AlignLeft)
-            delete = QPushButton(QIcon.fromTheme("edit-delete"), "Delete this wire")
-            delete.clicked.connect(lambda: self.page.change(admin.remove_link, lid))
-            self.lay.addWidget(delete, 0, Qt.AlignmentFlag.AlignLeft)
-
-    def show_rule(self, rid):
-        rule = None
-        for link in self.plan()["links"].values():
-            for r in link.get("rules") or []:
-                if r["id"] == rid:
-                    rule = r
-        if rule is None:
-            raise KeyError(rid)
-        spec = protocol.RULES[rule["type"]]
-        adm = self.page.admin
-        o = dict(spec["options"], **(rule.get("options") or {}))
-        self.lay.addWidget(label(f"<b style='font-size:13pt'>{spec['label']}</b>"))
-        self.lay.addWidget(label(html(spec["help"]) + ".", "muted"))
-
-        def save(**kw):
-            self.page.change(admin.set_rule, rid, dict(o, **kw))
-        if rule["type"] == "time":
-            days = QHBoxLayout()
-            for i, n in enumerate(["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]):
-                b = QCheckBox(n)
-                b.setChecked(i in (o.get("days") or []))
-                b.setEnabled(adm)
-                b.toggled.connect(lambda on, i=i: save(days=sorted(set(o.get("days") or []) ^ {i})))
-                days.addWidget(b)
-            self.lay.addLayout(days)
-            row = QHBoxLayout()
-            start, end = QTimeEdit(QTime.fromString(o.get("start", "08:00"), "HH:mm")), \
-                QTimeEdit(QTime.fromString(o.get("end", "22:00"), "HH:mm"))
-            for w in (start, end):
-                w.setDisplayFormat("HH:mm")
-                w.setEnabled(adm)
-            start.editingFinished.connect(lambda: save(start=start.time().toString("HH:mm")))
-            end.editingFinished.connect(lambda: save(end=end.time().toString("HH:mm")))
-            row.addWidget(QLabel("from"))
-            row.addWidget(start)
-            row.addWidget(QLabel("to"))
-            row.addWidget(end)
-            self.lay.addLayout(row)
-        if rule["type"] == "size":
-            spin = QDoubleSpinBox()
-            spin.setRange(0.01, 100000)
-            spin.setSuffix(" GB")
-            spin.setValue(float(o.get("gb") or 5))
-            spin.setEnabled(adm)
-            spin.editingFinished.connect(lambda: save(gb=spin.value()))
-            self.lay.addWidget(spin)
-        if rule["type"] == "expires":
-            date = QDateEdit(QDate.fromString(o.get("date"), "yyyy-MM-dd") if o.get("date")
-                             else QDate.currentDate().addDays(7))
-            date.setCalendarPopup(True)
-            date.setEnabled(adm)
-            date.editingFinished.connect(lambda: save(date=date.date().toString("yyyy-MM-dd")))
-            self.lay.addWidget(date)
-            if not o.get("date"):
-                save(date=date.date().toString("yyyy-MM-dd"))
-        self.lay.addWidget(label(html(rule_summary(dict(rule, options=o))), "muted"))
-        if adm:
-            delete = QPushButton(QIcon.fromTheme("edit-delete"), "Delete this rule")
-            delete.clicked.connect(lambda: self.page.change(admin.remove_rule, rid))
-            self.lay.addWidget(delete, 0, Qt.AlignmentFlag.AlignLeft)
+    def show_channel(self, cid):
+        plan = self.plan()
+        ch = plan["channels"][cid]
+        a, b = plan["members"][ch["a"]]["name"], plan["members"][ch["b"]]["name"]
+        self.lay.addWidget(label(f"<b style='font-size:13pt'>{html(channel_text(ch))}</b>"))
+        self.lay.addWidget(label(f"{html(a)} {'↔' if ch.get('both') else '→'} {html(b)}"))
+        self.lay.addWidget(label("It only carries something when both machines have it plugged into "
+                                 "something inside.", "muted"))
+        if not self.page.admin:
+            return
+        name = QLineEdit(ch.get("name") or "")
+        name.setPlaceholderText("Name (like Sister's camera)")
+        name.editingFinished.connect(lambda: self.page.change(admin.set_channel, cid, name=name.text()))
+        self.lay.addWidget(name)
+        both = QCheckBox("Both ways")
+        both.setChecked(bool(ch.get("both")))
+        both.toggled.connect(lambda on: self.page.change(admin.set_channel, cid, both=on))
+        self.lay.addWidget(both)
+        if not ch.get("both"):
+            flip = QPushButton("Turn it around")
+            flip.clicked.connect(lambda: self.page.change(admin.set_channel, cid, flip=True))
+            self.lay.addWidget(flip)
+        delete = QPushButton("Delete this channel")
+        delete.clicked.connect(lambda: self.page.change(admin.remove_channel, cid))
+        self.lay.addWidget(delete)
 
     def rename(self, did):
-        name, ok = QInputDialog.getText(self, APP_NAME, "New name:", text=self.plan()["members"][did]["name"])
+        name, ok = QInputDialog.getText(self, APP_NAME, "Its name in the network:",
+                                        text=self.plan()["members"][did]["name"])
         if ok:
             self.page.change(admin.rename, did, name)
 
-    def manage(self, did, **settings):
-        self.page.change(admin.set_managed, did, settings)
-
     def remove(self, did, name):
-        if QMessageBox.question(self, APP_NAME, f"Take {name} out of the network? It can join again with the "
-                                "code.") == QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, APP_NAME, f"Take {name} out of the network? It needs the code to come "
+                                "back.") == QMessageBox.StandardButton.Yes:
             self.page.change(admin.remove, did)
 
 
-# ---------------------------------------------------------------------------- what this computer may use
+# ---------------------------------------------------------------------------- inside a machine
 
-class ChatDialog(QDialog):
-    def __init__(self, parent, did, can_send):
-        super().__init__(parent)
-        self.did = did
-        self.setWindowTitle(f"Messages with {peers.name_of(did)}")
-        self.resize(480, 520)
+class SuggestDialog(QDialog):
+    """The admin looks inside another machine and drafts a suggestion for it."""
+
+    def __init__(self, page, did):
+        super().__init__(page)
+        self.page, self.did = page, did
+        plan = page.plan
+        name = plan["members"][did]["name"]
+        self.setWindowTitle(f"Inside {name}")
+        self.resize(1000, 660)
         lay = QVBoxLayout(self)
-        self.view = QPlainTextEdit()
-        self.view.setReadOnly(True)
-        lay.addWidget(self.view)
-        row = QHBoxLayout()
-        self.entry = QLineEdit()
-        self.entry.setPlaceholderText("Write a message…" if can_send else
-                                      "You may only read here (the admin hasn't wired Text from you to them).")
-        self.entry.setEnabled(can_send)
-        self.entry.returnPressed.connect(self.send)
-        row.addWidget(self.entry, 1)
-        send = QPushButton("Send")
-        send.setEnabled(can_send)
-        send.clicked.connect(self.send)
-        row.addWidget(send)
-        lay.addLayout(row)
-        self.note = label("", "muted")
+        self.note = label(f"Asking {html(name)}…", "muted")
         lay.addWidget(self.note)
-        self.timer = QTimer(self, interval=1500, timeout=self.fill)
-        self.timer.start()
-        self.fill()
-
-    def fill(self):
-        lines = []
-        for m in state.messages():
-            if m.get("with") == self.did:
-                who = "You" if m.get("sent") else peers.name_of(self.did)
-                lines.append(f"{time.strftime('%H:%M', time.localtime(m['time']))}  {who}: {m['text']}")
-        text = "\n".join(lines)
-        if text != self.view.toPlainText():
-            self.view.setPlainText(text)
-            self.view.verticalScrollBar().setValue(self.view.verticalScrollBar().maximum())
-
-    def send(self):
-        text = self.entry.text().strip()
-        if not text:
-            return
-        self.entry.clear()
-
-        def done(_, error):
-            self.note.setText(red(str(error)) if error else "")
-            self.fill()
-        background(lambda: peers.send_text(self.did, text), done)
-
-
-class UsePage(QWidget):
-    def __init__(self, page):
-        super().__init__()
-        self.page = page
-        outer, self.lay = scroll_page()
-        QVBoxLayout(self).addWidget(outer)
-        self.signature = None
-        self.mc = {}
-
-    def refresh(self):
-        net = state.network()
-        if not net:
-            return
-        plan, me = net["plan"], self.page.me
-        mine = {}
-        for lid, link in plan["links"].items():
-            if link["from"] == me:
-                mine.setdefault(link["to"], {})[link["service"]] = (lid, link)
-        talkers = {m["with"] for m in state.messages()}
-        sig = json.dumps([mine, sorted(talkers), {d: (self.page.info.get(d) or {}).get("online") for d in mine},
-                          {d: ((self.page.info.get(d) or {}).get("approvals") or {}) for d in mine},
-                          state.settings().get("ai_from"), self.mc], sort_keys=True, default=str)
-        if sig == self.signature:
-            return
-        self.signature = sig
-        clear(self.lay)
-        if not mine and not talkers:
-            self.lay.addWidget(label("This computer may't use anything on the others yet. The network's admin "
-                                     "adds that with wires in the Network tab.".replace("may't", "can't"), "muted"))
-        for did in sorted(set(mine) | (talkers & set(plan["members"])), key=lambda d: plan["members"][d]["name"].lower()):
-            self.lay.addWidget(self.machine_card(did, mine.get(did, {})))
-        self.lay.addStretch()
-
-    def machine_card(self, did, wires):
-        info = self.page.info.get(did) or {}
-        m = self.page.plan["members"][did]
-        frame, c = card(html(m["name"]))
-        c.addWidget(label("online" if info.get("online") else "can't be reached right now", "muted"))
-        approvals = info.get("approvals") or {}
-
-        def note_for(lid):
-            st = approvals.get(lid)
-            if st and st != "approved":
-                return {"waiting": "waiting for their yes", "refused": "they said no",
-                        "blocked": "they don't share this"}.get(st, st)
-            return ""
+        self.view = InsideView()
+        self.view.failed = lambda t: self.note.setText(red(t))
+        self.view.changed.connect(self.redraw)
+        lay.addWidget(self.view, 1)
         row = QHBoxLayout()
-        chat = QPushButton(QIcon.fromTheme("mail-message-new"), "Messages")
-        chat.clicked.connect(lambda: ChatDialog(self, did, "text" in wires).exec())
-        row.addWidget(chat)
-        if "files" in wires:
-            lid, link = wires["files"]
-            opts = state.effective_options(link)
-            port = state.ports().get(did)
-            if opts.get("browse") in ("read", "write") or opts.get("send"):
-                open_b = QPushButton(QIcon.fromTheme("folder-remote"), "Open its files")
-                open_b.clicked.connect(lambda: self.open_files(port))
-                row.addWidget(open_b)
-            if opts.get("send"):
-                send = QPushButton(QIcon.fromTheme("document-send"), "Send files…")
-                send.clicked.connect(lambda: self.send_files(did, port))
-                row.addWidget(send)
+        self.start_over = QPushButton("Start from what it has now")
+        self.start_over.clicked.connect(self.from_current)
+        row.addWidget(self.start_over)
         row.addStretch()
-        c.addLayout(row)
-        for svc in ("text", "files"):
-            if svc in wires and note_for(wires[svc][0]):
-                c.addWidget(label(f"{protocol.SERVICES[svc]['label']}: {note_for(wires[svc][0])}", "muted"))
-        if "ai" in wires:
-            lid, _ = wires["ai"]
-            use = QCheckBox("Run Local AI on this machine (instead of here)")
-            use.setChecked(state.settings().get("ai_from") == did)
-            use.toggled.connect(lambda on: self.use_ai(did if on else None, info.get("specs")))
-            c.addWidget(use)
-            if note_for(lid):
-                c.addWidget(label("AI: " + note_for(lid), "muted"))
-        if "minecraft" in wires:
-            lid, link = wires["minecraft"]
-            c.addWidget(label("<b>Minecraft servers</b>"))
-            for s in (self.mc.get(did) or {}).get("servers") or []:
-                c.addWidget(self.mc_row(did, s, state.effective_options(link).get("control", True)))
-            if (self.mc.get(did) or {}).get("message"):
-                c.addWidget(label(html(self.mc[did]["message"]), "muted"))
-            if note_for(lid):
-                c.addWidget(label(note_for(lid), "muted"))
-        return frame
-
-    def mc_row(self, did, s, control):
-        row = QWidget()
-        lay = QHBoxLayout(row)
-        lay.setContentsMargins(0, 0, 0, 0)
-        state_text = {"running": "On", "starting": "Starting…", "stopping": "Stopping…", "stopped": "Off",
-                      "crashed": "Crashed (start it again)"}.get(s["state"], s["state"])
-        lay.addWidget(label(f"{html(s['name'])} <span style='color:gray'>{html(s['kind'].title())} "
-                            f"{html(s['version'])}</span> · {state_text}"), 1)
-        host = (peers.targets(did) or [("?", 0)])[0][0]
-        address = host if s["port"] == 25565 else f"{host}:{s['port']}"
-        copy = QPushButton(QIcon.fromTheme("edit-copy"), "Copy address")
-        copy.setToolTip(f"{address} (Minecraft: Multiplayer → Add Server → paste)")
-        copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(address))
-        lay.addWidget(copy)
-        if control:
-            on = s["state"] in ("running", "starting")
-            b = QPushButton("Stop" if on else "Start")
-            b.clicked.connect(lambda: self.switch(did, s["id"], on))
-            lay.addWidget(b)
-        return row
-
-    def fetch_minecraft(self):
-        """The Minecraft lists (asked in the background)."""
-        wired = [l["to"] for l in self.page.plan.get("links", {}).values()
-                 if l["from"] == self.page.me and l["service"] == "minecraft"]
-
-        def work():
-            out = {}
-            for did in wired:
-                try:
-                    out[did] = peers.call(did, "GET", "/api/minecraft", timeout=6)
-                except peers.PeerError as e:
-                    out[did] = {"servers": [], "message": str(e)}
-            return out
+        close = QPushButton("Close")
+        close.clicked.connect(self.reject)
+        self.suggest = QPushButton(f"Suggest this to {name}")
+        self.suggest.setObjectName("big")
+        self.suggest.clicked.connect(self.send)
+        row.addWidget(close)
+        row.addWidget(self.suggest)
+        lay.addLayout(row)
+        self.current = None
+        self.locks = []
+        sug = plan.get("suggestions", {}).get(did)
+        self.draft = copy_setup(sug["setup"]) if sug else None
 
         def done(result, error):
-            if result is not None:
-                self.mc = result
-                self.refresh()
-        if wired:
-            background(work, done)
-
-    def switch(self, did, sid, on):
-        def done(_, error):
             if error:
-                QMessageBox.warning(self, APP_NAME, str(error))
-            self.fetch_minecraft()
-        background(lambda: peers.call(did, "POST", f"/api/minecraft/{sid}/{'stop' if on else 'start'}"), done)
-
-    def use_ai(self, did, specs):
-        state.save_settings({"ai_from": did})
-        path = os.path.join(paths.config(), "local-ai.json")
-        if did:
-            store.save(path, {"server": did, "name": peers.name_of(did), "host": f"127.0.0.1:{protocol.AI_PORT}",
-                              "specs": specs, "time": time.time()})
+                self.note.setText(red(f"{error} You can still draft a suggestion; it waits for {name} in the network."))
+                result = {}
+            self.current = result.get("setup") or setups.empty()
+            self.locks = result.get("locks") or []
+            if self.draft is None:
+                self.draft = copy_setup(self.current)
+            if not error:
+                st = {"none": "", "waiting": " Your last suggestion is waiting for an answer.",
+                      "applied": " It took your last suggestion.", "declined": " It said no to your last suggestion."}
+                self.note.setText(f"What's plugged in on {html(name)} right now, as your draft. Right-click the "
+                                  f"empty space to add, drag between dots to wire. Locked boxes (🔒) are its own: "
+                                  f"a suggestion can't touch them.{st.get(result.get('suggestion'), '')}")
+            self.redraw()
+        if did == page.me:
+            background(state.describe_setup, done)
         else:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-        self.signature = None
-        self.refresh()
+            background(lambda: peers.call(did, "GET", "/net/setup", timeout=8), done)
 
-    def open_files(self, port):
-        if not port or not places.open_files(port):
-            QMessageBox.information(self, APP_NAME, "Open this address in a file manager: " + places.url(port or 0))
+    def redraw(self, setup=None):
+        if setup is not None:
+            self.draft = setup
+        names = {d: m["name"] for d, m in self.page.plan["members"].items()}
+        self.view.load(self.draft, state.channels_for(self.page.plan, self.did), names, True, self.locks)
 
-    def send_files(self, did, port):
-        files, _ = QFileDialog.getOpenFileNames(self, f"Send files to {peers.name_of(did)}")
-        if not files:
+    def from_current(self):
+        self.draft = copy_setup(self.current or setups.empty())
+        self.redraw()
+
+    def send(self):
+        try:
+            admin.suggest(self.did, self.draft)
+        except admin.AdminError as e:
+            self.note.setText(red(str(e)))
             return
-        folder = f"Send to {peers.name_of(did)}"
-
-        def work():
-            import http.client
-            for f in files:
-                c = http.client.HTTPConnection("127.0.0.1", port, timeout=900)
-                with open(f, "rb") as fh:
-                    c.request("PUT", "/" + urllib.parse.quote(folder) + "/" + urllib.parse.quote(os.path.basename(f)),
-                              body=fh, headers={"Content-Length": str(os.path.getsize(f))})
-                r = c.getresponse()
-                body = r.read()
-                c.close()
-                if r.status >= 400:
-                    raise RuntimeError(body.decode(errors="replace") or f"Refused ({r.status}).")
-            return len(files)
-
-        def done(n, error):
-            if error:
-                QMessageBox.warning(self, APP_NAME, f"Not everything was sent: {error}")
-            else:
-                QMessageBox.information(self, APP_NAME, f"Sent {n} file(s) to {peers.name_of(did)}.")
-        background(work, done)
+        self.accept()
 
 
-# ---------------------------------------------------------------------------- what this computer allows
+def copy_setup(s):
+    return json.loads(json.dumps(setups.clean(s)))
+
 
 class HerePage(QWidget):
+    """This computer's own setup, the admin's suggestion, locks and auto-accept."""
+
     def __init__(self, page):
         super().__init__()
         self.page = page
-        outer, self.lay = scroll_page()
-        QVBoxLayout(self).addWidget(outer)
-        self.signature = None
+        self.looking = False
+        lay = QVBoxLayout(self)
+        self.banner = QFrame()
+        self.banner.setObjectName("card")
+        b = QHBoxLayout(self.banner)
+        self.banner_text = label("")
+        b.addWidget(self.banner_text, 1)
+        self.look = QPushButton("Look at it")
+        self.look.clicked.connect(self.toggle_look)
+        self.take = QPushButton("Take it")
+        self.take.setObjectName("big")
+        self.take.clicked.connect(lambda: self.answer(True))
+        self.no = QPushButton("No thanks")
+        self.no.clicked.connect(lambda: self.answer(False))
+        for w in (self.look, self.take, self.no):
+            b.addWidget(w)
+        lay.addWidget(self.banner)
+        top = QHBoxLayout()
+        self.auto = QCheckBox("Take the admin's suggestions by themselves (you can still change everything after)")
+        self.auto.toggled.connect(lambda on: state.save_settings({"auto_accept": on}))
+        top.addWidget(self.auto, 1)
+        lay.addLayout(top)
+        locks = QHBoxLayout()
+        never = QLabel("Suggestions may never change what sends:")
+        locks.addWidget(never)
+        self.kind_locks = {}
+        for kind, spec in protocol.CHANNEL_TYPES.items():
+            box = QCheckBox(spec["label"].lower())
+            box.toggled.connect(lambda on, k=kind: self.lock_kind(k, on))
+            locks.addWidget(box)
+            self.kind_locks[kind] = box
+        locks.addStretch()
+        lay.addLayout(locks)
+        self.help = label("", "muted")
+        lay.addWidget(self.help)
+        self.view = InsideView()
+        self.view.failed = lambda t: self.page.status.setText(red(t))
+        self.view.changed.connect(lambda s: (state.save_setup(s), self.refresh(force=True)))
+        self.view.locks_changed.connect(lambda locks: (state.save_setup(locks=locks), self.refresh(force=True)))
+        lay.addWidget(self.view, 1)
 
-    def refresh(self):
+    def refresh(self, force=False):
         net = state.network()
         if not net:
             return
-        s = state.settings()
-        states = state.my_states()
-        sig = json.dumps([s, states, net["plan"]["links"], system.linger()], sort_keys=True, default=str)
-        if sig == self.signature:
-            return
-        self.signature = sig
-        clear(self.lay)
-        plan = net["plan"]
+        st = state.setup_state()
+        sug = state.suggestion(net)
+        waiting = state.suggestion_state(net) == "waiting"
+        self.banner.setVisible(waiting)
+        if not waiting:
+            self.looking = False
+        self.banner_text.setText("<b>The admin suggests a setup for this computer.</b> Look at it first if you "
+                                 "like. Your locked parts stay as they are either way.")
+        self.look.setText("Back to mine" if self.looking else "Look at it")
         server = state.kind() == "server"
-        names = {d: m["name"] for d, m in plan["members"].items()}
+        self.auto.blockSignals(True)
+        self.auto.setChecked(state.settings()["auto_accept"])
+        self.auto.setEnabled(not server)
+        self.auto.blockSignals(False)
+        for kind, box in self.kind_locks.items():
+            box.blockSignals(True)
+            box.setChecked(f"send:{kind}" in st["locks"])
+            box.blockSignals(False)
+        names = {d: m["name"] for d, m in net["plan"]["members"].items()}
+        mine = state.my_channels(net)
+        if self.looking and sug:
+            types = {c: ch["type"] for c, ch in net["plan"].get("channels", {}).items()}
+            preview = setups.merge(st["setup"], sug["setup"], st["locks"], types)
+            self.help.setText("This is what this computer would look like with the suggestion (nothing changes "
+                              "until you press Take it).")
+            self.view.load(preview, mine, names, False, st["locks"])
+            return
+        self.help.setText(("This is a server: the admin's setup is taken by itself. " if server else "") +
+                          "Right-click the empty space to plug a channel into something, drag between dots to "
+                          "wire, right-click a box to lock it or remove it. Nothing leaves or arrives that isn't "
+                          "wired here.")
+        self.view.load(st["setup"], mine, names, True, st["locks"], can_lock=True)
 
-        def line(link):
-            return f"<b>{html(names.get(link['from'], '?'))}</b>: {html(admin.link_label(link))}"
-        waiting = [(lid, plan["links"][lid]) for lid, st in states.items() if st == "waiting"]
-        if waiting:
-            frame, c = card("Waiting for your yes")
-            for lid, link in waiting:
-                row = QHBoxLayout()
-                row.addWidget(label(line(link)), 1)
-                yes = QPushButton("Allow")
-                yes.clicked.connect(lambda _=False, lid=lid: self.answer(lid, True))
-                no = QPushButton("Refuse")
-                no.clicked.connect(lambda _=False, lid=lid: self.answer(lid, False))
-                row.addWidget(yes)
-                row.addWidget(no)
-                c.addLayout(row)
-            self.lay.addWidget(frame)
-        frame, c = card("Who may use this computer")
-        allowed = [(lid, plan["links"][lid], st) for lid, st in states.items() if st != "waiting"]
-        if not allowed:
-            c.addWidget(label("Nobody yet.", "muted"))
-        for lid, link, st in allowed:
-            row = QHBoxLayout()
-            words = {"approved": "", "refused": " · you said no", "blocked": " · you don't share this"}.get(st, "")
-            row.addWidget(label(line(link) + html(words)), 1)
-            if not server and st == "approved":
-                stop = QPushButton("Stop it")
-                stop.clicked.connect(lambda _=False, lid=lid: self.answer(lid, False))
-                row.addWidget(stop)
-            if not server and st == "refused":
-                allow = QPushButton("Allow")
-                allow.clicked.connect(lambda _=False, lid=lid: self.answer(lid, True))
-                row.addWidget(allow)
-            c.addLayout(row)
-        self.lay.addWidget(frame)
+    def toggle_look(self):
+        self.looking = not self.looking
+        self.refresh(force=True)
 
-        frame, c = card("Your rules for this computer")
-        if server:
-            c.addWidget(label("This is a <b>server</b>: the network's admin decides what it shares and its "
-                              "limits (in the Network tab).", "muted"))
-        auto = QCheckBox("Accept the admin's changes to this computer by itself")
-        auto.setChecked(s["auto_accept"])
-        auto.setEnabled(not server)
-        auto.toggled.connect(lambda on: state.save_settings({"auto_accept": on}))
-        c.addWidget(auto)
-        c.addWidget(label("When this is off, every new or changed wire to this computer waits for your Allow. "
-                          "Either way you can stop anything here at any time.", "muted"))
-        for svc in shown_services(state.kind()):
-            box = QCheckBox(f"Share {protocol.SERVICES[svc]['label']} at all")
-            box.setChecked(s["allow"].get(svc, True))
-            box.setEnabled(not server)
-            box.toggled.connect(lambda on, svc=svc: state.save_settings({"allow": {**state.settings()["allow"], svc: on}}))
-            c.addWidget(box)
+    def answer(self, yes):
+        state.answer_suggestion(yes)
+        self.looking = False
+        self.refresh(force=True)
+
+    def lock_kind(self, kind, on):
+        locks = set(state.setup_state()["locks"])
+        (locks.add if on else locks.discard)(f"send:{kind}")
+        state.save_setup(locks=sorted(locks))
+
+
+# ---------------------------------------------------------------------------- messages
+
+class MessagesPage(QWidget):
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        lay = QVBoxLayout(self)
+        self.log = QListWidget()
+        self.log.setWordWrap(True)
+        lay.addWidget(self.log, 1)
+        self.where = label("", "muted")
+        lay.addWidget(self.where)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Take at most"))
-        spin = QDoubleSpinBox()
-        spin.setRange(0, 100000)
-        spin.setSuffix(" GB")
-        spin.setValue(float(s["inbox_limit_gb"] or 0))
-        spin.setEnabled(not server)
-        spin.editingFinished.connect(lambda: state.save_settings({"inbox_limit_gb": spin.value()}))
-        row.addWidget(spin)
-        row.addWidget(QLabel(f"of received files ({state.inbox_used() / GB:.1f} GB now)"))
-        row.addStretch()
-        c.addLayout(row)
-        received = QPushButton(QIcon.fromTheme("folder-download"), "Open received files")
-        received.clicked.connect(self.open_received)
-        c.addWidget(received, 0, Qt.AlignmentFlag.AlignLeft)
-        self.lay.addWidget(frame)
+        self.text = QLineEdit()
+        self.text.setPlaceholderText("Write a message…")
+        self.text.returnPressed.connect(self.send)
+        row.addWidget(self.text, 1)
+        self.send_button = QPushButton("Send")
+        self.send_button.clicked.connect(self.send)
+        row.addWidget(self.send_button)
+        self.files_button = QPushButton("Send files…")
+        self.files_button.clicked.connect(self.send_files)
+        row.addWidget(self.files_button)
+        lay.addLayout(row)
+        self.count = None
 
-        frame, c = card("Shared folders")
-        c.addWidget(label("What others with a Files wire that may open folders see.", "muted"))
-        for name, path in state.folders(s).items():
-            row = QHBoxLayout()
-            row.addWidget(label(f"{html(name)} <span style='color:gray'>({html(path)})</span>"), 1)
-            rm = QPushButton("Stop sharing")
-            rm.clicked.connect(lambda _=False, p=path: self.remove_folder(p))
-            row.addWidget(rm)
-            c.addLayout(row)
-        add = QPushButton(QIcon.fromTheme("folder-new"), "Share a folder…")
-        add.clicked.connect(self.add_folder)
-        c.addWidget(add, 0, Qt.AlignmentFlag.AlignLeft)
-        self.lay.addWidget(frame)
+    def targets(self, node_type, kind):
+        """The channels wired from this computer's chat (or folder) node."""
+        st = setups.clean(state.setup_state()["setup"])
+        mine = state.my_channels()
+        out = []
+        for a, b, _, _ in st["links"]:
+            src, dst = st["nodes"][a], st["nodes"][b]
+            if src["type"] == node_type and dst["type"] == setups.CHANNEL_OUT:
+                cid = dst["props"].get("channel")
+                if cid in mine and mine[cid]["send"] and mine[cid]["type"] == kind:
+                    out.append(cid)
+        return out
 
-        keep = QCheckBox("Keep Server Link running after a restart, before anyone logs in")
-        keep.setChecked(system.linger())
-        keep.toggled.connect(system.set_linger)
-        self.lay.addWidget(keep)
-        self.lay.addStretch()
+    def refresh(self):
+        msgs = chans.messages()
+        if len(msgs) != self.count:
+            self.count = len(msgs)
+            self.log.clear()
+            for m in msgs[-500:]:
+                who = "You" if m.get("sent") else peers.name_of(m.get("from"))
+                when = time.strftime("%H:%M", time.localtime(m.get("time", 0)))
+                self.log.addItem(QListWidgetItem(f"{when}  {who}: {m.get('text')}"))
+            self.log.scrollToBottom()
+        net = state.network()
+        texts, files = self.targets("chat", "text"), self.targets("folder", "files")
+        names = lambda cids: ", ".join(peers.name_of(state.my_channels(net)[c]["other"]) for c in cids)  # noqa: E731
+        self.send_button.setEnabled(bool(texts))
+        self.files_button.setEnabled(bool(files))
+        self.where.setText((f"Messages go to: {names(texts)}. " if texts else
+                            "To send messages, wire a Chat's \"What you type\" to a text channel in This computer. ")
+                           + (f"Files go to: {names(files)}." if files else ""))
 
-    def answer(self, lid, yes):
-        state.answer(lid, yes)
-        self.signature = None
-        self.refresh()
-
-    def open_received(self):
-        os.makedirs(paths.received(), exist_ok=True)
-        opener = shutil.which("xdg-open")
-        if opener:
-            subprocess.Popen([opener, paths.received()], start_new_session=True)
-
-    def add_folder(self):
-        path = QFileDialog.getExistingDirectory(self, "Share a folder", os.path.expanduser("~"))
-        if not path:
+    def send(self):
+        text = self.text.text().strip()
+        if not text:
             return
-        s = state.settings()
-        folders = list(s.get("folders") or [])
-        if any(os.path.realpath(f.get("path", "")) == os.path.realpath(path) for f in folders):
+        targets = self.targets("chat", "text")
+        self.text.clear()
+
+        def work():
+            problems = []
+            for cid in targets:
+                try:
+                    chans.send_text(cid, text)
+                except (peers.PeerError, OSError) as e:
+                    problems.append(str(e))
+            if problems:
+                raise peers.PeerError(" ".join(problems))
+        background(work, lambda _, e: self.page.status.setText(red(str(e)) if e else "Sent."))
+
+    def send_files(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Send files")
+        if not files:
             return
-        base = os.path.basename(os.path.normpath(path)) or "Folder"
-        name, n = base, 2
-        while name in {f.get("name") for f in folders}:
-            name, n = f"{base} {n}", n + 1
-        folders.append({"name": name, "path": path})
-        state.save_settings({"folders": folders})
-        self.refresh()
+        targets = self.targets("folder", "files")
+        self.page.status.setText("Sending…")
 
-    def remove_folder(self, path):
-        s = state.settings()
-        state.save_settings({"folders": [f for f in s.get("folders") or [] if f.get("path") != path]})
-        self.refresh()
+        def work():
+            for cid in targets:
+                chans.send_files(cid, files)
+            return len(files)
+        background(work, lambda n, e: self.page.status.setText(red(str(e)) if e else f"Sent {n} file(s)."))
 
 
-# ---------------------------------------------------------------------------- in a network
+# ---------------------------------------------------------------------------- the network page
 
 class NetworkPage(QWidget):
     def __init__(self, window):
@@ -854,19 +639,19 @@ class NetworkPage(QWidget):
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs, 1)
         split = QSplitter()
-        self.editor = Editor()
+        self.view = NetworkView()
+        self.view.failed = lambda t: self.status.setText(red(t))
         self.side = Side(self)
-        self.editor.picked.connect(self.side.show_pick)
-        self.editor.failed.connect(lambda t: self.status.setText(red(t)))
-        split.addWidget(self.editor)
+        self.view.picked.connect(self.side.show_pick)
+        split.addWidget(self.view)
         split.addWidget(self.side)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 1)
         self.tabs.addTab(split, "Network")
-        self.use = UsePage(self)
-        self.tabs.addTab(self.use, "Use")
         self.here = HerePage(self)
         self.tabs.addTab(self.here, "This computer")
+        self.messages = MessagesPage(self)
+        self.tabs.addTab(self.messages, "Messages")
         self.stamp = None
         self.timer = QTimer(self, interval=1000, timeout=self.tick)
         self.timer.start()
@@ -875,14 +660,22 @@ class NetworkPage(QWidget):
         self.tick()
         self.ask()
 
-    def change(self, fn, *args):
+    def change(self, fn, *args, **kw):
         try:
-            fn(*args)
+            fn(*args, **kw)
         except admin.AdminError as e:
             self.status.setText(red(str(e)))
             return
         self.status.setText("Saved. It reaches the other machines in a few seconds.")
         self.tick()
+
+    def look_inside(self, did):
+        if did == self.me:
+            self.tabs.setCurrentWidget(self.here)
+            return
+        d = SuggestDialog(self, did)
+        if d.exec():
+            self.status.setText(f"Suggested. {html(self.plan['members'][did]['name'])} decides what to do with it.")
 
     def tick(self):
         net = state.network()
@@ -897,19 +690,15 @@ class NetworkPage(QWidget):
             self.code.setText(f"Network code: <b style='font-family:monospace;font-size:13pt'>"
                               f"{protocol.format_code(net['code'])}</b>" if self.admin else "")
             self.build_menu()
-            self.editor.load(self.plan, self.info, self.me, self.admin)
-            sel = self.editor.selected()
-            self.side.show_pick(*(sel or ("", "")))
-            self.use.signature = None
-        waiting = sum(1 for st in state.my_states().values() if st == "waiting")
-        self.tabs.setTabText(2, f"This computer ({waiting} waiting)" if waiting else "This computer")
+            self.view.load(self.plan, self.info, self.me, self.admin)
+            self.side.show_pick(*(self.view.picked_now() or ("", None)))
+        waiting = state.suggestion_state(net) == "waiting"
+        self.tabs.setTabText(1, "This computer (suggestion waiting)" if waiting else "This computer")
         self.here.refresh()
-        self.use.refresh()
+        self.messages.refresh()
         self.slow += 1
         if self.slow % 4 == 0:
             self.ask()
-        if self.slow % 10 == 1:
-            self.use.fetch_minecraft()
 
     def ask(self):
         if self.asking:
@@ -920,8 +709,7 @@ class NetworkPage(QWidget):
             self.asking = False
             if info is not None:
                 self.info = info
-                self.editor.load(self.plan, self.info, self.me, self.admin)
-                self.use.refresh()
+                self.view.load(self.plan, self.info, self.me, self.admin)
         background(gather_info, done)
 
     def build_menu(self):
@@ -936,7 +724,8 @@ class NetworkPage(QWidget):
         if system.firewall_blocks():
             self.menu.addAction("Let Server Link through the firewall", system.open_firewall)
         self.menu.addAction(f"About (version {paths.version()})", lambda: QMessageBox.about(
-            self, APP_NAME, "Server Link connects your machines on the local network."))
+            self, APP_NAME, "Server Link connects the computers at home: text, files, live video and live audio, "
+            "end-to-end encrypted."))
 
     def new_code(self):
         if QMessageBox.question(self, APP_NAME, "Make a new code? The old one stops working (machines already "
@@ -950,7 +739,7 @@ class NetworkPage(QWidget):
 
     def leave(self):
         if self.admin:
-            q = "Delete the network? Every machine leaves it, and all wires are gone."
+            q = "Delete the network? Every machine leaves it, and all channels are gone."
         else:
             q = "Leave the network? To come back you need its code again."
         if QMessageBox.question(self, APP_NAME, q) != QMessageBox.StandardButton.Yes:
