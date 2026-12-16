@@ -348,8 +348,9 @@ def step(node, announcer, builtins, media=None):
         state.auto_apply()
         from . import messenger
         messenger.admin_sync()
-    from . import messenger
+    from . import messenger, remote
     messenger.keep_setup()
+    remote.keep_setup()
     builtins.sync()
     if media:
         from . import flow

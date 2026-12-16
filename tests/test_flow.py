@@ -273,6 +273,15 @@ class ExtraMachineTest(unittest.TestCase):
             self.assertEqual(look(f"state.network()['plan']['channels'][{cid!r}]['b']"), "")
             me.py(f"from server_link.node import admin; admin.set_channel({cid!r}, b={ai!r})")
             self.assertEqual(look(f"state.network()['plan']['channels'][{cid!r}]['b']"), ai)
+            # remote desktop to it (it's a server): its screen out, mouse & keyboard in; a control window here
+            me.py(f"from server_link.node import remote; remote.start({ai!r})")
+            vm_setup = os.path.join(me.env["XDG_DATA_HOME"], "server-link", "vms", vid, "state", "server-link",
+                                    "setup.json")
+            wait(lambda: "rd-screen" in read(vm_setup) and "input-here" in read(vm_setup), 30)
+            wait(lambda: f"rd-v-{ai}-ctl" in look("state.setup_state()['setup']['nodes']"), 30)
+            me.py(f"from server_link.node import remote; remote.stop({ai!r})")
+            wait(lambda: "rd-screen" not in read(vm_setup), 30)
+            wait(lambda: not any(n.startswith("rd-") for n in look("state.setup_state()['setup']['nodes']")), 30)
             # Messenger with the extra machine as an AI contact
             me.py("from server_link.node import messenger; messenger.set_for_network(True)")
             me.py(f"from server_link.node import messenger; messenger.set_ai_contact({ai!r}, True)")

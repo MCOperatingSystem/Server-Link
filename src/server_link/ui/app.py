@@ -303,6 +303,21 @@ class Side(QWidget):
             rename = QPushButton("Rename…")
             rename.clicked.connect(lambda: self.rename(did))
             self.lay.addWidget(rename)
+            if m.get("kind") == "server" and did != self.page.me:
+                from ..node import remote
+                if remote.active(plan, did):
+                    again = QPushButton("Remote desktop: show its window again")
+                    again.clicked.connect(lambda: (remote.open_again(did), self.page.status.setText(
+                        "Its window opens in a few seconds.")))
+                    self.lay.addWidget(again)
+                    end = QPushButton("Stop remote desktop")
+                    end.clicked.connect(lambda: self.page.change(remote.stop, did))
+                    self.lay.addWidget(end)
+                else:
+                    rd = QPushButton("Remote desktop")
+                    rd.setToolTip("See its screen and use it with your mouse and keyboard (on the home network).")
+                    rd.clicked.connect(lambda: self.page.change(remote.start, did))
+                    self.lay.addWidget(rd)
             if did != self.page.me:
                 remove = QPushButton("Take it out of the network")
                 remove.clicked.connect(lambda: self.remove(did, m["name"]))

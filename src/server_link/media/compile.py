@@ -42,7 +42,7 @@ class Job:
         self.textfiles = {}    # path -> channel id whose text it shows
         self.nodes = []
         self.windows = False   # (shows a window: needs the person's screen)
-        self.controls = []     # (port, width, height, input channel or None, title): control windows
+        self.controls = []     # (port, width, height, input channel or None, title, nth opening): control windows
         self.taps = []         # (port, node id): what ffmpeg writes there goes to that text/files node
 
     def key(self):
@@ -319,7 +319,8 @@ def _build(members, nodes, into, live, channels, memo, problems):
             parts.append(f"{labels[0][1]}scale={w}:{h}:force_original_aspect_ratio=decrease,"
                          f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=rgb24[e{nid}]")
             outputs.append(["-map", f"[e{nid}]", "-f", "rawvideo", f"tcp://127.0.0.1:{port}?listen=1"])
-            job.controls.append((port, w, h, props.get("_input"), props.get("#title") or "Server Link"))
+            job.controls.append((port, w, h, props.get("_input"), props.get("#title") or "Server Link",
+                                 props.get("#again") or "0"))
             job.windows = True
             continue
         if sink.get("to") == "flow":

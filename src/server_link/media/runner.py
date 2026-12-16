@@ -100,7 +100,7 @@ class Running:
             threading.Thread(target=self.feed, args=(port, what, arg), daemon=True).start()
         for port, cid in self.job.sends:
             threading.Thread(target=self.send, args=(port, cid), daemon=True).start()
-        for port, w, h, cid, title in self.job.controls:
+        for port, w, h, cid, title, _ in self.job.controls:
             try:
                 self.helpers.append(subprocess.Popen([sys.executable, _entry(), "--control-window", str(port), str(w), str(h),
                                                       cid or "-", title], stdin=subprocess.DEVNULL))
