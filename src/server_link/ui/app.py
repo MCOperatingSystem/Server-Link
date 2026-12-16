@@ -670,6 +670,7 @@ class NetworkPage(QWidget):
             from .vms import VmsPage
             self.vms = VmsPage(self)
             self.tabs.addTab(self.vms, "Virtual machines")
+            self.view.show_vms = lambda: (self.tabs.setCurrentWidget(self.vms), self.vms.make())
         self.stamp = None
         self.timer = QTimer(self, interval=1000, timeout=self.tick)
         self.timer.start()

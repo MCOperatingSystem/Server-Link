@@ -6,7 +6,8 @@ switch the VM off (Stop does)."""
 import sys
 import time
 
-from PyQt6.QtGui import QImage
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import QApplication
 
 from ..vm import machines
@@ -18,6 +19,9 @@ class VmWindow(Window):
     def __init__(self, vid):
         self.vid, self.screen = vid, None
         super().__init__(0, 1280, 800, None, f"{machines.config(vid).get('name') or 'Virtual machine'} (VM)")
+        from PyQt6.QtCore import QTimer
+        self.ticker = QTimer(self, interval=1000, timeout=self.update)
+        self.ticker.start()
 
     def read(self, _port):
         while True:
@@ -43,6 +47,18 @@ class VmWindow(Window):
                     self.screen.close()
                 self.screen = None
                 time.sleep(1)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.image is not None and self.screen is not None:
+            return
+        if not machines.running(self.vid):
+            text = "Waiting for the VM to start…"
+        else:
+            text = "The VM is on. Its picture shows here as soon as it draws something."
+        p = QPainter(self)
+        p.setPen(QColor(200, 200, 200))
+        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, text)
 
     def send(self, data):
         s = self.screen

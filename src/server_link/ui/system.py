@@ -20,7 +20,18 @@ def running():
 
 
 def start():
+    """Switches the service on; restarts it when it's still an older Server Link (after an update)."""
+    from .. import paths, store
+    if os.environ.get("SERVER_LINK_VM"):
+        return  # (a VM's own window: its service is run by this computer's)
     _run("systemctl", "--user", "enable", "--now", UNIT)
+    info = store.load(os.path.join(paths.state(), "service.json"), {})
+    if running() and info.get("version") != paths.version():
+        restart()
+
+
+def restart():
+    _run("systemctl", "--user", "restart", UNIT)
 
 
 def linger():

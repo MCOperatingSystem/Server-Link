@@ -95,7 +95,13 @@ def delete(vid):
 def set_on(vid, on):
     cfg = config(vid)
     cfg["on"] = bool(on)
+    cfg["on_since"] = time.time() if on else 0
     save_config(vid, cfg)
+    if on:
+        try:
+            os.remove(os.path.join(folder(vid), "last-stop.json"))
+        except OSError:
+            pass
 
 
 def running(vid):
@@ -131,7 +137,10 @@ def _free_port(start):
 def _pactl(*args):
     if not shutil.which("pactl"):
         return ""
-    r = subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=10)
+    try:
+        r = subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
@@ -245,8 +254,10 @@ class Keeper:
                 r = Running(vid)
                 try:
                     r.start()
-                except OSError as e:
-                    store.save(os.path.join(folder(vid), "last-stop.json"), {"time": time.time(), "problem": str(e)})
+                except Exception as e:  # noqa: BLE001 - shown on its card
+                    r.stop()
+                    store.save(os.path.join(folder(vid), "last-stop.json"),
+                               {"time": time.time(), "problem": f"It couldn't start: {e}"})
                     cfg["on"] = False
                     save_config(vid, cfg)
                     continue

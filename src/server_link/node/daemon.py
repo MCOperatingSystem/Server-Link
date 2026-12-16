@@ -18,6 +18,7 @@ this machine says so, and keeps the plan the same everywhere."""
 import http.server
 import json
 import os
+import sys
 import shutil
 import signal
 import socketserver
@@ -362,7 +363,8 @@ def main(host="0.0.0.0", announce=None):
             browser.start()
         except Exception as e:  # noqa: BLE001 - addresses typed in still work
             print(f"Can't use the local network's discovery: {e}", flush=True)
-    store.save(os.path.join(paths.state(), "service.json"), {"port": node.port, "pid": os.getpid(), "time": time.time()})
+    store.save(os.path.join(paths.state(), "service.json"), {"port": node.port, "pid": os.getpid(), "time": time.time(),
+                                                           "version": paths.version()})
     print(f"Server Link: listening on port {node.port}", flush=True)
     try:
         local = channels.serve_local()
@@ -383,9 +385,17 @@ def main(host="0.0.0.0", announce=None):
     signal.signal(signal.SIGTERM, bye)
     signal.signal(signal.SIGINT, bye)
 
+    started_version = paths.version()
+
     def upkeep():
         n = 0
         while not stop.wait(tick):
+            if n % 10 == 9 and paths.version() != started_version:
+                # Server Link was updated: carry on as the new version
+                print("Server Link: updated, restarting", flush=True)
+                media.stop()
+                vms.stop()
+                os.execv(sys.executable, [sys.executable, os.path.abspath(sys.argv[0]), "--daemon"])
             try:
                 step(node, announcer, builtins, media)
                 vms.sync()
