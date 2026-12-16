@@ -53,7 +53,7 @@ double-click empty space to add, Delete to remove, Ctrl+A picks all, Ctrl+L tidi
 ## Windows and Android
 
 - **Windows**: `server-link-VERSION-windows-setup.exe` from the release. It starts Server Link's
-  service when you sign in, lets it through the firewall on private networks, and brings
+  service when you sign in, lets it through the firewall for machines on the same network, and brings
   ffmpeg along. Virtual machines need QEMU for Windows installed; the virtual camera and
   app sound aren't on Windows.
 - **Android**: `server-link-VERSION.apk` from the release. Join with the network code; the

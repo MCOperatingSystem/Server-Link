@@ -196,7 +196,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         kind = data.get("kind") if data.get("kind") in protocol.KINDS else "pc"
         old = plan["members"].get(did, {})
         n = len(plan["members"])
-        plan["members"][did] = {"name": str(data.get("name") or "A computer")[:60], "kind": kind,
+        name = old.get("name") or state.unique_name(plan, str(data.get("name") or ""), did)
+        plan["members"][did] = {"name": name, "kind": kind,
                                 "x": old.get("x", 420 * (n % 3)), "y": old.get("y", 280 * (n // 3)), "key": pub}
         net = state.sign_plan(net, plan)
         cert_text = crypto.cert_pem(cert)

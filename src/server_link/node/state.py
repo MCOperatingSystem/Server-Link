@@ -227,6 +227,17 @@ def plan_ok(net, plan, signature):
     return crypto.verify(crypto.load_cert(net["ca"]), plan, signature)
 
 
+def unique_name(plan, name, device=None):
+    """NAME, or "NAME 2", "NAME 3"… when another machine of the plan is already called that
+    (two laptops called "archlinux" would be hard to tell apart)."""
+    name = (name or "").strip()[:56] or "A computer"
+    taken = {(m.get("name") or "").lower() for d, m in plan.get("members", {}).items() if d != device}
+    out, n = name, 2
+    while out.lower() in taken:
+        out, n = f"{name} {n}", n + 1
+    return out
+
+
 def plan_order(plan, signature):
     """Which of two plans wins: the one with the creator's newest admin list (so an admin who
     was taken out can't win with changes made after that, while away), then the higher

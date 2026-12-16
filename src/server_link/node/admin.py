@@ -140,7 +140,7 @@ def rename(device, name):
 
     def fn(plan):
         if device in plan["members"]:
-            plan["members"][device]["name"] = name
+            plan["members"][device]["name"] = state.unique_name(plan, name, device)
     _change(fn)
 
 

@@ -1,6 +1,6 @@
 ; Inno Setup: the Windows installer of Server Link (built by build.ps1 in CI).
 ; Installs for everyone, starts the background service at every sign-in, lets Server Link
-; through Windows' firewall on home (private) networks, and can mark the computer as a
+; through Windows' firewall for machines on the same network (also when Windows calls the Wi-Fi "public"), and can mark the computer as a
 ; server (the network's admin decides its setup, like the server-link-server package).
 
 #ifndef AppVersion
@@ -46,8 +46,8 @@ Name: "{commonstartup}\Server Link (background)"; Filename: "{app}\Server Link.e
 
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Server Link"""; Flags: runhidden; StatusMsg: "Letting Server Link through the firewall…"
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Server Link"" dir=in action=allow program=""{app}\Server Link.exe"" enable=yes profile=private,domain"; Flags: runhidden
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Server Link"" dir=in action=allow program=""{app}\server-link.exe"" enable=yes profile=private,domain"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Server Link"" dir=in action=allow program=""{app}\Server Link.exe"" enable=yes profile=any remoteip=localsubnet"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Server Link"" dir=in action=allow program=""{app}\server-link.exe"" enable=yes profile=any remoteip=localsubnet"; Flags: runhidden
 Filename: "{app}\Server Link.exe"; Parameters: "--daemon"; Flags: nowait runasoriginaluser
 Filename: "{app}\Server Link.exe"; Description: "Open Server Link"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
