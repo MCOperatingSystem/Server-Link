@@ -171,3 +171,11 @@ def join(host, port, code, name=None):
         raise PeerError("The network's plan wasn't signed right. Nothing was joined.")
     state.save_network(net)
     return net["plan"]["network"]["name"]
+
+
+def send_text(device, text):
+    text = (text or "").strip()
+    if not text:
+        return
+    call(device, "POST", "/api/text", {"text": text[:4000]})
+    state.add_message(device, text[:4000], sent=True)

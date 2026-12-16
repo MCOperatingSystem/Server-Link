@@ -27,16 +27,27 @@ FILES_FIRST_PORT = int(os.environ.get("SERVER_LINK_FILES_PORT") or 47840)  # oth
 
 # What one machine can let another use. "options" are the admin's choices on each wire.
 SERVICES = {
+    "text": {"label": "Text", "color": "#e07b20", "options": {},
+             "help": "Send text messages to it"},
     "files": {"label": "Files", "color": "#2f7fd6",
               "options": {"send": True, "browse": "read"},
               "help": "Send files to it, and open its shared folders"},
+    "screen": {"label": "Screen", "color": "#d6486e", "options": {}, "later": True,
+               "help": "See its screen"},
+    "input": {"label": "Mouse & keyboard", "color": "#8c8c8c", "options": {}, "later": True,
+              "help": "Use its mouse and keyboard"},
+    "sound": {"label": "Sound", "color": "#2878d2", "options": {}, "later": True,
+              "help": "Hear its sound or microphone"},
+    "video": {"label": "Video", "color": "#c8508c", "options": {}, "later": True,
+              "help": "See its camera"},
     "ai": {"label": "AI", "color": "#a05ad2", "options": {},
            "help": "Run Local AI's models on it"},
     "minecraft": {"label": "Minecraft", "color": "#3aa845", "options": {"control": True},
                   "help": "See its Minecraft servers (and start or stop them)"},
-    "vm": {"label": "Virtual computers", "color": "#e1761f", "options": {}, "servers_only": True,
+    "vm": {"label": "Virtual computers", "color": "#e1761f", "options": {}, "servers_only": True, "later": True,
            "help": "Open a virtual computer on it (servers only)"},
 }
+
 KINDS = {"pc": "Computer", "server": "Server", "phone": "Phone"}
 
 # Rule nodes the admin can put on a wire (in a chain). They only ever narrow a wire.

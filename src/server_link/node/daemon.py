@@ -141,6 +141,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.error(403, "Only the network's admin can take a machine out.")
                 remove_member(net, who)
                 return _send_json(self, 200, {"ok": True})
+            if path == "/api/text" and method == "POST":
+                if not state.allowed(who, "text"):
+                    return self.refuse(who, "text", "You may not send messages to this machine.")
+                text = str(self.read_json().get("text") or "").strip()[:4000]
+                if not text:
+                    return self.error(400, "An empty message.")
+                state.add_message(who, text, sent=False)
+                notify(peers.name_of(who), text)
+                return _send_json(self, 200, {"ok": True})
             if path == "/api/minecraft" and method == "GET":
                 if not state.allowed(who, "minecraft"):
                     return self.refuse(who, "minecraft", "You may not see this machine's Minecraft servers.")
@@ -463,6 +472,15 @@ def sync_plans():
             continue
         if not state.network():
             return  # (removed from the network)
+
+
+def notify(title, text):
+    if shutil.which("notify-send"):
+        try:
+            subprocess.Popen(["notify-send", "--app-name=Server Link", "--icon=mail-message-new", title, text[:300]],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
 
 
 def notify_waiting(node):

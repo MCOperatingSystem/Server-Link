@@ -284,6 +284,14 @@ class NetworkTest(unittest.TestCase):
                   "except peers.PeerError as e:\n    print(e)" % server.device)
         self.assertIn("may not use this machine's AI", r)
 
+        # text: one way only
+        me.cli("wire", "Me", "Server", "text")
+        wait(lambda: me.py("from server_link.node import peers\npeers.send_text(%r, 'dinner is ready')" % server.device) == "")
+        self.assertEqual(server.state("[m['text'] for m in state.messages()]"), ["dinner is ready"])
+        r = server.py("from server_link.node import peers\ntry:\n    peers.send_text(%r, 'no')\n"
+                      "except peers.PeerError as e:\n    print(e)" % me.device)
+        self.assertIn("may not send messages", r)
+
         # removing a machine: it leaves by itself when it hears about it
         me.py("from server_link.node import admin; admin.remove(%r)" % sister.device)
         wait(lambda: sister.state("state.network() is None"))

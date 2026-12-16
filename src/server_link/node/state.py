@@ -374,3 +374,16 @@ def inbox_used():
             except OSError:
                 pass
     return total
+
+
+# ------------------------------------------------------------------ text messages
+
+def messages():
+    return store.load(_p("messages.json"), [])
+
+
+def add_message(other, text, sent):
+    """Keeps the last 2000 messages ({"with", "text", "sent", "time"})."""
+    m = messages()
+    m.append({"with": other, "text": text, "sent": bool(sent), "time": time.time()})
+    store.save(_p("messages.json"), m[-2000:])
