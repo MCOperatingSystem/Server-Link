@@ -307,14 +307,18 @@ class Side(QWidget):
         self.lay.addWidget(label(f"On {len(mine)} channel{'s' if len(mine) != 1 else ''}."))
         if m.get("kind") == "server":
             self.lay.addWidget(label("A server takes the admin's setup by itself.", "muted"))
-        elif info.get("online"):
+        elif info.get("online") and m.get("kind") != "phone":
             self.lay.addWidget(label("Takes suggestions at once (and may change them after)."
                                      if info.get("auto_accept") else "Looks at suggestions and answers them.",
                                      "muted"))
+        if m.get("kind") == "phone":
+            self.lay.addWidget(label("A phone has no inside setup: text and files go to its chats, and its person "
+                                     "opens a live channel to watch, listen, or send the camera or microphone.", "muted"))
         if self.page.admin:
-            look = QPushButton("Look inside / suggest a setup…" if did != self.page.me else "Open this computer's setup")
-            look.clicked.connect(lambda: self.page.look_inside(did))
-            self.lay.addWidget(look)
+            if m.get("kind") != "phone":
+                look = QPushButton("Look inside / suggest a setup…" if did != self.page.me else "Open this computer's setup")
+                look.clicked.connect(lambda: self.page.look_inside(did))
+                self.lay.addWidget(look)
             rename = QPushButton("Rename…")
             rename.clicked.connect(lambda: self.rename(did))
             self.lay.addWidget(rename)

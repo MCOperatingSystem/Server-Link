@@ -62,7 +62,8 @@ def bundled_tools():
 def _powershell(script, env=None, timeout=20):
     exe = shutil.which("powershell") or "powershell"
     return subprocess.run([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-                          env=dict(os.environ, **(env or {})), capture_output=True, text=True, timeout=timeout)
+                          env=dict(os.environ, **(env or {})), capture_output=True, encoding="utf-8", errors="replace",
+                          timeout=timeout)
 
 
 _TOAST = r"""

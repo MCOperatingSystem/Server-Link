@@ -92,7 +92,7 @@ def dshow_list(kind):
         _dshow["t"] = time.time()
         try:
             r = subprocess.run(["ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
-                               capture_output=True, text=True, errors="replace", timeout=10)
+                               capture_output=True, encoding="utf-8", errors="replace", timeout=10)
             text = r.stderr
         except (OSError, subprocess.SubprocessError):
             text = ""

@@ -30,7 +30,7 @@ class SpeechError(Exception):
 
 WINDOWS = sys.platform == "win32"
 
-_SAPI_VOICES = "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer)" \
+_SAPI_VOICES = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer)" \
                ".GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }"
 _SAPI_SAY = """Add-Type -AssemblyName System.Speech
 $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
@@ -43,7 +43,8 @@ $s.Dispose()"""
 
 def _ps(script, env=None, timeout=60):
     return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                          env=dict(os.environ, **(env or {})), capture_output=True, text=True, timeout=timeout)
+                          env=dict(os.environ, **(env or {})), capture_output=True, encoding="utf-8", errors="replace",
+                          timeout=timeout)
 
 
 def voices():
