@@ -550,7 +550,9 @@ class MirrorNode(Node):
     once; every minute each side also says what it has, and the other sends what's missing or
     newer there, so a machine that was off catches up. The newest copy of a file wins.
     Deleting a file deletes it on the others too, but there it goes to the folder's
-    ".server-link-deleted" folder for 30 days, so a mistake can be undone."""
+    ".server-link-deleted" folder for 30 days, so a mistake can be undone.
+    With a space limit, files that would take it over the limit aren't taken here (the box
+    says it's full), and the others hear how much room is left so they don't keep sending."""
 
     def start(self):
         super().start()
@@ -562,7 +564,34 @@ class MirrorNode(Node):
         self.gone = store.load(self.gone_path, {}) or {}  # relpath -> [mtime of the copy deleted, when]
         self.last_manifest = 0
         self.last_trash = 0
+        self.refused = 0  # (when a file last didn't fit)
+        self.used = None  # (bytes in the folder, deleted folder included; None until counted)
         threading.Thread(target=self.watch, daemon=True).start()
+
+    def limit(self):
+        """The most bytes the folder may hold here, or 0 for no limit."""
+        return int(catalog.num(self.props, "limit_gb", 0, 0, 1000000) * 1024 ** 3)
+
+    def room(self):
+        return max(0, self.limit() - (self.used or 0)) if self.limit() else None
+
+    def count(self, folder, now):
+        used = sum(i[0] for i in now.values())
+        for root, _, files in os.walk(os.path.join(folder, ".server-link-deleted")):
+            for n in files:
+                try:
+                    used += os.path.getsize(os.path.join(root, n))
+                except OSError:
+                    pass
+        self.used = used
+        usage = {"used": used, "limit": self.limit()}
+        path = os.path.join(paths.state(), f"mirror-{self.nid}", "usage.json")
+        if store.load(path, {}) != usage:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            store.save(path, usage)
+
+    def full_text(self):
+        return f"Full: it may use {self.limit() / 1024 ** 3:g} GB here. New files from the others wait until there's room."
 
     def folder(self):
         f = os.path.expanduser(self.props.get("folder") or "")
@@ -618,13 +647,18 @@ class MirrorNode(Node):
                     snap = dict(self.known)
                     store.save(self.index, {r: list(i) for r, i in snap.items()})
                     self.saved_known = snap
+                self.count(folder, now)
                 if time.time() - self.last_manifest > float(self.props.get("every") or 60):
                     self.last_manifest = time.time()
                     tmp = os.path.join(paths.state(), f"mirror-{self.nid}", MANIFEST)
                     os.makedirs(os.path.dirname(tmp), exist_ok=True)
-                    store.save(tmp, {"files": {r: list(i) for r, i in now.items()}, "deleted": self.gone})
+                    manifest = {"files": {r: list(i) for r, i in now.items()}, "deleted": self.gone}
+                    if self.limit():
+                        manifest["room"] = self.room()
+                    store.save(tmp, manifest)
                     self.emit(0, {"file": tmp, "path": MANIFEST, "from": None})
-                self.problem(None)
+                full = self.limit() and (self.room() < 1024 ** 2 or time.time() - self.refused < 120)
+                self.problem(self.full_text() if full else None)
             except Exception as e:  # noqa: BLE001 - shown on the box
                 self.problem(str(e))
             for _ in range(10):
@@ -644,15 +678,22 @@ class MirrorNode(Node):
             finally:
                 _remove(src)
             theirs, deleted = data.get("files") or {}, data.get("deleted") or {}
+            room = data.get("room")  # (missing: no limit there)
+            room = int(room) if isinstance(room, (int, float)) and not isinstance(room, bool) else None
             mine = self.scan(folder)
             for r, d in deleted.items():  # (deleted there: here it goes to the deleted folder)
                 if r in mine and mine[r][1] <= int(d[0]):
                     self.trash(folder, r)
                     self.known.pop(r, None)
                     mine.pop(r)
-            for r, info in mine.items():
+            for r, info in sorted(mine.items(), key=lambda kv: kv[1][0]):
                 t = theirs.get(r)
                 if not t or int(t[1]) < info[1]:
+                    if room is not None:  # (only what fits there: smallest first)
+                        grow = info[0] - (int(t[0]) if t else 0)
+                        if grow > room:
+                            continue
+                        room -= max(0, grow)
                     self.send(folder, r, info)
             return
         parts = [osdep.safe_name(p) for p in rel.replace("\\", "/").split("/") if p not in ("", ".", "..")]
@@ -663,6 +704,14 @@ class MirrorNode(Node):
         try:
             if os.path.exists(dest) and int(os.path.getmtime(dest)) >= mtime:
                 return _remove(src)  # (this one is as new or newer: it goes the other way)
+            if self.limit() and self.used is not None:
+                grow = os.path.getsize(src) - (os.path.getsize(dest) if os.path.exists(dest) else 0)
+                if grow > 0 and self.used + grow > self.limit():
+                    _remove(src)
+                    self.refused = time.time()
+                    self.problem(self.full_text())
+                    return
+                self.used += grow
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             shutil.move(src, dest + ".part")
             os.utime(dest + ".part", (mtime, mtime))

@@ -37,7 +37,8 @@ admins.
   hand, more machines), **Messenger**, **NAS** and **Settings**.
 - **NAS**: one shared folder that's the same on every computer that takes part (a Mirror
   folder box over a "NAS" channel between every two computers, made by the admin's service).
-  Each computer's person turns it on in the NAS tab; it's off until they do.
+  Each computer's person turns it on in the NAS tab; it's off until they do, and can set the
+  most space it may use there (when full, new files stay with the others).
 - **MCOS Messenger** (in the app, or `server-link --messenger`): chats like a phone
   messenger over the text and file channels. Contacts are the machines' names; rename
   them for yourself only.

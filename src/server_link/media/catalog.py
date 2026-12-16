@@ -629,7 +629,9 @@ def _flow():
         "watchfolder": dict(title="Watch folder", group="Files", outs=F,
                             opts=[Opt("folder", "Folder", "folder", "")]),
         "mirror": dict(title="Mirror folder (RAID backup)", group="Files", ins=F, outs=F,
-                       opts=[Opt("folder", "Folder kept the same everywhere", "folder", "")]),
+                       opts=[Opt("folder", "Folder kept the same everywhere", "folder", ""),
+                             Opt("limit_gb", "Most space it may use here", "number", "0", lo=0, hi=1000000,
+                                 unit="GB, 0 = no limit")]),
         "runcmd": dict(title="Run command", group="AI & text", ins=T, outs=[("Output", "text")],
                        opts=[Opt("command", "Command", "text", ""),
                              Opt("mode", "The text that arrives", "choice", "input", choices=lambda: [

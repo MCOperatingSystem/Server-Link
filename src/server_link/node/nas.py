@@ -35,10 +35,25 @@ def folder():
     return os.path.expanduser(state.settings().get("nas_folder") or os.path.join(os.path.expanduser("~"), "Server Link NAS"))
 
 
-def set_here(on, path=None):
+def limit_gb():
+    """The most space the NAS may use on this computer, in GB (0 = no limit)."""
+    try:
+        return max(0.0, float(state.settings().get("nas_limit_gb") or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def usage():
+    """{"used": bytes, "limit": bytes} as this computer's NAS box last counted, or {}."""
+    return store.load(os.path.join(paths.state(), f"mirror-{NODE}", "usage.json"), {}) or {}
+
+
+def set_here(on, path=None, limit=None):
     new = {"nas": bool(on)}
     if path:
         new["nas_folder"] = os.path.abspath(os.path.expanduser(path))
+    if limit is not None:
+        new["nas_limit_gb"] = max(0.0, float(limit))
     state.save_settings(new)
     if on:
         os.makedirs(folder(), exist_ok=True)
@@ -105,11 +120,21 @@ def _seen_path():
     return os.path.join(paths.state(), "nas-peers.json")
 
 
-def seen(device, on):
+def seen(device, on, used=None, limit=None):
     data = store.load(_seen_path(), {})
-    if bool(data.get(device, {}).get("on")) != bool(on) or time.time() - data.get(device, {}).get("t", 0) > 600:
-        data[device] = {"on": bool(on), "t": time.time()}
+    old = data.get(device, {})
+    new = {"on": bool(on), "used": used, "limit": limit}
+    if any(old.get(k) != v for k, v in new.items()) or time.time() - old.get("t", 0) > 600:
+        data[device] = dict(new, t=time.time())
         store.save(_seen_path(), data)
+
+
+def space_of(device):
+    """(bytes used, bytes limit or 0) another computer last said, or None."""
+    v = store.load(_seen_path(), {}).get(device, {})
+    if not isinstance(v.get("used"), (int, float)):
+        return None
+    return int(v["used"]), int(v.get("limit") or 0)
 
 
 def taking_part():
@@ -145,6 +170,7 @@ def keep_setup():
         box = json.loads(json.dumps(nodes.get(NODE) or {"type": "mirror", "x": 420, "y": 520, "props": {}}))
         box["type"] = "mirror"
         box.setdefault("props", {})["folder"] = folder()
+        box["props"]["limit_gb"] = f"{limit_gb():g}"
         new["nodes"][NODE] = box
         for i, (cid, ch) in enumerate(sorted(mine.items(), key=lambda kv: kv[1]["other"])):
             new["nodes"][f"nas-in-{cid}"] = nodes.get(f"nas-in-{cid}") or {

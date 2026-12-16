@@ -5,11 +5,16 @@ import os
 
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QCheckBox, QFileDialog, QHBoxLayout, QPushButton, QWidget
+from PyQt6.QtWidgets import QCheckBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QWidget
 
 from .. import paths, protocol
 from ..node import messenger, nas, state
 from . import system
+
+
+def _gb(n):
+    gb = n / 1024 ** 3
+    return f"{gb:.1f} GB" if gb >= 0.1 or not n else f"{n / 1024 ** 2:.0f} MB"
 
 
 def _set(box, on):
@@ -58,6 +63,20 @@ class NasPage(QWidget):
         row.addWidget(self.open_button)
         row.addStretch()
         c.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Most space the NAS may use on this computer:"))
+        self.limit = QDoubleSpinBox()
+        self.limit.setRange(0, 1000000)
+        self.limit.setDecimals(0)
+        self.limit.setSuffix(" GB")
+        self.limit.setSpecialValueText("No limit")
+        self.limit.setKeyboardTracking(False)
+        self.limit.valueChanged.connect(self.set_limit)
+        row.addWidget(self.limit)
+        row.addStretch()
+        c.addLayout(row)
+        self.space = label("", "muted")
+        c.addWidget(self.space)
         lay.addWidget(frame)
         frame, c = card("Computers in the NAS")
         self.who = label("")
@@ -79,6 +98,18 @@ class NasPage(QWidget):
         self.here.setEnabled(on)
         self.where.setText(f"Folder: {nas.folder()}")
         self.open_button.setEnabled(nas.here_on() and os.path.isdir(nas.folder()))
+        if not self.limit.hasFocus() and self.limit.value() != nas.limit_gb():
+            self.limit.blockSignals(True)
+            self.limit.setValue(nas.limit_gb())
+            self.limit.blockSignals(False)
+        u = nas.usage()
+        used = u.get("used") if nas.here_on() else None
+        text = f"Uses {_gb(used)}" if isinstance(used, int) else ""
+        if text and nas.limit_gb():
+            text += f" of {nas.limit_gb():g} GB."
+            if used >= nas.limit_gb() * 1024 ** 3 - 1024 ** 2:
+                text += " It's full: new files from the others aren't taken here until there's room."
+        self.space.setText(text or "When it's full, new files from the others aren't taken here (the others keep them).")
         me = state.identity()["device"]
         parts = nas.taking_part()
         lines = []
@@ -88,7 +119,11 @@ class NasPage(QWidget):
             yes = nas.here_on() if d == me else parts.get(d)
             from .app import html
             name = html(m.get("name", "?")) + (" (this computer)" if d == me else "")
-            lines.append(f"{'✔' if yes else '—'} {name}: " + ("takes part" if yes else
+            space = (nas.usage().get("used"), int(nas.limit_gb() * 1024 ** 3)) if d == me else nas.space_of(d)
+            room = ""
+            if yes and space and isinstance(space[0], int):
+                room = f", uses {_gb(space[0])}" + (f" of {_gb(space[1])}" if space[1] else "")
+            lines.append(f"{'✔' if yes else '—'} {name}: " + ("takes part" + room if yes else
                                                                "not taking part" if yes is False else "not heard from yet"))
         self.who.setText("<br>".join(lines) + "<br><span style='color:#888'>Each computer's person decides on that "
                          "computer, in this tab. Phones aren't part of the NAS.</span>")
@@ -101,6 +136,10 @@ class NasPage(QWidget):
             nas.set_here(on)
         except OSError as e:
             self.page.status.setText(f"The NAS folder can't be made there: {e}")
+        self.refresh()
+
+    def set_limit(self, gb):
+        nas.set_here(nas.here_on(), limit=gb)
         self.refresh()
 
     def change_folder(self):

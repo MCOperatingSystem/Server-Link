@@ -95,10 +95,15 @@ class Discovery(context: Context, private val node: Node?) {
                 override fun onServiceResolved(info: NsdServiceInfo) {
                     val props = info.attributes.mapValues { (_, v) -> v?.let { String(it) } ?: "" }
                     val id = props["id"] ?: info.serviceName
-                    val host = info.host?.hostAddress
-                    if (host != null && !host.contains(':')) {
-                        seen[id] = Triple(host, info.port, props)
-                        node?.let { n -> if (n.network() != null) n.rememberFound(id, host, info.port, props) }
+                    // every IPv4 address it has (a computer on Wi-Fi and cable, or with a VM's or
+                    // VPN's network, has several; Android resolves only one of them)
+                    val all = (listOfNotNull(info.host?.hostAddress) +
+                        (if (android.os.Build.VERSION.SDK_INT >= 34) info.hostAddresses.mapNotNull { it.hostAddress } else emptyList()) +
+                        (props["addrs"] ?: "").split(",")).map { it.trim() }.filter { it.isNotEmpty() && !it.contains(':') }.distinct()
+                    val host = (props["addrs"] ?: "").split(",").firstOrNull { it.isNotBlank() && it in all } ?: all.firstOrNull()
+                    if (host != null) {
+                        seen[id] = Triple(host, info.port, props + ("addrs" to all.joinToString(",")))
+                        node?.let { n -> if (n.network() != null) all.reversed().forEach { a -> n.rememberFound(id, a, info.port, props) } }
                         onChange()
                     }
                     done()

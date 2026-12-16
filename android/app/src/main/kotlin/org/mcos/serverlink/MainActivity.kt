@@ -121,11 +121,11 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
         val message = text("", muted = true)
-        var picked: Pair<String, Int>? = null
-        fun join(host: String, port: Int) {
+        var picked: List<Pair<String, Int>>? = null
+        fun join(targets: List<Pair<String, Int>>) {
             message.text = "Joining…"
             app.node.name = name.text.toString()
-            app.background({ app.node.join(host, port, code.text.toString()) }) { error ->
+            app.background({ app.node.joinAny(targets, code.text.toString()) }) { error ->
                 if (error != null) {
                     message.text = error
                 } else {
@@ -140,10 +140,11 @@ class MainActivity : Activity() {
                 nets.removeAllViews()
                 val admins = d.seen.values.filter { it.third["admin"] == "1" }
                 if (admins.isEmpty()) nets.add(none)
-                for ((host, port, props) in admins) {
+                for (entry in admins) {
+                    val (host, _, props) = entry
                     nets.add(button("${props["netname"] ?: "A network"}  (on ${props["name"] ?: host})") {
-                        picked = host to port
-                        if (code.text.isBlank()) message.text = "Now type its code above, then Join." else join(host, port)
+                        picked = targetsOf(entry)
+                        if (code.text.isBlank()) message.text = "Now type its code above, then Join." else join(picked!!)
                     })
                 }
             }
@@ -153,10 +154,10 @@ class MainActivity : Activity() {
         col.add(address)
         col.add(button("Join") {
             val typed = address.text.toString().trim()
-            val target = if (typed.isNotEmpty()) typed.substringBefore(':') to (typed.substringAfter(':', "").toIntOrNull() ?: Node.PORT)
-                else picked ?: d.seen.values.firstOrNull { it.third["admin"] == "1" }?.let { it.first to it.second }
+            val target = if (typed.isNotEmpty()) listOf(typed.substringBefore(':') to (typed.substringAfter(':', "").toIntOrNull() ?: Node.PORT))
+                else picked ?: d.seen.values.filter { it.third["admin"] == "1" }.flatMap { targetsOf(it) }.ifEmpty { null }
             if (target == null) message.text = "No network found on this Wi-Fi yet. Is the admin's computer on? Or type its address."
-            else join(target.first, target.second)
+            else join(target)
         })
         col.add(message)
         col.add(text("No network yet?", bold = true))
@@ -177,6 +178,11 @@ class MainActivity : Activity() {
         })
         setContentView(ScrollView(this).apply { addView(col) })
     }
+
+    /** Every address a found machine has, the one it named first first. */
+    private fun targetsOf(e: Triple<String, Int, Map<String, String>>): List<Pair<String, Int>> =
+        (listOf(e.first) + (e.third["addrs"] ?: "").split(",")).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .map { it to e.second }
 
     // ------------------------------------------------------------------ in a network
 
