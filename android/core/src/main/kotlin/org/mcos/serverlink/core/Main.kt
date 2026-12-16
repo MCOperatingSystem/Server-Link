@@ -106,7 +106,29 @@ fun main(args: Array<String>) {
             }
             node.stop()
         }
-        "tsremux" -> {  // tsremux IN.ts OUT.ts: through the phone's demuxer and muxer
+        "tlsprobe" -> {  // tlsprobe HOST:PORT CIPHER: does that machine answer /net/hello over that TLS 1.3 cipher?
+            val (host, port) = args[2].split(":").let { it[0] to it[1].toInt() }
+            val ctx = javax.net.ssl.SSLContext.getInstance("TLSv1.3")  // (the JVM's own TLS, not the phone's)
+            ctx.init(null, arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
+                override fun checkClientTrusted(c: Array<java.security.cert.X509Certificate>, a: String) {}
+                override fun checkServerTrusted(c: Array<java.security.cert.X509Certificate>, a: String) {}
+                override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
+            }), null)
+            val answer = try {
+                (ctx.socketFactory.createSocket(host, port) as javax.net.ssl.SSLSocket).use { s ->
+                    s.soTimeout = 5000
+                    s.enabledProtocols = arrayOf("TLSv1.3")
+                    s.enabledCipherSuites = arrayOf(args[3])
+                    s.startHandshake()
+                    val r = Http.request(s, "GET", "/net/hello", null)
+                    "${r.status} ${s.session.cipherSuite}"
+                }
+            } catch (e: Exception) {
+                "refused: $e"
+            }
+            say("probe" to answer)
+        }
+                "tsremux" -> {  // tsremux IN.ts OUT.ts: through the phone's demuxer and muxer
             File(args[3]).outputStream().use { remux(File(args[2]).inputStream(), it, paced = false) }
         }
         else -> println("Usage: DIR join CODE HOST:PORT [NAME] | DIR create NETWORK [NAME] | DIR run [PORT] | DIR tsremux IN OUT")

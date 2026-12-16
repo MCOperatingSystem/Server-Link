@@ -29,6 +29,14 @@ import javax.net.ssl.X509TrustManager
 object Crypto {
     private val random = SecureRandom()
 
+    /** The only cipher any connection uses: AES-256 in GCM mode (TLS 1.3). */
+    const val AES256 = "TLS_AES_256_GCM_SHA384"
+
+    // Bouncy Castle's TLS, the same on every phone and computer (Android's own can't be
+    // limited to one TLS 1.3 cipher)
+    private val bc by lazy { org.bouncycastle.jce.provider.BouncyCastleProvider() }
+    private val jsse by lazy { org.bouncycastle.jsse.provider.BouncyCastleJsseProvider(bc) }
+
     /** (private key PEM, public key PEM) of a new P-256 key. */
     fun newKey(): Pair<String, String> {
         val g = KeyPairGenerator.getInstance("EC")
@@ -181,16 +189,17 @@ object Crypto {
 
     // ---------------------------------------------------------------- TLS
 
-    private fun tls13(): SSLContext = try { SSLContext.getInstance("TLSv1.3") } catch (e: Exception) { SSLContext.getInstance("TLS") }
+    private fun tls13(): SSLContext = SSLContext.getInstance("TLSv1.3", jsse)
+
+    private fun keyManagers(ks: KeyStore) = KeyManagerFactory.getInstance("PKIX", jsse).apply { init(ks, CharArray(0)) }.keyManagers
 
     /** Both sides show the network's certificates (talking to members, and answering them). */
     fun memberContext(certPem: String, keyPem: String, caPem: String): SSLContext {
         val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
         ks.setKeyEntry("me", privateKey(keyPem), CharArray(0), arrayOf(cert(certPem), cert(caPem)))
-        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(ks, CharArray(0)) }
         val ts = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null); setCertificateEntry("ca", cert(caPem)) }
-        val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(ts) }
-        return tls13().apply { init(kmf.keyManagers, tmf.trustManagers, random) }
+        val tmf = TrustManagerFactory.getInstance("PKIX", jsse).apply { init(ts) }
+        return tls13().apply { init(keyManagers(ks), tmf.trustManagers, random) }
     }
 
     /** Answering: shows the network's certificate and takes any certificate shown (a machine
@@ -198,13 +207,12 @@ object Crypto {
     fun answerContext(certPem: String, keyPem: String, caPem: String): SSLContext {
         val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
         ks.setKeyEntry("me", privateKey(keyPem), CharArray(0), arrayOf(cert(certPem), cert(caPem)))
-        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(ks, CharArray(0)) }
         val any = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
             override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
             override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
         }
-        return tls13().apply { init(kmf.keyManagers, arrayOf<TrustManager>(any), random) }
+        return tls13().apply { init(keyManagers(ks), arrayOf<TrustManager>(any), random) }
     }
 
     /** The caller's device id, when the certificate it showed was signed by the network. */
@@ -229,8 +237,23 @@ object Crypto {
         return tls13().apply { init(null, arrayOf<TrustManager>(all), random) }
     }
 
+    /** TLS 1.3 with AES-256-GCM only (set before the handshake). */
     fun tls13Only(s: SSLSocket) {
-        if (s.supportedProtocols.contains("TLSv1.3")) s.enabledProtocols = arrayOf("TLSv1.3")
+        s.enabledProtocols = arrayOf("TLSv1.3")
+        s.enabledCipherSuites = arrayOf(AES256)
+    }
+
+    fun tls13Only(s: javax.net.ssl.SSLServerSocket) {
+        s.enabledProtocols = arrayOf("TLSv1.3")
+        s.enabledCipherSuites = arrayOf(AES256)
+    }
+
+    /** After the handshake: refuses a connection that isn't AES-256. */
+    fun checkAes256(s: SSLSocket) {
+        if (s.session.cipherSuite != AES256) {
+            try { s.close() } catch (e: Exception) {}
+            throw java.io.IOException("That connection isn't AES-256 encrypted (${s.session.cipherSuite}).")
+        }
     }
 
     fun peerDevice(s: SSLSocket): String? = try {

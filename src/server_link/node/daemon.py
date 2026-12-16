@@ -279,6 +279,9 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
             context, fp = self.node.context
             wrapped = context.wrap_socket(request, server_side=True)
             wrapped.shown_fingerprint = fp
+            if not crypto.is_aes256(wrapped):  # (only AES-256, even on the home network)
+                wrapped.close()
+                return
         except (ssl.SSLError, OSError):
             return
         try:

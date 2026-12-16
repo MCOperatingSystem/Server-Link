@@ -44,9 +44,9 @@ def main(argv):
     if cmd == "--control-window":
         from server_link.ui import control
         return control.main(argv[2:])
-    if cmd == "--messenger":
-        from server_link.ui import messenger
-        return messenger.main(argv)
+    if cmd == "--messenger":  # (MCOS Messenger: Server Link's window, on its Messenger tab)
+        from server_link.ui.app import main as window
+        return window(argv[:1], start="messenger")
     if cmd == "--vm-window":
         from server_link.ui import vmwindow
         return vmwindow.main(argv[2:])

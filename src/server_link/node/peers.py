@@ -68,6 +68,10 @@ class Connection(http.client.HTTPSConnection):
         finally:
             self.timeout = wait
         self.sock.settimeout(wait)
+        if not crypto.is_aes256(self.sock):
+            self.sock.close()
+            raise PeerError("That machine's connection isn't AES-256 encrypted, so nothing was sent. Update "
+                            "Server Link there.")
         self.fingerprint = crypto.fingerprint_der(self.sock.getpeercert(binary_form=True))
         if self.expect and crypto.peer_device(self.sock) != self.expect:
             self.sock.close()
