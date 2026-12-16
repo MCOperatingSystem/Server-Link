@@ -186,7 +186,7 @@ def _token_ok(tok):
 
 class LocalServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = not osdep.WINDOWS
 
 
 def serve_local(port=None):

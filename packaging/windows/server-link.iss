@@ -53,7 +53,7 @@ Filename: "{app}\Server Link.exe"; Description: "Open Server Link"; Flags: nowai
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM ""Server Link.exe"""; Flags: runhidden; RunOnceId: "stop"
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM ffmpeg.exe"; Flags: runhidden; RunOnceId: "stopffmpeg"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -Command ""Get-Process ffmpeg,ffplay -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{app}\*' }} | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "stopffmpeg"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Server Link"""; Flags: runhidden; RunOnceId: "firewall"
 
 [UninstallDelete]
@@ -67,6 +67,10 @@ var
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM "Server Link.exe"', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM server-link.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  // (and its own ffmpeg / ffplay, not anyone else's)
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -Command "Get-Process ffmpeg,ffplay -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ''' +
+    ExpandConstant('{app}') + '\*'' } | Stop-Process -Force"', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := '';
 end;
 

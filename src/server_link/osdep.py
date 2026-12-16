@@ -160,3 +160,27 @@ def safe_name(name, fallback="file"):
     if name.split(".")[0].upper() in _RESERVED:
         name = "_" + name
     return name
+
+
+def hold_lock(path, wait=5.0):
+    """Holds a lock file for as long as this program runs: None when another program holds it
+    (after waiting a little, as a restart's old program may still be going)."""
+    import time
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    f = open(path, "a+")
+    end = time.time() + wait
+    while True:
+        try:
+            if WINDOWS:
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except OSError:
+            if time.time() >= end:
+                f.close()
+                return None
+            time.sleep(0.25)

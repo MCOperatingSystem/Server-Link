@@ -258,7 +258,7 @@ def remove_member(net, device):
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = not osdep.WINDOWS  # (there it would let two programs share a port)
 
     def __init__(self, address, handler, node):
         self.node = node
@@ -418,6 +418,10 @@ def main(host="0.0.0.0", announce=None):
     if announce is None:
         announce = not os.environ.get("SERVER_LINK_NO_DISCOVERY")
     tick = float(os.environ.get("SERVER_LINK_TICK") or 2)
+    lock = osdep.hold_lock(os.path.join(paths.state(), "service.lock"))
+    if lock is None:
+        print("Server Link's service is already running for this machine.", flush=True)
+        return 0
     node = Node()
     srv = bind(node, host)
     announcer = browser = None
@@ -463,6 +467,8 @@ def main(host="0.0.0.0", announce=None):
                 vms.stop()
                 argv = osdep.command("--daemon")
                 if osdep.WINDOWS:  # (no exec there: start the new one, then go)
+                    srv.socket.close()
+                    lock.close()
                     subprocess.Popen(argv)
                     os._exit(0)
                 os.execv(argv[0], argv)
