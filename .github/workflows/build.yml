@@ -1,6 +1,7 @@
 # Tests Server Link and builds its two packages (server-link for every machine, and
 # server-link-server, which marks a machine as a server run by the network's admin),
-# each as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and Arch package. Every merge to main publishes all six as a new release by itself: the newest
+# each as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and Arch package, and the Windows
+# installer (server-link-VERSION-windows-setup.exe; a checkbox in it makes a server). Every merge to main publishes all six as a new release by itself: the newest
 # release's version with its last number raised (v0.1.0 -> v0.1.1). To start a bigger
 # version, make that release on GitHub's Releases page (e.g. v0.2.0); the packages are
 # added to it. The MCOS Store lists both apps from these releases (see mcos-store.json).
@@ -131,9 +132,55 @@ jobs:
           name: server-link-deb
           path: out/*.deb
 
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test on Windows
+        # networks, admins and the node editor, with Server Link's own Python code
+        shell: pwsh
+        run: |
+          python -m pip install PyQt6 zeroconf cryptography pyflakes
+          python -m pyflakes src/server-link src/server_link tests
+          $env:QT_QPA_PLATFORM = "offscreen"
+          python -m unittest -v tests.test_admins tests.test_editor tests.test_network.SetupTest
+      - name: Build the installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: packaging/windows/build.ps1 -Version ${{ needs.version.outputs.version }}
+      - name: Try the built program
+        # the command line works and the background service starts by itself
+        shell: pwsh
+        run: |
+          $app = "dist\Server Link"
+          $env:LOCALAPPDATA = "$env:RUNNER_TEMP\sl-home"
+          & "$app\server-link.exe" create "Windows test"
+          if ($LASTEXITCODE -ne 0) { throw "create failed" }
+          & "$app\server-link.exe" status
+          Start-Process "$app\Server Link.exe" -ArgumentList "--daemon"
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 1
+            if (Test-Path "$env:LOCALAPPDATA\Server Link\state\server-link\service.json") { $ok = $true; break }
+          }
+          if (-not $ok) { throw "the background service didn't start" }
+          Get-Content "$env:LOCALAPPDATA\Server Link\state\server-link\service.json"
+          Stop-Process -Name "Server Link" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-link-windows
+          path: out/*.exe
+
   release:
     if: github.event_name == 'push'
-    needs: [version, test, rpm, arch, deb]
+    needs: [version, test, rpm, arch, deb, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -145,8 +192,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l out
-          # both packages, all three kinds
-          test "$(ls out | wc -l)" -eq 6
+          # both Linux packages in all three kinds, and the Windows installer
+          test "$(ls out | wc -l)" -eq 7
           tag=v${{ needs.version.outputs.version }}
           # a release made on GitHub's Releases page already exists: add the packages to it
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

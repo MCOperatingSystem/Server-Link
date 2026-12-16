@@ -20,7 +20,7 @@ import threading
 import time
 import urllib.request
 
-from .. import paths, store
+from .. import osdep, paths, store
 from ..media import catalog
 from . import channels, peers, speech, state
 from . import setup as setups
@@ -408,20 +408,11 @@ class NotifyNode(Node):
         text = text_of(item).strip() or (os.path.basename(item.get("file", "")) if item.get("file") else "")
         if not text:
             return
-        if not shutil.which("notify-send"):
+        if not osdep.can_notify():
             raise RuntimeError("Notifications need notify-send (libnotify).")
         who = peers.name_of(item["from"]) if item.get("from") else None
         title = self.props.get("#title") or "Server Link"
-        subprocess.run(["notify-send", "-a", "Server Link", f"{title} ({who})" if who else title, text[:1000]],
-                       capture_output=True, timeout=10)
-
-
-def _clip_tools():
-    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
-        return ["wl-copy"], ["wl-paste", "-n"]
-    if shutil.which("xclip"):
-        return ["xclip", "-selection", "clipboard"], ["xclip", "-o", "-selection", "clipboard"]
-    return None, None
+        osdep.notify(f"{title} ({who})" if who else title, text[:1000], wait=True)
 
 
 class ClipboardNode(Node):
@@ -438,23 +429,21 @@ class ClipboardNode(Node):
         text = text_of(item)
         if not text:
             return
-        copy, _ = _clip_tools()
-        if not copy:
-            raise RuntimeError("The clipboard needs wl-clipboard (Wayland) or xclip (X11).")
         self.last = text
-        subprocess.run(copy, input=text.encode(), capture_output=True, timeout=10)
+        try:
+            osdep.clipboard_set(text)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise RuntimeError(f"Couldn't put it on the clipboard: {e}") from None
 
     def watch(self):
-        _, paste = _clip_tools()
-        if not paste:
+        if not osdep.clipboard_tools():
             self.problem("The clipboard needs wl-clipboard (Wayland) or xclip (X11).")
             return
         first = True
         while not self.stopped:
             try:
-                r = subprocess.run(paste, capture_output=True, timeout=5)
-                text = r.stdout.decode(errors="replace") if r.returncode == 0 else None
-            except (OSError, subprocess.TimeoutExpired):
+                text = osdep.clipboard_get()
+            except (OSError, subprocess.SubprocessError, RuntimeError):
                 text = None
             if text and text != self.last:
                 self.last = text
@@ -561,9 +550,9 @@ class RunCommandNode(Node):
         if not state.command_allowed(cmd):
             raise RuntimeError("This command came in a suggestion: allow it on This computer first.")
         if self.props.get("mode") == "arg":
-            argv, stdin = ["sh", "-c", cmd + ' "$1"', "sh", text], None
+            argv, stdin = osdep.shell(cmd, text), None
         else:
-            argv, stdin = ["sh", "-c", cmd], text
+            argv, stdin = osdep.shell(cmd), text
         r = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=300)
         out = (r.stdout or "").strip() or (r.stderr or "").strip()
         if out:
@@ -664,12 +653,7 @@ class MessengerNode(Node):
 
 
 def _notify(title, text):
-    if shutil.which("notify-send"):
-        try:
-            subprocess.run(["notify-send", "-a", "MCOS Messenger", "-i", "internet-chat", title, text[:300]],
-                           capture_output=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+    osdep.notify(title, text[:300], app="MCOS Messenger", icon="internet-chat", wait=True)
 
 
 KINDS = {"ai": AiNode, "stt": SttNode, "tts": TtsNode, "notify": NotifyNode, "clipboard": ClipboardNode,

@@ -29,6 +29,10 @@ import sys
 here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, here if os.path.isdir(os.path.join(here, "server_link")) else "/usr/lib/server-link")
 
+from server_link import osdep  # noqa: E402
+osdep.bundled_tools()  # (Windows build: its ffmpeg)
+osdep.hide_consoles()  # (Windows: no console windows popping up)
+
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""

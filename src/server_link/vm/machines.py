@@ -18,10 +18,9 @@ import secrets
 import shutil
 import socket
 import subprocess
-import sys
 import time
 
-from .. import protocol, store
+from .. import osdep, protocol, store
 
 
 def root():
@@ -50,11 +49,25 @@ def save_config(vid, cfg):
     store.save(os.path.join(folder(vid), "vm.json"), cfg)
 
 
+def qemu(tool="qemu-system-x86_64"):
+    """Where a QEMU program is (Windows: QEMU's own installer doesn't put it on the PATH)."""
+    found = shutil.which(tool)
+    if found or not osdep.WINDOWS:
+        return found
+    for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramW6432", "")):
+        p = os.path.join(base, "qemu", tool + ".exe") if base else ""
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
 def can_run():
     """None when VMs work here, else what's missing (one plain sentence)."""
-    if not shutil.which("qemu-system-x86_64"):
+    if not qemu():
+        if osdep.WINDOWS:
+            return "Virtual machines need QEMU: install it from qemu.org (Windows), then open Server Link again."
         return "Virtual machines need QEMU: install the qemu package (MC OS: qemu-kvm)."
-    if not shutil.which("qemu-img"):
+    if not qemu("qemu-img"):
         return "Virtual machines need qemu-img (part of QEMU)."
     return None
 
@@ -71,7 +84,7 @@ def create(name, iso, disk_gb=40, ram_gb=4, cpus=2):
         raise RuntimeError("That ISO file isn't there.")
     vid = secrets.token_hex(4)
     os.makedirs(folder(vid))
-    r = subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", os.path.join(folder(vid), "disk.qcow2"),
+    r = subprocess.run([qemu("qemu-img") or "qemu-img", "create", "-q", "-f", "qcow2", os.path.join(folder(vid), "disk.qcow2"),
                         f"{int(disk_gb)}G"], capture_output=True, text=True)
     if r.returncode != 0:
         shutil.rmtree(folder(vid), ignore_errors=True)
@@ -180,7 +193,7 @@ class Running:
             port = _free_port(protocol.PORT + 1)
             chan = _free_port(protocol.CHANNEL_PORT + 1)
             store.save(os.path.join(base, "running.json"), {"port": port, "channel_port": chan, "pid": os.getpid()})
-            self.node = subprocess.Popen([sys.executable, _entry(), "--daemon"], env=env_for(self.vid),
+            self.node = subprocess.Popen(osdep.command("--daemon"), env=env_for(self.vid),
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                          stderr=open(os.path.join(base, "service.log"), "w"))
             self.started = time.time()
@@ -195,17 +208,25 @@ class Running:
                          f"sink_properties=device.description=\"{desc}\"")
             if mod:
                 self.modules.append(mod)
-        argv = ["qemu-system-x86_64", "-name", cfg["name"], "-m", f"{int(float(cfg.get('ram_gb', 4)) * 1024)}",
+        if osdep.WINDOWS:
+            audio = "dsound,id=snd0"  # (its sound plays here)
+            qmp = f"tcp:127.0.0.1:{_free_port(4450)},server=on,wait=off"
+        else:
+            audio = (f"pa,id=snd0,out.name={sink},in.name={source}.monitor" if len(self.modules) == 2
+                     else "none,id=snd0")  # (no PipeWire/Pulse: it runs without sound)
+            qmp = f"unix:{os.path.join(base, 'qmp.sock')},server=on,wait=off"
+        argv = [qemu() or "qemu-system-x86_64", "-name", cfg["name"], "-m", f"{int(float(cfg.get('ram_gb', 4)) * 1024)}",
                 "-smp", str(int(cfg.get("cpus", 2))), "-drive", f"file={os.path.join(base, 'disk.qcow2')},if=virtio",
                 "-device", "virtio-net-pci,netdev=n0", "-netdev", "user,id=n0",
                 "-vga", "virtio", "-usb", "-device", "usb-tablet",
-                "-audiodev", f"pa,id=snd0,out.name={sink},in.name={source}.monitor" if len(self.modules) == 2
-                else "none,id=snd0",  # (no PipeWire/Pulse: it runs without sound)
+                "-audiodev", audio,
                 "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0",
                 "-vnc", f"127.0.0.1:{vnc - 5900}",
-                "-qmp", f"unix:{os.path.join(base, 'qmp.sock')},server=on,wait=off"]
+                "-qmp", qmp]
         if kvm():
             argv += ["-enable-kvm", "-cpu", "host"]
+        elif osdep.WINDOWS:
+            argv += ["-accel", "whpx,kernel-irqchip=off", "-accel", "tcg"]  # (Windows' own, when it's on)
         if cfg.get("iso"):
             argv += ["-cdrom", cfg["iso"], "-boot", "order=cd,once=d"]
         argv += ["-display", "none"]  # (its window is `server-link --vm-window ID`: closing that keeps it on)
@@ -213,7 +234,7 @@ class Running:
                                      stderr=open(os.path.join(base, "qemu.log"), "w"))
         store.save(os.path.join(base, "running.json"), {"vnc": vnc, "port": port, "channel_port": chan,
                                                         "sink": sink, "source": source, "pid": self.qemu.pid})
-        self.node = subprocess.Popen([sys.executable, _entry(), "--daemon"], env=env_for(self.vid),
+        self.node = subprocess.Popen(osdep.command("--daemon"), env=env_for(self.vid),
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=open(os.path.join(base, "service.log"), "w"))
         self.started = time.time()
@@ -249,12 +270,6 @@ class Running:
             pass
 
 
-def _entry():
-    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    for p in (os.path.join(here, "server-link"), "/usr/bin/server-link"):
-        if os.path.exists(p):
-            return p
-    return "server-link"
 
 
 
@@ -362,7 +377,7 @@ def join(vid, code=None):
     os.makedirs(vm_state, exist_ok=True)
     if os.path.exists(peers.found_path()):
         shutil.copy(peers.found_path(), os.path.join(vm_state, os.path.basename(peers.found_path())))
-    r = subprocess.run([sys.executable, _entry(), "join", code, "--host", f"{host[0]}:{host[1]}"],
+    r = subprocess.run(osdep.command("join", code, "--host", f"{host[0]}:{host[1]}"),
                        env=env_for(vid), capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip() or "Couldn't join.")

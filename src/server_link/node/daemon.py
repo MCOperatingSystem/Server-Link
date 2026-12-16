@@ -18,8 +18,6 @@ this machine says so, and keeps the plan the same everywhere."""
 import http.server
 import json
 import os
-import sys
-import shutil
 import signal
 import socketserver
 import ssl
@@ -27,7 +25,7 @@ import subprocess
 import threading
 import time
 
-from .. import crypto, discovery, paths, protocol, store
+from .. import crypto, discovery, osdep, paths, protocol, store
 from . import channels, peers, state
 
 
@@ -353,12 +351,7 @@ def sync_plans():
 
 
 def notify(title, text):
-    if shutil.which("notify-send"):
-        try:
-            subprocess.Popen(["notify-send", "--app-name=Server Link", "--icon=mail-message-new", title, text[:300]],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
+    osdep.notify(title, text[:300], icon="mail-message-new")
 
 
 def notify_waiting(node):
@@ -369,14 +362,9 @@ def notify_waiting(node):
     if waiting == node.notified:
         return
     node.notified = waiting
-    if waiting and shutil.which("notify-send"):
-        try:
-            subprocess.Popen(["notify-send", "--app-name=Server Link", "--icon=network-server",
-                              "Server Link: the admin suggests a setup",
-                              "Open Server Link → This computer to look at it, then take it or say no."],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
+    if waiting:
+        osdep.notify("Server Link: the admin suggests a setup",
+                     "Open Server Link → This computer to look at it, then take it or say no.")
 
 
 def bind(node, host="0.0.0.0", port=protocol.PORT):
@@ -469,7 +457,11 @@ def main(host="0.0.0.0", announce=None):
                 print("Server Link: updated, restarting", flush=True)
                 media.stop()
                 vms.stop()
-                os.execv(sys.executable, [sys.executable, os.path.abspath(sys.argv[0]), "--daemon"])
+                argv = osdep.command("--daemon")
+                if osdep.WINDOWS:  # (no exec there: start the new one, then go)
+                    subprocess.Popen(argv)
+                    os._exit(0)
+                os.execv(argv[0], argv)
             try:
                 step(node, announcer, builtins, media)
                 vms.sync()

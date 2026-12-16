@@ -427,11 +427,10 @@ class InputHere:
 
     def feed(self, block, who):
         import subprocess
-        import sys
-        from ..media.runner import _entry
+        from .. import osdep
         for line in self.lines.take(block, who):
             if self.proc is None or self.proc.poll() is not None:
-                self.proc = subprocess.Popen([sys.executable, _entry(), "--input-here"],
+                self.proc = subprocess.Popen(osdep.command("--input-here"),
                                              stdin=subprocess.PIPE, start_new_session=True)
             try:
                 self.proc.stdin.write(line.strip() + b"\n")

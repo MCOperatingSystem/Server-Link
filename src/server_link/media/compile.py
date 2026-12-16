@@ -44,12 +44,14 @@ class Job:
         self.windows = False   # (shows a window: needs the person's screen)
         self.controls = []     # (port, width, height, input channel or None, title, nth opening): control windows
         self.taps = []         # (port, node id): what ffmpeg writes there goes to that text/files node
+        self.players = []      # ports: raw sound for a player (speakers on Windows)
 
     def key(self):
         """Same key = the same run (ports aside)."""
         data = {"argv": [a if "127.0.0.1:" not in a else "tcp" for a in self.argv],
                 "feeds": [f[1] for f in self.feeds], "sends": [s[1] for s in self.sends],
-                "controls": [c[1:] for c in self.controls], "taps": [t[1] for t in self.taps]}
+                "controls": [c[1:] for c in self.controls], "taps": [t[1] for t in self.taps],
+                "players": len(self.players)}
         return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -321,6 +323,12 @@ def _build(members, nodes, into, live, channels, memo, problems):
             outputs.append(["-map", f"[e{nid}]", "-f", "rawvideo", f"tcp://127.0.0.1:{port}?listen=1"])
             job.controls.append((port, w, h, props.get("_input"), props.get("#title") or "Server Link",
                                  props.get("#again") or "0"))
+            job.windows = True
+            continue
+        if sink.get("to") == "player":
+            port = free_port()
+            outputs.append(["-map", labels[0][1]] + sink["args"] + [f"tcp://127.0.0.1:{port}?listen=1"])
+            job.players.append(port)
             job.windows = True
             continue
         if sink.get("to") == "flow":

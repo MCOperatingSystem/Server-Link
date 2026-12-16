@@ -3,7 +3,6 @@
 files to anyone in the network (`server-link --messenger`, or the Messenger tab)."""
 
 import os
-import sys
 import time
 
 from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
@@ -12,6 +11,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QIn
                              QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea, QToolButton,
                              QVBoxLayout, QWidget)
 
+from .. import osdep
 from ..node import channels as chans
 from ..node import messenger, state
 from ..qt import STYLE, background
@@ -352,7 +352,7 @@ def main(argv):
 
     def open_server_link():
         import subprocess
-        subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0])], start_new_session=True)
+        subprocess.Popen(osdep.command(), start_new_session=True)
     w = Messenger(open_server_link)
     w.setWindowTitle("MCOS Messenger")
     w.setWindowIcon(QIcon.fromTheme("internet-chat"))

@@ -5,12 +5,12 @@ and mouse & keyboard are nodes there). Its window is like sitting at it."""
 
 import os
 import subprocess
-import sys
 import time
 
 from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
                              QInputDialog, QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
+from .. import osdep
 from ..node import state
 from ..qt import background
 from ..vm import machines
@@ -19,7 +19,7 @@ APP_NAME = "Server Link"
 
 
 def _start(args, env=None):
-    subprocess.Popen([sys.executable, machines._entry(), *args], env=env or dict(os.environ),
+    subprocess.Popen(osdep.command(*args), env=env or dict(os.environ),
                      start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

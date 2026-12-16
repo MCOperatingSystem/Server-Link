@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What differs between Linux and Windows: starting Server Link's own helpers,
+notifications, the clipboard, running a command."""
+
+import os
+import shutil
+import subprocess
+import sys
+
+WINDOWS = sys.platform == "win32"
+LINUX = sys.platform.startswith("linux")
+FROZEN = bool(getattr(sys, "frozen", False))  # (the Windows build: one program, no Python next to it)
+
+
+def entry():
+    """The server-link script (when run from Python)."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for p in (os.path.join(here, "server-link"), "/usr/bin/server-link"):
+        if os.path.exists(p):
+            return p
+    return "server-link"
+
+
+def command(*args):
+    """The command line that runs Server Link itself with these arguments."""
+    if FROZEN:
+        exe = sys.executable
+        gui = os.path.join(os.path.dirname(exe), "Server Link.exe")
+        if WINDOWS and os.path.exists(gui) and not (args and args[0] not in _QUIET):
+            exe = gui  # (no console window for the background parts)
+        return [exe, *args]
+    return [sys.executable, entry(), *args]
+
+
+# what runs without a console window on Windows (everything but the command line)
+_QUIET = {"--daemon", "--control-window", "--messenger", "--vm-window", "--vm-screen", "--input-here", "--screencast"}
+
+
+def hide_consoles():
+    """Windows: programs Server Link starts (ffmpeg…) don't open console windows."""
+    if not WINDOWS:
+        return
+    flag = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    original = subprocess.Popen.__init__
+
+    def init(self, *a, **kw):
+        if not kw.get("creationflags"):
+            kw["creationflags"] = flag
+        kw.pop("start_new_session", None)
+        return original(self, *a, **kw)
+    subprocess.Popen.__init__ = init
+
+
+def bundled_tools():
+    """Windows build: ffmpeg and friends come with it, in the tools folder next to it."""
+    if FROZEN:
+        tools = os.path.join(os.path.dirname(sys.executable), "tools")
+        if os.path.isdir(tools) and tools not in os.environ.get("PATH", ""):
+            os.environ["PATH"] = tools + os.pathsep + os.environ.get("PATH", "")
+
+
+def _powershell(script, env=None, timeout=20):
+    exe = shutil.which("powershell") or "powershell"
+    return subprocess.run([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+                          env=dict(os.environ, **(env or {})), capture_output=True, text=True, timeout=timeout)
+
+
+_TOAST = r"""
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$x = $t.GetElementsByTagName('text')
+$x.Item(0).AppendChild($t.CreateTextNode($env:SL_TITLE)) > $null
+$x.Item(1).AppendChild($t.CreateTextNode($env:SL_TEXT)) > $null
+$id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show([Windows.UI.Notifications.ToastNotification]::new($t))
+"""
+
+
+def can_notify():
+    return WINDOWS or bool(shutil.which("notify-send"))
+
+
+def notify(title, text, app="Server Link", icon="network-server", wait=False):
+    """A desktop notification. False when this computer can't show one."""
+    try:
+        if WINDOWS:
+            env = {"SL_TITLE": title[:200], "SL_TEXT": text[:500]}
+            if wait:
+                return _powershell(_TOAST, env).returncode == 0
+            subprocess.Popen([shutil.which("powershell") or "powershell", "-NoProfile", "-NonInteractive",
+                              "-Command", _TOAST], env=dict(os.environ, **env),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        if not shutil.which("notify-send"):
+            return False
+        argv = ["notify-send", f"--app-name={app}", f"--icon={icon}", title, text[:1000]]
+        if wait:
+            return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+        subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def clipboard_tools():
+    """(copy argv, paste argv) or None."""
+    if WINDOWS:
+        return "windows", "windows"
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+        return ["wl-copy"], ["wl-paste", "-n"]
+    if shutil.which("xclip"):
+        return ["xclip", "-selection", "clipboard"], ["xclip", "-o", "-selection", "clipboard"]
+    return None
+
+
+def clipboard_set(text):
+    tools = clipboard_tools()
+    if not tools:
+        raise RuntimeError("The clipboard needs wl-clipboard (Wayland) or xclip (X11).")
+    if WINDOWS:
+        r = _powershell("Set-Clipboard -Value $env:SL_CLIP", {"SL_CLIP": text})
+        if r.returncode:
+            raise RuntimeError("Couldn't put it on the clipboard.")
+        return
+    subprocess.run(tools[0], input=text.encode(), timeout=10, check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def clipboard_get():
+    tools = clipboard_tools()
+    if not tools:
+        raise RuntimeError("The clipboard needs wl-clipboard (Wayland) or xclip (X11).")
+    if WINDOWS:
+        r = _powershell("[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw")
+        return (r.stdout or "").rstrip("\r\n")
+    r = subprocess.run(tools[1], capture_output=True, timeout=10)
+    return r.stdout.decode(errors="replace") if r.returncode == 0 else ""
+
+
+def shell(cmd, arg=None):
+    """argv that runs a command line the way the person typed it (arg: one extra argument)."""
+    if WINDOWS:
+        line = cmd if arg is None else f'{cmd} "{arg.replace(chr(34), chr(39))}"'
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", line]
+    if arg is None:
+        return ["sh", "-c", cmd]
+    return ["sh", "-c", cmd + ' "$1"', "sh", arg]

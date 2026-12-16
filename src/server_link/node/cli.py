@@ -4,7 +4,7 @@
 import sys
 import time
 
-from .. import protocol
+from .. import osdep, protocol
 from . import admin, peers, state
 
 
@@ -86,7 +86,7 @@ def _vm(rest):
         if sub == "window":
             import os
             import subprocess
-            subprocess.Popen([sys.executable, machines._entry(), "--vm-window", vid], start_new_session=True,
+            subprocess.Popen(osdep.command("--vm-window", vid), start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ))
             return 0
     except RuntimeError as e:
