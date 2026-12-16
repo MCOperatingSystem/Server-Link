@@ -185,6 +185,8 @@ class PhoneTest(unittest.TestCase):
         self.assertGreaterEqual(self.status()["plan"]["version"], before)
 
         # the admin takes the phone out: it leaves
+        wait(lambda: any(c.get("name") == "Chores" for c in me.state("state.network()['plan']['channels']").values()),
+             timeout=40)
         me.py(f"from server_link.node import admin; admin.remove({phone.device!r})")
         phone.next(lambda e: e.get("event") == "left", 40)
 

@@ -81,6 +81,9 @@ class AdminsTest(unittest.TestCase):
             sigs = {m.state("state.network()['signature']") for m in self.all}
             return len(sigs) == 1
         wait(same, timeout=40)
+        # (one right after the other: hers was made on top of mine, so both are there)
+        names = {c.get("name") for c in self.plan(dad)["channels"].values()}
+        self.assertTrue({"From me", "From her"} <= names, names)
 
         # taking admin away: a new code, her keys go, her later plans aren't taken
         kept_key = sister.state("state.network()['ca_key']")

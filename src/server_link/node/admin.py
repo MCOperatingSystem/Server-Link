@@ -22,8 +22,46 @@ def _net():
     return net
 
 
+def catch_up(net=None):
+    """With more than one admin: first takes a newer plan another admin may have made a
+    moment ago, so this change is made on top of theirs instead of one of them being lost."""
+    import threading
+    from . import peers
+    net = net or state.network()
+    me = state.identity()["device"]
+    others = [d for d in state.admins(net["plan"]) if d != me and d in peers.found(max_age=600)]
+    if not others:
+        return net
+    got = {}
+
+    def ask(did):
+        try:
+            got[did] = peers.call(did, "GET", "/net/state", timeout=2)
+        except peers.PeerError:
+            pass
+    threads = [threading.Thread(target=ask, args=(d,), daemon=True) for d in others]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(3)
+    mine = state.plan_order(net["plan"], net.get("signature", ""))
+    for did, st in sorted(got.items(), key=lambda kv: state.order_of(kv[1]), reverse=True):
+        if state.order_of(st) > mine:
+            try:
+                data = peers.call(did, "GET", "/net/plan", timeout=3)
+            except peers.PeerError:
+                continue
+            if state.adopt(data.get("plan") or {}, data.get("signature") or ""):
+                break
+    return state.network() or net
+
+
 def _change(fn):
     net = _net()
+    if net["plan"].get("admins_grant"):
+        net = catch_up(net)
+        if not state.is_admin(net):
+            raise AdminError("Only the network's admins can change that.")
     plan = json.loads(json.dumps(net["plan"]))
     result = fn(plan)
     state.sign_plan(net, plan)
