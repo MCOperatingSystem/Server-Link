@@ -153,9 +153,10 @@ def video_encoder():
         return _encoder
     tries = [("h264_nvenc", ["-preset", "p1", "-tune", "ll"]),
              ("h264_qsv", ["-preset", "veryfast"]),
-             ("libx264", ["-preset", "veryfast", "-tune", "zerolatency"])]
+             ("libx264", ["-preset", "veryfast", "-tune", "zerolatency"]),
+             ("libopenh264", [])]  # (Fedora's own ffmpeg has this one, not x264)
     for name, extra in tries:
-        if name != "libx264" and os.environ.get("SERVER_LINK_SOFTWARE_VIDEO"):
+        if name.endswith(("nvenc", "qsv")) and os.environ.get("SERVER_LINK_SOFTWARE_VIDEO"):
             continue
         r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
                             "testsrc2=s=256x144:d=0.2", "-c:v", name, *extra, "-f", "null", "-"],

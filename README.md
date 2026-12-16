@@ -1,70 +1,67 @@
 # Server Link
 
-Use a home server on the same network from your other computers. Two apps, one repository:
+Connect the computers, servers and phones at home. One person makes the network (the
+**admin**); the others join it with its **network code**.
 
-| Package | Install it on | What it does |
+- **Channels** go between machines: **text**, **files**, **live video** and **live audio**,
+  one way or both ways, as many as you like (several audio channels to one PC, for example).
+  The admin makes them.
+- **Inside each machine** there's a node setup (like Audio Nodes) that decides what the
+  channels are plugged into: a chat, a folder, the camera, the screen, the microphone, the
+  speakers, a virtual camera or microphone for other apps, a recorder, and sound and video
+  effects. Nothing arrives or leaves that isn't wired there.
+- **The person at the machine decides.** The admin can look inside every machine and
+  *suggest* a setup. A server takes it by itself; a computer with auto-accept on takes it
+  at once (and its person can change it after); otherwise the person looks at it and takes
+  it or says no. **Locks** keep parts of a setup away from every suggestion, like
+  "never change what sends live video" for the webcam.
+- **Encrypted end to end**: every network has its own key (on the admin's machine). It
+  signs a certificate for each machine that joins with the code; machines only talk to
+  each other over TLS 1.3 with those certificates, and the admin signs every change to the
+  network. The code itself never crosses the network.
+- Video goes at up to **4K**, on the graphics card's encoder where there is one.
+
+download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the MCOS Store)
+
+## Packages
+
+| Package | Install it on | |
 | --- | --- | --- |
-| **server-link-server** (Server Link Server) | the home server | Shares this computer: its AI models (Local AI), its Minecraft servers (MC OS Server) and folders you pick (a network drive). |
-| **server-link** (Server Link) | the computers you use | Finds the home servers on the network, pairs with them, and uses what they share. |
+| **server-link** | every machine | the app and its background service |
+| **server-link-server** | servers, next to server-link | marks the machine as a server: the admin decides its setup, not whoever is at its screen |
 
-Any number of home servers can be on one network; each shows up by its own name.
+Each comes as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and an Arch package. Needs
+ffmpeg. Optional: `pactl` / PipeWire (microphones, speakers, app sound), python-dbus-next and
+GStreamer's PipeWire plugin (screen sharing on Wayland), v4l2loopback (virtual camera).
 
-## Using it
+## The nodes inside a machine
 
-1. On the server: install **Server Link Server** from the MCOS Store, open it and tick
-   **Share this computer with my other computers**.
-2. On your computer: install **Server Link** and open it. The server shows up by itself.
-   Press **Connect**.
-3. On the server press **Pair a device**. Type the code it shows on your computer. Done.
+Inputs: microphone, app audio, audio file, test tone, camera, screen, video file, picture.
+Outputs: speakers or Server Link's virtual microphone, virtual camera, preview window,
+recorder, save sound. Sound: volume, auto loudness, compressor, limiter, ducking, noise
+suppression, click removal, noise gate, filter, equalizer, pitch shift, stereo/pan, echo,
+reverb, chorus, distortion, bitcrusher, robot voice, mix, delay, switch, splitter. Video:
+crop, resize, picture-in-picture, multi-view, green screen, picture overlay, blur, flip &
+rotate, colour grading, colour mixer, clock, live subtitles, video delay. Also: chat,
+folder, on/off, on/off timer, note.
 
-Then, in Server Link:
+## For apps and scripts
 
-- **AI models**: tick **Run Local AI on this server**. Local AI on your computer then runs its
-  models on the server's graphics card (and picks models that fit the server).
-- **Minecraft servers**: see the server's Minecraft servers, start or stop them, and
-  **Copy address** to paste in Minecraft (Multiplayer → Add Server).
-- **Shared folders**: **Open the shared folders** opens them in the file manager. They're also
-  in its sidebar under the server's name. By default the server shares a folder named
-  `Shared` in its home folder; add more in Server Link Server.
+The background service lets this machine's own programs plug into channels on
+`127.0.0.1:47850`: send one JSON line `{"token": …, "channel": ID, "dir": "send"|"receive"}`
+(the token is in `~/.local/state/server-link/local-token`), get `{"ok": true}` back, then
+the connection is the channel. Text is one `{"text": …}` per line; files are a
+`{"file": NAME, "size": BYTES}` line and then the bytes. It only flows when the channel's
+end is wired to something in this machine's setup. An AI on one machine can talk to an AI
+on another this way, over a text channel.
 
-A server without a screen: `server-link-server on` switches sharing on, `server-link-server pair`
-prints a pairing code, `server-link-server status` shows what it shares and with whom.
-
-## Safety
-
-- Only paired computers can use a server. Pairing needs the code shown on the server's
-  own screen (10 letters and numbers, works once, for 10 minutes, 5 wrong tries).
-- Everything goes over HTTPS with the server's own certificate. The code never crosses the
-  network: both sides prove they know it with an HMAC over the certificate's fingerprint, so
-  another device in the middle can't pair or pretend to be the server. After pairing, a
-  computer only talks to the certificate it paired with.
-- Shared folders: nothing outside them can be reached, also not through links.
-- Remove a computer any time in Server Link Server (**Remove**), or **Forget this server** on
-  the computer.
-
-## How it works
-
-- The server runs `server-link-server.service`, a systemd **user** service (so it shares the
-  same Minecraft servers and AI models as its user), on TCP port 47820, and announces itself
-  with mDNS (`_server-link._tcp`). "Keep sharing after a restart" turns on systemd lingering.
-  The package lets port 47820-47839 and mDNS through firewalld or ufw when one is on.
-- Each computer runs `server-link-agent.service` (user service, on at login). It forwards
-  `127.0.0.1:11436` to the chosen server's AI (Local AI reads `~/.config/server-link/local-ai.json`)
-  and `127.0.0.1:47830` and up to each server's shared folders (WebDAV), and follows the
-  servers when their address changes.
-- Minecraft servers are MC OS Server's own `mcos-server@ID` user services; the AI is Local AI's
-  own Ollama (`127.0.0.1:11435` on the server), started by the service when needed.
-
-API of the server (HTTPS, `Authorization: Bearer TOKEN` except the first two):
-`GET /api/hello`, `POST /api/pair`, `GET /api/info`, `GET /api/minecraft`,
-`POST /api/minecraft/ID/start|stop`, `POST /api/forget`, `/ai/…` (Ollama's API), `/files/…` (WebDAV).
+`server-link --help` lists the commands (create, join, channel, suggest, setup, lock,
+accept, send…), handy for servers without a screen.
 
 ## Building
 
-Every merge to `main` releases both packages as `.rpm`, `.deb` and Arch packages
-(`.github/workflows/build.yml`). Locally: `packaging/debian/build-deb.sh VERSION`, or
-`MCOS_SYSTEM=pacman MCOS_VERSION=0.1.0 MCOS_OUT=out packaging/mcos-build.sh`.
-Tests: `python3 -m unittest discover -s tests`.
+`packaging/mcos-build.sh` (used by the MCOS Store's Build from source) or
+`.github/workflows/build.yml`. Tests: `python3 -m unittest discover -s tests` (three
+machines on one computer, with real ffmpeg video and sound between them).
 
-Run from the source: `src/server-link`, `src/server-link-agent`, `src/server-link-server`
-(needs PyQt6, python zeroconf, openssl).
+Licence: GNU GPL v3 or later, see LICENSE.

@@ -1,6 +1,6 @@
-# Tests Server Link and builds its two packages (server-link for the computers you use,
-# server-link-server for the home server), each as .rpm (MC OS, Fedora), .deb (Debian,
-# Ubuntu) and Arch package. Every merge to main publishes all six as a new release by itself: the newest
+# Tests Server Link and builds its two packages (server-link for every machine, and
+# server-link-server, which marks a machine as a server run by the network's admin),
+# each as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and Arch package. Every merge to main publishes all six as a new release by itself: the newest
 # release's version with its last number raised (v0.1.0 -> v0.1.1). To start a bigger
 # version, make that release on GitHub's Releases page (e.g. v0.2.0); the packages are
 # added to it. The MCOS Store lists both apps from these releases (see mcos-store.json).
@@ -44,6 +44,19 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
 
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pyqt6 python3-zeroconf python3-cryptography ffmpeg libegl1 libxkbcommon0
+      - name: Test
+        # three machines on this one computer: joining, channels, setups, suggestions, locks,
+        # chat, files, and 4K video + sound through ffmpeg; every sound and video node runs
+        run: python3 -m unittest discover -s tests -v
+
   rpm:
     needs: version
     runs-on: ubuntu-latest
@@ -54,15 +67,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tools
-        run: dnf -y install rpm-build rpmdevtools desktop-file-utils systemd-rpm-macros python3 python3-pyqt6 python3-zeroconf openssl mesa-libEGL libxkbcommon
+        run: dnf -y install rpm-build rpmdevtools desktop-file-utils systemd-rpm-macros python3 python3-pyqt6 python3-zeroconf python3-cryptography python3-pyflakes ffmpeg-free mesa-libEGL libxkbcommon
       - name: Test
         run: |
           bash -n packaging/install.sh packaging/debian/build-deb.sh packaging/mcos-build.sh data/open-firewall
           python3 -c "import json; json.load(open('mcos-build.json')); json.load(open('mcos-store.json'))"
-          python3 -m py_compile src/server-link src/server-link-agent src/server-link-server src/server_link/*.py src/server_link/*/*.py
-          python3 -m unittest discover -s tests -v
-          # every module loads (the windows too)
-          cd src && QT_QPA_PLATFORM=offscreen python3 -c "import server_link.client.app, server_link.server.window"
+          python3 -m pyflakes src/server-link src/server_link tests
+          # every module loads (the window too)
+          cd src && QT_QPA_PLATFORM=offscreen python3 -c "import server_link.ui.app, server_link.media.screencast"
       - name: Build the .rpm
         run: |
           version=${{ needs.version.outputs.version }}
@@ -120,7 +132,7 @@ jobs:
 
   release:
     if: github.event_name == 'push'
-    needs: [version, rpm, arch, deb]
+    needs: [version, test, rpm, arch, deb]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
