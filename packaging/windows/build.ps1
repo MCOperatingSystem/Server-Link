@@ -21,22 +21,25 @@ $tools = New-Item -ItemType Directory -Force "$app\tools"
 $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
 $got = $false
 for ($try = 1; $try -le 4 -and -not $got; $try++) {
+  $urls = @()
   try {
     $rels = Invoke-RestMethod -Headers $headers "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases?per_page=10"
-    $urls = @()
     foreach ($rel in $rels) {
-      $urls += $rel.assets | Where-Object { $_.name -match '^ffmpeg-(master|n[0-9.]+)-latest-win64-gpl(-[0-9.]+)?\.zip$' } |
-        Sort-Object { if ($_.name -match '^ffmpeg-master') { 0 } else { 1 } } | ForEach-Object { $_.browser_download_url }
-    }
-    foreach ($u in $urls) {
-      try {
-        Write-Host "ffmpeg from $u"
-        Invoke-WebRequest $u -OutFile ffmpeg.zip
-        $got = $true
-        break
-      } catch { Write-Warning "Couldn't get $u : $_" }
+      Write-Host "ffmpeg release $($rel.tag_name): $(@($rel.assets).Count) files"
+      # (in "latest": ffmpeg-master-latest-win64-gpl.zip; in the dated ones: ffmpeg-N-...-win64-gpl.zip)
+      $urls += $rel.assets | Where-Object { $_.name -match '^ffmpeg-.*-win64-gpl(-[0-9.]+)?\.zip$' } |
+        Sort-Object { if ($_.name -match '^ffmpeg-(master|N-)') { 0 } else { 1 } } | ForEach-Object { $_.browser_download_url }
     }
   } catch { Write-Warning "Couldn't list ffmpeg builds: $_" }
+  $urls += "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"  # (another well-known Windows build)
+  foreach ($u in $urls) {
+    try {
+      Write-Host "ffmpeg from $u"
+      Invoke-WebRequest $u -OutFile ffmpeg.zip
+      $got = $true
+      break
+    } catch { Write-Warning "Couldn't get $u : $_" }
+  }
   if (-not $got) { Start-Sleep -Seconds (30 * $try) }
 }
 if (-not $got) { throw "No ffmpeg build for Windows could be downloaded." }
