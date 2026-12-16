@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Talking to the other machines of the network: over TLS where both sides show the
+certificate the network's admin signed, and the other side must be the machine meant."""
+
+import http.client
+import json
+import os
+import secrets
+import time
+
+from .. import crypto, paths, protocol, store
+from . import state
+
+
+class PeerError(Exception):
+    """Shown to the person as it is."""
+
+
+def found_path():
+    return os.path.join(paths.state(), "found.json")
+
+
+def remember_found(found):
+    """found: {device: {"name", "addresses", "port", "net", ...}} from the network."""
+    old = store.load(found_path(), {})
+    now = time.time()
+    for did, f in found.items():
+        old[did] = dict(f, seen=now)
+    try:
+        store.save(found_path(), old)
+    except OSError:
+        pass
+
+
+def found(max_age=None):
+    data = store.load(found_path(), {})
+    if max_age:
+        data = {k: v for k, v in data.items() if time.time() - v.get("seen", 0) < max_age}
+    return data
+
+
+class Connection(http.client.HTTPSConnection):
+    def __init__(self, host, port, context, expect=None, timeout=15, connect_timeout=3):
+        super().__init__(host, port, timeout=timeout, context=context)
+        self.expect = expect
+        self.connect_timeout = connect_timeout
+        self.fingerprint = None
+
+    def connect(self):
+        wait, self.timeout = self.timeout, min(self.timeout, self.connect_timeout)
+        try:
+            super().connect()
+        finally:
+            self.timeout = wait
+        self.sock.settimeout(wait)
+        self.fingerprint = crypto.fingerprint_der(self.sock.getpeercert(binary_form=True))
+        if self.expect and crypto.peer_device(self.sock) != self.expect:
+            self.sock.close()
+            raise PeerError("Another machine of the network answered at that address.")
+
+
+_good = {}  # device -> (host, port) that answered last
+
+
+def _context():
+    net = state.network()
+    if not net:
+        raise PeerError("This computer isn't in a network.")
+    return crypto.member_context(state.tls_folder(), net["cert"], state.identity()["key"], net["ca"])
+
+
+def name_of(device):
+    net = state.network() or {}
+    return ((net.get("plan") or {}).get("members", {}).get(device) or {}).get("name") or "That machine"
+
+
+def targets(device):
+    out = []
+    f = found().get(device)
+    if f:
+        out += [(a, int(f.get("port") or protocol.PORT)) for a in f.get("addresses") or []]
+    good = _good.get(device)
+    if good in out:
+        out.remove(good)
+    if good:
+        out.insert(0, good)
+    return list(dict.fromkeys(out))
+
+
+def open_request(device, method, path, body=None, headers=None, timeout=15, chunked=False):
+    """(connection, response) of a request to another member: the caller reads and closes both."""
+    ctx = _context()
+    last = None
+    for host, port in targets(device):
+        conn = Connection(host, port, ctx, expect=device, timeout=timeout)
+        try:
+            conn.request(method, path, body=body, headers=headers or {}, encode_chunked=chunked)
+            r = conn.getresponse()
+            _good[device] = (host, port)
+            return conn, r
+        except (OSError, PeerError, http.client.HTTPException) as e:
+            last = e
+            conn.close()
+    name = name_of(device)
+    if isinstance(last, PeerError):
+        raise PeerError(str(last))
+    raise PeerError(f"{name} can't be reached right now. Check that it's switched on and on this network.")
+
+
+def _error_text(raw, fallback):
+    try:
+        return json.loads(raw).get("error") or fallback
+    except (ValueError, AttributeError):
+        return fallback
+
+
+def call(device, method, path, data=None, timeout=15):
+    body = json.dumps(data).encode() if data is not None else None
+    conn, r = open_request(device, method, path, body,
+                           {"Content-Type": "application/json"} if body else None, timeout)
+    try:
+        raw = r.read()
+    finally:
+        conn.close()
+    if r.status >= 400:
+        raise PeerError(_error_text(raw, f"{name_of(device)} answered with an error ({r.status})."))
+    try:
+        return json.loads(raw) if raw else {}
+    except ValueError as e:
+        raise PeerError("The answer was garbled. Try again.") from e
+
+
+# ------------------------------------------------------------------ joining
+
+def join(host, port, code, name=None):
+    """Joins the network whose admin is at host:port with its network code."""
+    code = protocol.normalize_code(code)
+    if not protocol.code_ok(code):
+        raise PeerError(f"The network code is {protocol.CODE_LENGTH} letters and numbers, like "
+                        f"{protocol.format_code('K7QM2XPA9D')}. The admin finds it in Server Link.")
+    if state.network():
+        raise PeerError("This computer is already in a network. Leave it first.")
+    ident = state.identity()
+    pub = crypto.public_pem(crypto.load_key(ident["key"]))
+    nonce = secrets.token_hex(16)
+    conn = Connection(host, port, crypto.open_context())
+    try:
+        conn.connect()
+        fp = conn.fingerprint
+        body = json.dumps({"name": name or state.nice_hostname(), "kind": state.kind(), "public_key": pub,
+                           "nonce": nonce, "proof": protocol.join_proof(code, fp, nonce, pub)})
+        conn.request("POST", "/net/join", body=body, headers={"Content-Type": "application/json"})
+        r = conn.getresponse()
+        raw = r.read()
+    except OSError as e:
+        raise PeerError("The network's admin computer didn't answer. It has to be switched on for "
+                        "someone to join.") from e
+    finally:
+        conn.close()
+    if r.status != 200:
+        raise PeerError(_error_text(raw, "The admin's computer said no. Try again."))
+    try:
+        answer = json.loads(raw)
+    except ValueError as e:
+        raise PeerError("The answer was garbled. Try again.") from e
+    cert = answer.get("cert") or ""
+    if not cert or not protocol.same(answer.get("proof", ""), protocol.admin_proof(code, fp, nonce, cert)):
+        raise PeerError("The computer that answered isn't the network's admin. Nothing was joined.")
+    net = {"ca": answer["ca"], "cert": cert, "plan": answer["plan"], "signature": answer["signature"]}
+    if not state.plan_ok(net, net["plan"], net["signature"]):
+        raise PeerError("The network's plan wasn't signed right. Nothing was joined.")
+    state.save_network(net)
+    return net["plan"]["network"]["name"]

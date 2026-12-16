@@ -10,18 +10,20 @@ and the code never crosses the network. 5 wrong codes lock joining for 10 minute
 
 import hashlib
 import hmac
+import os
 import re
 import secrets
 
 APP = "server-link"
-PORT = 47820                         # each machine's HTTPS port (the next free one if taken)
+PORT = int(os.environ.get("SERVER_LINK_PORT") or 47820)  # each machine's HTTPS port (next free if taken)
 SERVICE_TYPE = "_server-link._tcp.local."
 CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"   # no 0/O or 1/I mix-ups
 CODE_LENGTH = 10
 CODE_TRIES = 5
 LOCK_MINUTES = 10
-AI_PORT = 11436                      # on each machine: Local AI's models on another machine
-FILES_FIRST_PORT = 47840             # on each machine: other machines' folders (WebDAV)
+# on each machine, only for its own apps (127.0.0.1):
+AI_PORT = int(os.environ.get("SERVER_LINK_AI_PORT") or 11436)            # Local AI on another machine
+FILES_FIRST_PORT = int(os.environ.get("SERVER_LINK_FILES_PORT") or 47840)  # other machines' folders (WebDAV)
 
 # What one machine can let another use. "options" are the admin's choices on each wire.
 SERVICES = {

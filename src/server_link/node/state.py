@@ -41,7 +41,7 @@ def tls_folder():
 
 
 def nice_hostname():
-    name = socket.gethostname().split(".")[0] or "Computer"
+    name = os.environ.get("SERVER_LINK_NAME") or socket.gethostname().split(".")[0] or "Computer"
     return name[:1].upper() + name[1:]
 
 
@@ -216,6 +216,28 @@ def link_state(link_id, link, s=None, a=None, me=None):
     if mine and mine.get("hash") == link_hash(link):
         return mine["state"]
     return "approved" if s["auto_accept"] else "waiting"
+
+
+def record_auto():
+    """Wires this machine took by itself (auto-accept) are written down as approved, so
+    turning auto-accept off later doesn't take back what was already allowed."""
+    net = network()
+    if not net:
+        return
+    s = settings()
+    if not s["auto_accept"]:
+        return
+    a, me, changed = approvals(), identity()["device"], False
+    for lid, link in net["plan"]["links"].items():
+        if link.get("to") == me and link_state(lid, link, s, a, me) == "approved":
+            if (a.get(lid) or {}).get("hash") != link_hash(link):
+                a[lid] = {"hash": link_hash(link), "state": "approved", "time": time.time(), "auto": True}
+                changed = True
+    for lid in [k for k in a if k not in net["plan"]["links"]]:
+        a.pop(lid)
+        changed = True
+    if changed:
+        store.save(_p("approvals.json"), a)
 
 
 def my_states():

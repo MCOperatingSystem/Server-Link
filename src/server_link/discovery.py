@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Finding home servers on the network with mDNS (zeroconf, the same thing printers use),
-so nobody has to know an address. Every server announces its id, name and port; any
-number of servers can be on one network."""
+"""Finding the other machines on the local network with mDNS (zeroconf, the same thing
+printers use), so nobody has to know an address. Every machine announces its device id,
+name, kind, port and the network it's in (and whether it's that network's admin)."""
 
 import socket
 import threading
@@ -44,8 +44,8 @@ def _instance(server_id):
 class Announcer:
     """Tells the network that this computer is a home server."""
 
-    def __init__(self, server_id, name, port, version):
-        self.server_id, self.name, self.port, self.version = server_id, name, port, version
+    def __init__(self, device, props, port):
+        self.server_id, self.props, self.port = device, dict(props), port
         self.zc = None
         self.info = None
         self.addresses = []
@@ -53,7 +53,7 @@ class Announcer:
     def _info(self):
         return ServiceInfo(protocol.SERVICE_TYPE, _instance(self.server_id),
                            addresses=[socket.inet_aton(a) for a in self.addresses], port=self.port,
-                           properties={"id": self.server_id, "name": self.name[:200], "v": self.version},
+                           properties={k: str(v)[:200] for k, v in dict(self.props, id=self.server_id).items()},
                            server=f"server-link-{self.server_id[:12]}.local.")
 
     def start(self):
@@ -65,15 +65,15 @@ class Announcer:
         self.zc.register_service(self.info, allow_name_change=True)
         return True
 
-    def update(self, name=None):
-        """New name, or the network changed (new address): announce again."""
+    def update(self, props=None):
+        """New name or network, or the network changed (new address): announce again."""
         if not self.zc:
             return
         addresses = lan_addresses()
-        name = name or self.name
-        if name == self.name and addresses == self.addresses:
+        props = dict(props) if props is not None else self.props
+        if props == self.props and addresses == self.addresses:
             return
-        self.name = name
+        self.props = props
         self.addresses = addresses
         old, self.info = self.info, self._info()
         try:
@@ -92,8 +92,8 @@ class Announcer:
 
 
 class Browser:
-    """Keeps a list of the home servers on the network. on_change(servers) is called
-    (from another thread) with {id: {"name", "addresses", "port", "version"}}."""
+    """Keeps a list of the machines on the network. on_change(machines) is called (from
+    another thread) with {device: {"name", "addresses", "port", "net", "kind", ...}}."""
 
     def __init__(self, on_change=lambda servers: None):
         self.on_change = on_change
@@ -128,8 +128,8 @@ class Browser:
         sid = props.get("id")
         if not sid:
             return
-        entry = {"name": props.get("name") or sid, "addresses": info.parsed_addresses(IPVersion.V4Only),
-                 "port": info.port, "version": props.get("v", "")}
+        entry = dict(props, name=props.get("name") or sid, addresses=info.parsed_addresses(IPVersion.V4Only),
+                     port=info.port)
         with self.lock:
             self.names[name] = sid
             self.servers[sid] = entry
