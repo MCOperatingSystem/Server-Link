@@ -57,8 +57,10 @@ double-click empty space to add, Delete to remove, Ctrl+A picks all, Ctrl+L tidi
   ffmpeg along. Virtual machines need QEMU for Windows installed; the virtual camera and
   app sound aren't on Windows.
 - **Android**: `server-link-VERSION.apk` from the release. Join with the network code; the
-  phone gets text and file channels, MCOS Messenger and notifications (no live video or
-  sound yet). Make sure the phone is on the same Wi-Fi as the others.
+  phone gets text and file channels, MCOS Messenger and notifications, and live video and
+  sound: tap a live channel to watch or listen, or to send the phone's camera or microphone
+  (only while that screen is open; hold the phone sideways for the camera). Make sure the
+  phone is on the same Wi-Fi as the others.
 
 ## Packages
 

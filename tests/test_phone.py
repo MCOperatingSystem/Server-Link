@@ -2,7 +2,8 @@
 """The phone's Server Link (android/core, Kotlin) in a real network with two computers
 running the Python service: it joins with the code, checks and passes on the signed plan
 (also with a second admin), is in MCOS Messenger, takes and sends text and files both
-ways, and leaves when the admin takes it out. Needs the core built:
+ways, sends and takes live video and sound (MPEG-TS with H.264 / Opus, as ffmpeg makes it),
+and leaves when the admin takes it out. Needs the core built:
 gradle -p android -PcoreOnly :core:fatJar (skipped otherwise)."""
 
 import json
@@ -65,10 +66,10 @@ class Phone:
             self.seen.append(e)
         raise AssertionError(f"waited too long; saw {self.seen[-5:]}")
 
-    def do(self, line, timeout=30):
+    def do(self, line, timeout=30, want=None):
         self.proc.stdin.write(line + "\n")
         self.proc.stdin.flush()
-        return self.next(lambda e: "ok" in e or "error" in e or "plan" in e, timeout)
+        return self.next(lambda e: (want in e) if want else ("ok" in e or "error" in e or "plan" in e), timeout)
 
     def stop(self):
         if self.proc:
@@ -155,10 +156,47 @@ class PhoneTest(unittest.TestCase):
         ev = phone.next(lambda e: e.get("event") == "message" and e["message"].get("file"), 30)
         self.assertEqual(os.path.getsize(ev["message"]["file"]), 200000)
 
+        # live video from the computer to the phone, live sound from the phone to the computer
+        vid = me.cli("channel", "video", "P-Me", "Phone", "name=Cam").stdout.strip()
+        aud = me.cli("channel", "audio", "Phone", "P-Me", "name=Mic").stdout.strip()
+        wait(lambda: vid in self.status()["channels"] and aud in self.status()["channels"], timeout=40)
+        got_video = os.path.join(TMP, "phone-got.ts")
+        self.assertTrue(phone.do(f"live-recv {vid} {got_video}").get("ok"))
+        heard = os.path.join(me.home, "Heard")
+        me.write("live.json", {"nodes": {
+            "pic": {"type": "picture", "x": 0, "y": 0, "props": {"size": "720"}},
+            "o": {"type": "channel-out", "x": 0, "y": 0, "props": {"channel": vid}},
+            "i": {"type": "channel-in", "x": 0, "y": 0, "props": {"channel": aud}},
+            "s": {"type": "save", "x": 0, "y": 0, "props": {"folder": heard, "format": "wav"}}},
+            "links": [["pic", "o", 0, 0], ["i", "s", 0, 0]]})
+        me.cli("setup", os.path.join(me.home, "live.json"))
+        phone.next(lambda e: e.get("event") == "live" and e.get("video", 0) > 30, 60)
+        probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                "stream=codec_name,height", "-of", "csv=p=0", got_video], capture_output=True, text=True)
+        self.assertEqual(probe.stdout.strip().split("\n")[0], "h264,720")
+        tone = os.path.join(TMP, "tone.ts")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "6",
+                        "-c:a", "libopus", "-b:a", "64k", "-ac", "1", "-f", "mpegts", tone], check=True)
+
+        def sent():
+            return phone.do(f"live-send {aud} {tone}").get("ok")
+        wait(sent, timeout=40)
+
+        def saved():
+            files = [os.path.join(heard, f) for f in os.listdir(heard)] if os.path.isdir(heard) else []
+            return files and os.path.getsize(files[0]) > 50000 and files[0]
+        wait(saved, timeout=60)
+        wav = saved()
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", wav],
+                               capture_output=True, text=True)
+        self.assertEqual(probe.stdout.strip(), "audio")
+        me.write("none.json", {"nodes": {}, "links": []})
+        me.cli("setup", os.path.join(me.home, "none.json"))
+
         # her computer is off: the phone's message waits, and goes once it's back
         to_sis = self.status()["contacts"][sister.device]["text"]
         sister.stop()
-        self.assertEqual(phone.do(f"send {to_sis} see you later").get("how"), "waiting")
+        self.assertEqual(phone.do(f"send {to_sis} see you later", want="how").get("how"), "waiting")
         sister.start()
 
         def arrived():

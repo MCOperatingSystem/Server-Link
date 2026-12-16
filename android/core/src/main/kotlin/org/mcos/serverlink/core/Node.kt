@@ -332,7 +332,7 @@ class Node(val dir: File, val events: Events = Events()) {
         if (!ch[direction].asBool()) return "That channel only goes the other way."
         if (ch["other"].asStr().isEmpty()) return "This channel isn't connected to another machine yet (the admin connects it)."
         if (who != null && who != ch["other"]) return "That machine isn't on this channel."
-        if (ch["type"] !in listOf("text", "files")) return "A phone takes text and files (not live video, sound or mouse & keyboard yet)."
+        if (ch["type"] !in listOf("text", "files", "video", "audio")) return "A phone doesn't take mouse & keyboard channels."
         return null
     }
 
@@ -654,11 +654,45 @@ class Node(val dir: File, val events: Events = Events()) {
         if (!head.headers["upgrade"].equals("server-link-channel", true))
             return Http.respond(out, 400, mapOf("error" to "A channel needs \"Upgrade: server-link-channel\"."))
         whyNot(cid, "receive", who)?.let { return Http.respond(out, 409, mapOf("error" to it)) }
+        if (myChannels()[cid]!!["type"] in listOf("video", "audio") && synchronized(live) { live[cid] } == null)
+            return Http.respond(out, 409, mapOf("error" to "Nothing on that phone is showing or playing this channel right now."))
         out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: server-link-channel\r\nConnection: Upgrade\r\n\r\n".toByteArray())
         out.flush()
         sock.soTimeout = 0
         val type = myChannels()[cid]!!["type"]
-        if (type == "text") receiveText(cid, who, inp) else receiveFiles(cid, who, inp)
+        when (type) {
+            "text" -> receiveText(cid, who, inp)
+            "files" -> receiveFiles(cid, who, inp)
+            else -> {
+                val sink = synchronized(live) { live[cid] } ?: return
+                try { sink(inp) } catch (e: Exception) { }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ live video and sound
+    // A live channel only flows while something on the phone shows or plays it (the app's
+    // live screen): what arrives goes to that, as MPEG-TS (H.264 video / Opus sound).
+    private val live = HashMap<String, (InputStream) -> Unit>()
+
+    /** Starts taking what arrives on live channel CID (null stops it). */
+    fun liveSink(cid: String, sink: ((InputStream) -> Unit)?) = synchronized(live) {
+        if (sink == null) live.remove(cid) else live[cid] = sink
+    }
+
+    /** A stream into live channel CID (to write MPEG-TS into); close it to stop. */
+    fun openLive(cid: String): OutputStream {
+        whyNot(cid, "send")?.let { throw PeerError(it) }
+        val ch = myChannels()[cid]!!
+        if (ch["type"] !in listOf("video", "audio")) throw PeerError("That isn't a live channel.")
+        val s = openStream(ch["other"].asStr(), cid)
+        s.tcpNoDelay = true
+        return java.io.BufferedOutputStream(s.outputStream, 64 * 1024).let { b ->
+            object : java.io.FilterOutputStream(b) {
+                override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, len)
+                override fun close() { try { super.close() } finally { s.close() } }
+            }
+        }
     }
 
     private fun readLine(inp: InputStream, max: Int = 1 shl 20): String? {

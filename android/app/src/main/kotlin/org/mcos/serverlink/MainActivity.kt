@@ -167,10 +167,18 @@ class MainActivity : Activity() {
         }
         for ((cid, ch) in chans) {
             val other = node.nameOf(ch["other"].asStr())
-            val kind = if (ch["type"] == "text") "Text" else if (ch["type"] == "files") "Files" else "Live ${ch["type"]} (not on phones yet)"
+            val type = ch["type"]
+            val kind = when (type) { "text" -> "Text"; "files" -> "Files"; "video" -> "Live video"; "audio" -> "Live sound"; else -> "Mouse & keyboard" }
             val label = (ch["name"] as? String)?.ifEmpty { null } ?: kind
-            out.add("$label · ${if (ch["other"].asStr().isEmpty()) "not connected yet" else other}" to {
-                startActivity(Intent(this, ChatActivity::class.java).putExtra("channel", cid))
+            val way = when { ch["send"] == true && ch["receive"] == true -> "with"; ch["send"] == true -> "to"; else -> "from" }
+            val extra = if (type == "video" || type == "audio") "  (live: tap to open)" else if (type == "input") "  (not on phones)" else ""
+            out.add("$label $way ${if (ch["other"].asStr().isEmpty()) "nobody yet" else other}$extra" to {
+                when (type) {
+                    "video", "audio" -> if (ch["other"].asStr().isNotEmpty())
+                        startActivity(Intent(this, LiveActivity::class.java).putExtra("channel", cid))
+                    "text", "files" -> startActivity(Intent(this, ChatActivity::class.java).putExtra("channel", cid))
+                    else -> {}
+                }
             })
         }
         entries = out

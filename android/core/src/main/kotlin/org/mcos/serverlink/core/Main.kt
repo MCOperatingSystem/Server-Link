@@ -49,6 +49,34 @@ fun main(args: Array<String>) {
                         "sync" -> { node.syncPlans(); say("ok" to true) }
                         "leave" -> { node.leave(); say("ok" to true) }
                         "status" -> say("plan" to node.plan(), "channels" to node.myChannels(), "contacts" to node.contacts())
+                        "live-recv" -> {  // live-recv CHANNEL FILE: keeps what arrives, counts what it holds
+                            val f = File(p[2])
+                            node.liveSink(p[1]) { inp ->
+                                var v = 0; var a = 0
+                                f.outputStream().use { o ->
+                                    val tee = object : java.io.InputStream() {
+                                        override fun read() = inp.read().also { if (it >= 0) o.write(it) }
+                                        override fun read(b: ByteArray, off: Int, len: Int) = inp.read(b, off, len).also { if (it > 0) o.write(b, off, it) }
+                                    }
+                                    TsDemuxer({ _, _ -> if (++v % 30 == 1) say("event" to "live", "video" to v) },
+                                        { _, _ -> if (++a % 50 == 1) say("event" to "live", "audio" to a) }).run(tee)
+                                }
+                            }
+                            say("ok" to true)
+                        }
+                        "live-send" -> {  // live-send CHANNEL FILE.ts: sends it again through the phone's own muxer
+                            val out = node.openLive(p[1])
+                            thread(isDaemon = true) {
+                                try {
+                                    remux(File(p[2]).inputStream(), out, paced = true)
+                                } catch (e: Exception) {
+                                    say("error" to e.toString())
+                                } finally {
+                                    try { out.close() } catch (e: Exception) { }
+                                }
+                            }
+                            say("ok" to true)
+                        }
                         "quit" -> break
                     }
                 } catch (e: PeerError) {
@@ -57,6 +85,30 @@ fun main(args: Array<String>) {
             }
             node.stop()
         }
-        else -> println("Usage: DIR join CODE HOST:PORT [NAME] | DIR run [PORT]")
+        "tsremux" -> {  // tsremux IN.ts OUT.ts: through the phone's demuxer and muxer
+            File(args[3]).outputStream().use { remux(File(args[2]).inputStream(), it, paced = false) }
+        }
+        else -> println("Usage: DIR join CODE HOST:PORT [NAME] | DIR run [PORT] | DIR tsremux IN OUT")
     }
+}
+
+
+/** Reads MPEG-TS and writes it again with TsMuxer (paced: as fast as it plays). */
+fun remux(inp: java.io.InputStream, out: java.io.OutputStream, paced: Boolean) {
+    val bytes = inp.readBytes()
+    var hasVideo = false
+    var hasOpus = false
+    val probe = TsDemuxer({ _, _ -> hasVideo = true }, { _, _ -> hasOpus = true })
+    probe.run(bytes.inputStream())
+    val mux = TsMuxer(out, hasVideo, if (hasOpus) probe.opusChannels else 0)
+    val start = System.nanoTime()
+    var first = -1L
+    fun pace(pts: Long) {
+        if (!paced || pts < 0) return
+        if (first < 0) first = pts
+        val wait = (pts - first) / 1000 - (System.nanoTime() - start) / 1_000_000
+        if (wait > 0) Thread.sleep(wait)
+    }
+    TsDemuxer({ au, pts -> pace(pts); mux.video(au, pts, 5 in nalTypes(au)) }, { pkt, pts -> pace(pts); mux.opus(pkt, pts) })
+        .run(bytes.inputStream())
 }
