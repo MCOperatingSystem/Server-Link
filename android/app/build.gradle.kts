@@ -8,6 +8,12 @@ plugins {
 val keystoreFile = System.getenv("ANDROID_KEYSTORE_FILE")?.let { file(it) }?.takeIf { it.exists() }
 
 android {
+    packaging {
+        // (Bouncy Castle's jars each carry these; the app doesn't need them)
+        // (Android doesn't use a jar's META-INF/versions classes anyway)
+        resources.excludes += setOf("META-INF/versions/**", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA",
+            "META-INF/*.EC", "META-INF/LICENSE*", "META-INF/NOTICE*")
+    }
     namespace = "org.mcos.serverlink"
     compileSdk = 35
 
