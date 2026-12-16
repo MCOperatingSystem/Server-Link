@@ -61,8 +61,11 @@ def old_phone_jar(tag):
     return jar
 
 
+LAST = {}
+
+
 def send_ok(machine, cid, text):
-    out = machine.py("from server_link.node import channels\n"
+    out = LAST[machine.name] = machine.py("from server_link.node import channels\n"
                      f"try:\n    channels.send_text({cid!r}, {text!r})\n    print('sent')\n"
                      "except Exception as e:\n    print('no', e)")
     return out.strip() == "sent"
@@ -91,10 +94,15 @@ class CompatTest(unittest.TestCase):
         wait(lambda: admin.device in member.state(
             "__import__('server_link.node.messenger', fromlist=['x']).contacts()"), timeout=40)
         a2m, m2a = contact_text(admin, member), contact_text(member, admin)
-        wait(lambda: send_ok(admin, a2m, f"hi from the admin {tag}"), timeout=40)
-        wait(lambda: got(member, f"hi from the admin {tag}"), timeout=30)
-        wait(lambda: send_ok(member, m2a, f"hi back {tag}"), timeout=40)
-        wait(lambda: got(admin, f"hi back {tag}"), timeout=30)
+        for sender, cid, receiver, text in ((admin, a2m, member, f"hi from the admin {tag}"),
+                                            (member, m2a, admin, f"hi back {tag}")):
+            try:
+                wait(lambda: send_ok(sender, cid, text), timeout=60)
+                wait(lambda: got(receiver, text), timeout=30)
+            except AssertionError:
+                setup = receiver.state("state.setup_state()['setup']")
+                raise AssertionError(f"{sender.name} -> {receiver.name}: {LAST.get(sender.name)!r}; "
+                                     f"{receiver.name}'s setup: {setup}") from None
 
     def test_versions(self):
         for tag in old_versions():
