@@ -121,27 +121,47 @@ class Box(QGraphicsItem):
         return super().itemChange(change, value)
 
 
+LOOSE = 110  # (how far a wire with an end that isn't plugged in yet sticks out of its dot)
+
+
 class Wire(QGraphicsPathItem):
-    """From an output (a box's port) to an input. Arrows show the way things flow."""
+    """From an output (a box's port) to an input. Arrows show the way things flow. Either end
+    may be None (not plugged in yet): then it's a short loose end sticking out of the other dot."""
 
     def __init__(self, canvas, key, src, dst, color, label="", dashed=False, both=False):
         super().__init__()
-        self.canvas, self.key, self.src, self.dst = canvas, key, src, dst  # (box key, port key)
+        self.canvas, self.key = canvas, key
+        self.src, self.dst = src or (None, None), dst or (None, None)  # (box key, port key)
         self.color, self.label, self.dashed, self.both = QColor(color), label, dashed, both
         self.lane = 0
         self.label_pos = QPointF()
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.setZValue(1)
 
+    def loose(self):
+        """Which end isn't plugged in: "src", "dst" or None."""
+        a, b = self.canvas.boxes.get(self.src[0]), self.canvas.boxes.get(self.dst[0])
+        if a and not b:
+            return "dst"
+        if b and not a:
+            return "src"
+        return None
+
     def ends(self):
         a, b = self.canvas.boxes.get(self.src[0]), self.canvas.boxes.get(self.dst[0])
-        if not a or not b:
-            return None
-        return a.port_pos(self.src[1], True), b.port_pos(self.dst[1], False)
+        if a and b:
+            return a.port_pos(self.src[1], True), b.port_pos(self.dst[1], False)
+        if a:
+            start = a.port_pos(self.src[1], True)
+            return start, start + QPointF(LOOSE, 0)
+        if b:
+            end = b.port_pos(self.dst[1], False)
+            return end - QPointF(LOOSE, 0), end
+        return None
 
     def backwards(self):
         e = self.ends()
-        return bool(e) and e[1].x() <= e[0].x() + 40 and abs(e[1].y() - e[0].y()) <= 120
+        return bool(e) and not self.loose() and e[1].x() <= e[0].x() + 40 and abs(e[1].y() - e[0].y()) <= 120
 
     def relayout(self):
         path = QPainterPath()
@@ -149,7 +169,10 @@ class Wire(QGraphicsPathItem):
         if e:
             a, b = e
             path.moveTo(a)
-            if not self.backwards():
+            if self.loose():
+                path.lineTo(b)
+                self.label_pos = (a + b) / 2
+            elif not self.backwards():
                 dx = max(60.0, (b.x() - a.x()) / 2)
                 path.cubicTo(a + QPointF(dx, 0), b - QPointF(dx, 0), b)
                 self.label_pos = (a + b) / 2 if b.x() - a.x() < 400 else b - QPointF(120, 0)
@@ -169,10 +192,16 @@ class Wire(QGraphicsPathItem):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(self.path())
         e = self.ends()
+        loose = self.loose()
+        if e and loose:  # (an open ring where it isn't plugged in yet)
+            p.setPen(QPen(self.color, 2.5))
+            p.setBrush(QColor(20, 20, 20))
+            p.drawEllipse(e[1] if loose == "dst" else e[0], 6, 6)
         if e:
             p.setBrush(self.color)
             p.setPen(Qt.PenStyle.NoPen)
-            for end, sign in ((e[1], -1), (e[0], 1)) if self.both else ((e[1], -1),):
+            heads = ((e[1], -1), (e[0], 1)) if self.both else ((e[1], -1),)
+            for end, sign in [h for h in heads if not loose or (h[1] == -1) != (loose == "dst")]:
                 arrow = QPainterPath(end)
                 arrow.lineTo(end + QPointF(12 * sign, -6))
                 arrow.lineTo(end + QPointF(12 * sign, 6))
@@ -182,11 +211,16 @@ class Wire(QGraphicsPathItem):
             f = QFont()
             f.setPointSize(8)
             p.setFont(f)
-            rect = QRectF(self.label_pos.x() - 110, self.label_pos.y() - 22, 220, 16)
+            width = p.fontMetrics().horizontalAdvance(self.label) + 14
+            cx, top = self.label_pos.x(), self.label_pos.y() - 22
+            if e and loose:  # (next to the open ring, out of the box's way)
+                ring = e[1] if loose == "dst" else e[0]
+                cx = ring.x() + (12 + width / 2) * (1 if loose == "dst" else -1)
+                top = ring.y() - 8
+            rect = QRectF(cx - width / 2 - 4, top, width + 8, 16)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(20, 20, 20, 210))
-            width = p.fontMetrics().horizontalAdvance(self.label) + 14
-            p.drawRoundedRect(QRectF(self.label_pos.x() - width / 2, rect.y(), width, 16), 4, 4)
+            p.drawRoundedRect(QRectF(cx - width / 2, top, width, 16), 4, 4)
             p.setPen(TEXT)
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.label)
 
@@ -196,6 +230,8 @@ class Wire(QGraphicsPathItem):
         return s.createStroke(self.path())
 
     def boundingRect(self):
+        if self.loose():
+            return super().boundingRect().adjusted(-320, -30, 320, 30)
         return super().boundingRect().adjusted(-130, -30, 130, 30)
 
 
@@ -459,6 +495,16 @@ class Canvas(QGraphicsView):
                 if moving:
                     self.moving = (moving, pos)
             return
+        if isinstance(item, Wire) and self.editable and item.loose() and not ctrl:
+            e = item.ends()
+            ring = e[1] if item.loose() == "dst" else e[0]
+            if (ring - pos).manhattanLength() <= 18:  # (pulling a loose end: plug it into a box)
+                end = item.src if item.loose() == "dst" else item.dst
+                box = self.boxes.get(end[0])
+                if box:
+                    self._start_wire(box, end[1], item.loose() == "dst")
+                    self._draw_wire(pos)
+                    return
         if isinstance(item, Wire):
             if ctrl:
                 item.setSelected(not item.isSelected())

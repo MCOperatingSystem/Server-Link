@@ -28,7 +28,7 @@ import socket
 from .. import crypto, paths, protocol, store
 from . import setup as setups
 
-DEFAULT_SETTINGS = {"auto_accept": True, "messenger": True, "nas": False, "nas_folder": ""}
+DEFAULT_SETTINGS = {"auto_accept": True, "messenger": True, "nas": False, "nas_folder": "", "nas_limit_gb": 0}
 
 
 def _p(name):

@@ -16,24 +16,36 @@ except ImportError:  # the app still works with an address typed in
     AVAILABLE = False
 
 
+VIRTUAL = ("lo", "docker", "veth", "virbr", "br-", "podman", "tun", "tap", "wg", "tailscale", "zt", "vmnet",
+           "vboxnet", "virtualbox", "waydroid", "lxc", "lxd", "incus", "cni", "flannel", "kube", "vethernet",
+           "hyper-v", "vmware", "nordlynx", "proton", "utun", "ham")
+
+
+def default_address():
+    """The address this computer reaches the home network with (where the default route goes)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # (nothing is sent)
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
 def lan_addresses():
-    """This computer's IPv4 addresses on its networks (not loopback, not containers)."""
+    """This computer's IPv4 addresses on its networks (not loopback, containers, VMs or VPNs),
+    the one its default route uses first: a phone that resolves only one tries that one."""
     out = []
     if AVAILABLE:
         for adapter in ifaddr.get_adapters():
-            name = adapter.nice_name or ""
-            if name.startswith(("lo", "docker", "veth", "virbr", "br-", "podman", "tun", "wg")):
+            name = (adapter.nice_name or "").lower()
+            if name.startswith(VIRTUAL):
                 continue
             for ip in adapter.ips:
                 if isinstance(ip.ip, str) and not ip.ip.startswith(("127.", "169.254.")):
                     out.append(ip.ip)
-    if not out:
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.connect(("192.0.2.1", 9))  # (nothing is sent)
-                out.append(s.getsockname()[0])
-        except OSError:
-            pass
+    first = default_address()
+    if first and not first.startswith("127."):
+        out = [first] + [a for a in out if a != first]
     return list(dict.fromkeys(out))
 
 
@@ -53,7 +65,8 @@ class Announcer:
     def _info(self):
         return ServiceInfo(protocol.SERVICE_TYPE, _instance(self.server_id),
                            addresses=[socket.inet_aton(a) for a in self.addresses], port=self.port,
-                           properties={k: str(v)[:200] for k, v in dict(self.props, id=self.server_id).items()},
+                           properties={k: str(v)[:200] for k, v in dict(
+                               self.props, id=self.server_id, addrs=",".join(self.addresses[:6])).items()},
                            server=f"server-link-{self.server_id[:12]}.local.")
 
     def start(self):

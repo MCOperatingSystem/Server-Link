@@ -16,7 +16,6 @@ from ..node import admin, state
 from .graph import Box, Canvas, Port, Wire
 
 NEW = "+new"
-OPEN = "+open"  # (the box of channel ends that aren't connected to a machine yet)
 
 
 def channel_text(ch):
@@ -87,9 +86,11 @@ class NewChannel(QDialog):
         self.check()
 
     def check(self):
-        same = bool(self.a.currentData()) and self.a.currentData() == self.b.currentData()
-        self.error.setText("Pick two different machines (or leave an end not connected yet)." if same else "")
-        self.ok.setEnabled(not same)
+        a, b = self.a.currentData(), self.b.currentData()
+        bad = ("Pick two different machines (or leave one end not connected yet)." if a and a == b else
+               "Connect at least one end to a machine." if not a and not b else "")
+        self.error.setText(bad)
+        self.ok.setEnabled(not bad)
 
     def go_vm(self):
         self.wants_vm = True
@@ -157,39 +158,30 @@ class NetworkView(Canvas):
             box = Box(self, did, m.get("name", "?"), " · ".join(tags), ports, width=300,
                       movable=is_admin, footer=" · ".join(foot), online=bool(info.get("online")))
             self.add_box(box, m.get("x", 0), m.get("y", 0))
-        open_ports = []
         for cid, ch in chans.items():
-            if ch["a"] and ch["b"]:
-                continue
-            ends = [members.get(ch[e], {}).get("name") for e in ("a", "b") if ch[e]]
-            open_ports.append(Port(cid, f"{channel_text(ch)}" + (f" · {ends[0]}" if ends else ""),
-                                   protocol.CHANNEL_TYPES[ch["type"]]["color"],
-                                   left=not ch["b"] or bool(ch.get("both")), right=not ch["a"] or bool(ch.get("both"))))
-        if open_ports:
-            box = Box(self, OPEN, "Not connected yet", "drag a dot onto a machine to connect it", open_ports,
-                      width=300, movable=False, footer="")
-            self.add_box(box, plan.get("network", {}).get("open_x", -420), plan.get("network", {}).get("open_y", 0))
-        for cid, ch in chans.items():
-            if not ch["a"] and not ch["b"]:
-                continue  # (only its dots on the "not connected yet" box)
-            self.add_wire(Wire(self, cid, (ch["a"] or OPEN, cid), (ch["b"] or OPEN, cid),
-                               protocol.CHANNEL_TYPES[ch["type"]]["color"],
-                               label=channel_text(ch), both=bool(ch.get("both"))))
+            ends = [ch[e] if ch[e] in members else None for e in ("a", "b")]
+            if ends == [None, None]:
+                continue  # (no machine on either end: only in the channel list)
+            label = channel_text(ch) if all(ends) else ""  # (a loose end: its machine's row says it all)
+            self.add_wire(Wire(self, cid, (ends[0], cid) if ends[0] else None, (ends[1], cid) if ends[1] else None,
+                               protocol.CHANNEL_TYPES[ch["type"]]["color"], label=label, both=bool(ch.get("both"))))
         self.done(picked)
 
     def made(self, src, dst):
         if not self.editable:
             return
-        if src[0] == OPEN and dst[0] in self.plan.get("members", {}):
-            self.run(admin.set_channel, src[1], a=dst[0])
-            return
-        if dst[0] == OPEN and src[0] in self.plan.get("members", {}) and dst[1]:
-            self.run(admin.set_channel, dst[1], b=src[0])
+        members, chans = self.plan.get("members", {}), self.plan.get("channels", {})
+        if src[1] != NEW and (src[1] in chans or dst[1] in chans):  # (plugging a loose end into a machine)
+            mine, other = (src, dst) if src[1] in chans else (dst, src)
+            ch = chans[mine[1]]
+            if other[0] not in members or other[0] == mine[0]:
+                return
+            if mine[0] == ch["a"] and not ch["b"]:
+                self.run(admin.set_channel, mine[1], b=other[0])
+            elif mine[0] == ch["b"] and not ch["a"]:
+                self.run(admin.set_channel, mine[1], a=other[0])
             return
         if src[1] != NEW:
-            return
-        if dst[0] == OPEN:
-            self.new_channel(src[0], "")
             return
         a, b = src[0], dst[0]
         m = QMenu(self)

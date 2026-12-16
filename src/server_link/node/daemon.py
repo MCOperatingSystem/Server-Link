@@ -244,7 +244,13 @@ def describe(net):
     return {"device": state.identity()["device"], "version": net["plan"].get("version", 0),
             "order": list(state.plan_order(net["plan"], net.get("signature", ""))),
             "app_version": paths.version(), "kind": state.kind(), "suggestion": state.suggestion_state(net),
-            "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"]}
+            "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"], **_nas_space()}
+
+
+def _nas_space():
+    from . import nas
+    u = nas.usage() if state.settings()["nas"] else {}
+    return {"nas_used": u["used"], "nas_limit": u.get("limit") or 0} if isinstance(u.get("used"), int) else {}
 
 
 def remove_member(net, device):
@@ -356,7 +362,7 @@ def sync_plans():
                     return
                 continue
             from . import nas
-            nas.seen(did, got.get("nas"))
+            nas.seen(did, got.get("nas"), got.get("nas_used"), got.get("nas_limit"))
             theirs = state.order_of(got)
             cur = state.network()
             mine = state.plan_order(cur["plan"], cur.get("signature", "")) if cur else (0, 0, "")

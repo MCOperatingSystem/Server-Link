@@ -121,8 +121,27 @@ class Node(val dir: File, val events: Events = Events()) {
 
     // ------------------------------------------------------------------ joining and leaving
 
+    private class Unreachable(val where: String, why: String) : Exception(why)
+
+    /** Joins through the first of the admin's addresses that answers (a computer can have
+     * several: Wi-Fi, cable, a VM's or VPN's network). Returns the network's name. */
+    fun joinAny(targets: List<Pair<String, Int>>, codeTyped: String): String {
+        val tried = mutableListOf<String>()
+        for ((host, port) in targets.distinct()) {
+            try {
+                return joinAt(host, port, codeTyped)
+            } catch (e: Unreachable) {
+                tried.add("${e.where} (${e.message})")
+            }
+        }
+        throw PeerError("The network's admin didn't answer. Its computer has to be switched on (or, on a phone, " +
+            "Server Link open) and on the same Wi-Fi as this phone. Tried: ${tried.joinToString("; ").ifEmpty { "no address" }}")
+    }
+
     /** Joins the network whose admin is at host:port. Returns the network's name. */
-    fun join(host: String, port: Int, codeTyped: String): String {
+    fun join(host: String, port: Int, codeTyped: String): String = joinAny(listOf(host to port), codeTyped)
+
+    private fun joinAt(host: String, port: Int, codeTyped: String): String {
         val code = codeTyped.uppercase().filter { it.isLetterOrDigit() }
         if (code.length != 10 || code.any { it !in "23456789ABCDEFGHJKLMNPQRSTUVWXYZ" })
             throw PeerError("The network code is 10 letters and numbers, like K7QM2-XPA9D. The admin finds it in Server Link.")
@@ -145,7 +164,14 @@ class Node(val dir: File, val events: Events = Events()) {
                 Triple(r.status, r.body, fp)
             }
         } catch (e: java.io.IOException) {
-            throw PeerError("The network's admin didn't answer. Its computer has to be switched on (or, on a phone, Server Link open) for someone to join.")
+            val why = when (e) {
+                is java.net.SocketTimeoutException -> "no answer"
+                is java.net.ConnectException -> "refused or blocked"
+                is java.net.NoRouteToHostException -> "not reachable from here"
+                is javax.net.ssl.SSLException -> "encryption failed: ${e.message}"
+                else -> e.message ?: e.javaClass.simpleName
+            }
+            throw Unreachable("$host:$port", why)
         }
         if (status != 200) throw PeerError(errorText(raw, "The admin's computer said no. Try again."))
         val answer = try { Json.obj(String(raw)) } catch (e: Exception) { throw PeerError("The answer was garbled. Try again.") }
