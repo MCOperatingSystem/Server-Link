@@ -293,7 +293,8 @@ class NetworkTest(unittest.TestCase):
         # removing her takes her out of the network
         me.py("from server_link.node import admin; admin.remove(%r)" % sister.device)
         wait(lambda: sister.state("state.network() is None"))
-        self.assertNotIn(cam, me.state("state.network()['plan']['channels']"))
+        # her channel ends stay, not connected yet, for another machine
+        self.assertEqual(me.state("state.network()['plan']['channels']")[cam]["a"], "")
 
 
 class SetupTest(unittest.TestCase):
