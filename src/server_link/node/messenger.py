@@ -55,8 +55,11 @@ def wanted_changes(plan):
             have[(pair, ch["type"])] = cid
     add = []
     if on_for_network(plan):
+        spare = {d for d, m in plan.get("members", {}).items() if m.get("spare")}
         for i, a in enumerate(members):
             for b in members[i + 1:]:
+                if a in spare and b in spare:
+                    continue  # (two free places: nobody to talk to)
                 for kind in ("text", "files"):
                     if ((a, b), kind) not in have:
                         add.append((kind, a, b))
@@ -68,7 +71,6 @@ def admin_sync():
     net = state.network()
     if not net or not state.is_admin(net):
         return False
-    import secrets
     from . import admin
     if "messenger" not in net["plan"].get("network", {}):
         # (older versions read a plan without it as "off": written once, so every version agrees)
@@ -77,16 +79,20 @@ def admin_sync():
     add, remove = wanted_changes(net["plan"])
     if not add and not remove:
         return False
-
-    def fn(plan):
-        for cid in remove:
-            plan.get("channels", {}).pop(cid, None)
-        for kind, a, b in add:
-            plan.setdefault("channels", {})[secrets.token_hex(5)] = {
-                "type": kind, "a": a, "b": b, "both": True, "name": TEXT if kind == "text" else FILES,
-                "messenger": True}
-    admin._change(fn)
+    admin._change(apply)
     return True
+
+
+def apply(plan):
+    """Messenger's channels as they should be, in a plan being changed."""
+    import secrets
+    add, remove = wanted_changes(plan)
+    for cid in remove:
+        plan.get("channels", {}).pop(cid, None)
+    for kind, a, b in add:
+        plan.setdefault("channels", {})[secrets.token_hex(5)] = {
+            "type": kind, "a": a, "b": b, "both": True, "name": TEXT if kind == "text" else FILES,
+            "messenger": True}
 
 
 def set_ai_contact(device, on):
@@ -115,10 +121,11 @@ def contacts(net=None):
     if not net:
         return {}
     out = {}
-    members = net["plan"].get("members", {})
+    from . import spares
+    members = spares.shown(net["plan"])  # (free places nobody took aren't contacts)
     renames = store.load(os.path.join(paths.config(), "contacts.json"), {})
     for cid, ch in state.my_channels(net).items():
-        if not ch.get("messenger"):
+        if not ch.get("messenger") or ch["other"] not in members:
             continue
         c = out.setdefault(ch["other"], {"name": renames.get(ch["other"]) or
                                          members.get(ch["other"], {}).get("name", "?"),

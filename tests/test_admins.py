@@ -38,10 +38,10 @@ class AdminsTest(unittest.TestCase):
         code = me.cli("create", "Home").stdout.rsplit(" ", 1)[1].strip()
         sister.cli("join", code, "--host", f"127.0.0.1:{me.port}")
         dad.cli("join", code, "--host", f"127.0.0.1:{me.port}")
-        wait(lambda: all(len(self.plan(m)["members"]) == 3 for m in self.all), timeout=30)
+        wait(lambda: all(len([x for x in self.plan(m)["members"].values() if not x.get("spare")]) == 3 for m in self.all), timeout=30)
 
         # every member's key ends up in the plan
-        wait(lambda: all(m.get("key") for m in self.plan(dad)["members"].values()), timeout=30)
+        wait(lambda: all(m.get("key") for m in self.plan(dad)["members"].values() if not m.get("spare")), timeout=30)
 
         # only the creator makes admins
         r = sister.cli("admin", "add", "A-Dad", ok=False)

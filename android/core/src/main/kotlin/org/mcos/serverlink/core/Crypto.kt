@@ -89,6 +89,13 @@ object Crypto {
     fun joinProof(code: String, fingerprint: String, nonce: String, publicPem: String) =
         hmac(code, "join", fingerprint, nonce, sha256hex(publicPem.toByteArray()))
 
+    /** Asking to join without the code: the number both screens show (like protocol.ask_check). */
+    fun askCheck(fingerprint: String, nonce: String, publicPem: String): String {
+        val h = sha256hex("server-link-ask|$fingerprint|$nonce|${sha256hex(publicPem.toByteArray())}".toByteArray())
+        val n = java.lang.Long.parseLong(h.substring(0, 8), 16) % 1000000
+        return "%03d %03d".format(n / 1000, n % 1000)
+    }
+
     fun adminProof(code: String, fingerprint: String, nonce: String, certPem: String) =
         hmac(code, "admin", fingerprint, nonce, sha256hex(certPem.toByteArray()))
 

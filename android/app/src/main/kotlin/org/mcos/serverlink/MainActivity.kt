@@ -41,8 +41,14 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
+        intent?.getStringExtra("slot")?.let { if (it != app.current) app.switchTo(it); intent.removeExtra("slot") }
         app.listen(refresh)
         shownJoined = null
         show()
@@ -126,13 +132,13 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
         val message = text("", muted = true)
-        var picked: List<Pair<String, Int>>? = null
-        fun join(targets: List<Pair<String, Int>>) {
+        var picked: List<Triple<String, Int, Boolean>>? = null
+        fun join(targets: List<Triple<String, Int, Boolean>>) {
             message.text = "Joining…"
             app.node.name = name.text.toString()
             val slot = app.current
             app.background({
-                app.node.joinAny(targets, code.text.toString())
+                app.node.joinOrTake(targets, code.text.toString())
                 app.alreadyIn(slot)?.let { other ->
                     try { app.nodeOf(slot).leave() } catch (e: Exception) {}
                     throw Exception("This phone is already in \"$other\".")
@@ -150,12 +156,15 @@ class MainActivity : Activity() {
         d.onChange = {
             runOnUiThread {
                 nets.removeAllViews()
-                val admins = d.seen.values.filter { it.third["admin"] == "1" }
-                if (admins.isEmpty()) nets.add(none)
-                for (entry in admins) {
+                // every network seen: through its admin, or (its admin's computer off) any of its machines
+                val byNet = d.seen.values.filter { !it.third["net"].isNullOrEmpty() }.groupBy { it.third["net"]!! }
+                if (byNet.isEmpty()) nets.add(none)
+                for ((_, all) in byNet) {
+                    val entry = all.firstOrNull { it.third["admin"] == "1" } ?: all.first()
                     val (host, _, props) = entry
-                    nets.add(button("${props["netname"] ?: "A network"}  (on ${props["name"] ?: host})") {
-                        picked = targetsOf(entry)
+                    val via = if (props["admin"] == "1") "on ${props["name"] ?: host}" else "admin off; ${props["name"] ?: host} lets you in"
+                    nets.add(button("${props["netname"] ?: "A network"}  ($via)") {
+                        picked = all.flatMap { targetsOf(it) }
                         if (code.text.isBlank()) message.text = "Now type its code above, then Join." else join(picked!!)
                     })
                 }
@@ -166,10 +175,51 @@ class MainActivity : Activity() {
         col.add(address)
         col.add(button("Join") {
             val typed = address.text.toString().trim()
-            val target = if (typed.isNotEmpty()) listOf(typed.substringBefore(':') to (typed.substringAfter(':', "").toIntOrNull() ?: Node.PORT))
-                else picked ?: d.seen.values.filter { it.third["admin"] == "1" }.flatMap { targetsOf(it) }.ifEmpty { null }
-            if (target == null) message.text = "No network found on this Wi-Fi yet. Is the admin's computer on? Or type its address."
+            val target = if (typed.isNotEmpty()) listOf(Triple(typed.substringBefore(':'), typed.substringAfter(':', "").toIntOrNull() ?: Node.PORT, true))
+                else picked ?: d.seen.values.filter { !it.third["net"].isNullOrEmpty() }.flatMap { targetsOf(it) }.ifEmpty { null }
+            if (target == null) message.text = "No network found on this Wi-Fi yet. Is one of its computers on? Or type the admin's address."
             else join(target)
+        })
+        var asking: Map<String, String>? = null
+        col.add(button("No code? Ask the admin to let this phone in") {
+            if (asking != null) return@button
+            val typed = address.text.toString().trim()
+            val target = (if (typed.isNotEmpty()) listOf(typed.substringBefore(':') to (typed.substringAfter(':', "").toIntOrNull() ?: Node.PORT))
+                else (picked ?: d.seen.values.flatMap { targetsOf(it) }).filter { it.third }.map { it.first to it.second }).ifEmpty { null }
+            if (target == null) {
+                message.text = "Asking needs the admin's computer (or phone) to be on. With the code, any computer of the network lets you in."
+                return@button
+            }
+            message.text = "Asking…"
+            val slot = app.current
+            val nameNow = name.text.toString()
+            Thread {
+                try {
+                    val a = app.nodeOf(slot).askAny(target, nameNow)
+                    asking = a
+                    runOnUiThread {
+                        message.text = "Asked ${a["admin"]?.ifEmpty { null } ?: "the admin"}. Their screen shows a number: check it's ${a["check"]}.\nWaiting for their answer… (keep this open, up to 15 minutes)"
+                    }
+                    val end = System.currentTimeMillis() + 15 * 60_000L
+                    while (System.currentTimeMillis() < end && !isFinishing) {
+                        val joined = app.nodeOf(slot).askResult(a)
+                        if (joined != null) {
+                            app.alreadyIn(slot)?.let { other ->
+                                try { app.nodeOf(slot).leave() } catch (e: Exception) {}
+                                throw Exception("This phone is already in \"$other\".")
+                            }
+                            runOnUiThread { LinkService.start(this); show() }
+                            return@Thread
+                        }
+                        Thread.sleep(2000)
+                    }
+                    runOnUiThread { message.text = "Nobody answered. Ask again." }
+                } catch (e: Exception) {
+                    runOnUiThread { message.text = e.message ?: e.toString() }
+                } finally {
+                    asking = null
+                }
+            }.start()
         })
         col.add(message)
         col.add(text("No network yet?", bold = true))
@@ -191,10 +241,10 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(col) })
     }
 
-    /** Every address a found machine has, the one it named first first. */
-    private fun targetsOf(e: Triple<String, Int, Map<String, String>>): List<Pair<String, Int>> =
+    /** Every address a found machine has, the one it named first first, and whether it's an admin. */
+    private fun targetsOf(e: Triple<String, Int, Map<String, String>>): List<Triple<String, Int, Boolean>> =
         (listOf(e.first) + (e.third["addrs"] ?: "").split(",")).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-            .map { it to e.second }
+            .map { Triple(it, e.second, e.third["admin"] == "1") }
 
     // ------------------------------------------------------------------ in a network
 
@@ -245,6 +295,7 @@ class MainActivity : Activity() {
         entries = out
         list?.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, out.map { it.first })
         manage?.visibility = if (node.isAdmin()) android.view.View.VISIBLE else android.view.View.GONE
+        if (node.isAdmin()) promptAsks(node)
         val code = node.code()
         status?.text = when {
             node.isAdmin() && node.plan()["members"].asMap().size < 2 ->
@@ -254,6 +305,22 @@ class MainActivity : Activity() {
             out.isEmpty() -> "Getting the contacts…"
             else -> "This phone is \"${node.plan()["members"].asMap()[node.device].asMap()["name"].asStr(node.name)}\" in the network."
         }
+    }
+
+    private val prompted = HashSet<String>()
+
+    /** Machines asking to join without the code: "Allow it?" once each. */
+    private fun promptAsks(node: Node) {
+        val (rid, a) = node.waitingAsks().entries.firstOrNull { it.key !in prompted }?.let { it.key to it.value } ?: return
+        prompted.add(rid)
+        AlertDialog.Builder(this).setTitle("${a["name"].asStr("A machine")} wants to join")
+            .setMessage("Allow it only if its screen shows the number ${a["check"].asStr()}.")
+            .setPositiveButton("Allow") { _, _ ->
+                app.background({ node.answerAsk(rid, true) }) { error -> if (error != null) status?.text = error; show() }
+            }
+            .setNegativeButton("Say no") { _, _ -> app.background({ node.answerAsk(rid, false) }) { show() } }
+            .setOnDismissListener { show() }
+            .show()
     }
 
     /** A phone can be in several networks: which one the screens show, or one more. */

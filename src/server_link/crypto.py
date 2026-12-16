@@ -219,3 +219,13 @@ def peer_device(sslsock):
             if k == "commonName":
                 return v
     return None
+
+
+def cert_device(cert_pem):
+    """The device id a certificate is for (its common name), or ""."""
+    try:
+        from cryptography.x509.oid import NameOID
+        names = load_cert(cert_pem).subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+        return names[0].value if names else ""
+    except (ValueError, TypeError):
+        return ""

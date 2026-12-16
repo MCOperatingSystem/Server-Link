@@ -67,9 +67,11 @@ def _change(fn, catch=True):
         _caught[0] = time.time()
         if not state.is_admin(net):
             raise AdminError("Only the network's admins can change that.")
-    plan = json.loads(json.dumps(net["plan"]))
-    result = fn(plan)
-    state.sign_plan(net, plan)
+    with state.plan_lock():
+        net = _net()
+        plan = json.loads(json.dumps(net["plan"]))
+        result = fn(plan)
+        state.sign_plan(net, plan)
     return result
 
 

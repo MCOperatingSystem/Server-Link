@@ -47,6 +47,13 @@ admins.
 - **MCOS Messenger** (in the app, or `server-link --messenger`): chats like a phone
   messenger over the text and file channels. Contacts are the machines' names; rename
   them for yourself only.
+- **Joining**: with the code, through *any* machine of the network that's on, even when
+  every admin's computer is off (a computer admin keeps a few sealed "free places" in the
+  network; the code opens one, and the admin's computer names it when it's back). Without
+  the code: *No code? Ask the admin to let you in*; every admin that's on gets an *Allow /
+  Say no* question, and both screens show the same 6-digit check to compare. From the command
+  line: `server-link ask`, `server-link asks`, `server-link allow NAME`, `server-link deny NAME`.
+  Versions before 0.0.14 show the free places as machines named "Free place".
 - **Remote desktop to servers** on the home network: the admin's *Remote desktop* button.
 - **Servers can show up as several machines** (*Another machine on this computer*, in the More machines tab), each with its
   own channels and setup, without a VM.

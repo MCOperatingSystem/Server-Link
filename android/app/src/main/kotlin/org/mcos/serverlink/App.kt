@@ -69,6 +69,7 @@ class App : Application() {
                 changed()
             }
             override fun changed() = this@App.changed()
+            override fun asked(name: String, check: String) = askedToJoin(slot, name, check)
             override fun left(why: String) {
                 leftWhy = why
                 if (slot.isNotEmpty()) forget(slot)
@@ -142,6 +143,26 @@ class App : Application() {
             .build()
         try {
             getSystemService(NotificationManager::class.java).notify(who.hashCode(), n)
+        } catch (e: SecurityException) {
+        }
+    }
+
+    /** Someone asks to join a network this phone is an admin of: a notification that opens the question. */
+    private fun askedToJoin(slot: String, name: String, check: String) {
+        val open = Intent(this, MainActivity::class.java).putExtra("slot", slot)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pi = PendingIntent.getActivity(this, ("ask" + slot).hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val text = "$name asks to join \"${networkName(slot)}\". Tap to allow it or say no (its number: $check)."
+        val n = Notification.Builder(this, CH_MESSAGES)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Someone wants to join")
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        try {
+            getSystemService(NotificationManager::class.java).notify(("ask" + slot).hashCode(), n)
         } catch (e: SecurityException) {
         }
     }

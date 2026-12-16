@@ -7,6 +7,8 @@ channels are plugged into (the inside setup).
   server-link                      the window
   server-link create NAME          make a network (this computer is its admin)
   server-link join CODE [--host ADDRESS[:PORT]]   join with the network code
+  server-link ask [--host ADDRESS[:PORT]]   ask the admin to let this computer in (no code)
+  server-link asks | allow NAME | deny NAME   (admin) machines asking to join
   server-link status               the network, its machines and channels
   server-link code [--new]         the network code (admin)
   server-link channel KIND FROM TO [both=yes] [name=NAME]   (admin) KIND: text files video audio input

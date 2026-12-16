@@ -5,6 +5,8 @@ It answers the other machines of the network on one port (47820, TLS 1.3 where b
 sides show a certificate the network's admin signed):
   GET  /net/hello                    who this is (anyone on the local network may ask)
   POST /net/join                     a machine joins with the network code (admin only)
+  POST /net/ask, /net/ask/answer     a machine asks to join without the code; an admin allows it
+  POST /net/spare                    the network's free places, locked with the code (any member)
   -- members only --
   GET  /net/plan, POST /net/plan     the plan signed by the admin (passed on by everyone)
   GET  /net/state                    this machine's version and what it did with suggestions
@@ -110,6 +112,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                   device=state.identity()["device"]))
             if path == "/net/join" and method == "POST":
                 return self.join()
+            if path == "/net/ask" and method == "POST":
+                return self.ask()
+            if path == "/net/spare" and method == "POST":
+                _drain(self)
+                from . import spares
+                cur = state.network()
+                if not cur:
+                    return self.error(409, "This machine isn't in a network.")
+                recent = peers.found(max_age=600)
+                free = [sp for sp in spares.spares_of(cur["plan"]) if sp.get("device") not in recent
+                        and not spares.claimed_name(sp.get("device"))]
+                return _send_json(self, 200, {"ca": cur["ca"], "spares": free})
+            if path == "/net/ask/answer" and method == "POST":
+                from . import asks
+                data = self.read_json()
+                status, answer = asks.result(data.get("rid"), data.get("nonce"))
+                return _send_json(self, status, answer)
             net = state.network()
             who = crypto.peer_device(self.connection)
             if net and who and path == "/net/plan" and method == "GET":
@@ -191,22 +210,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 str(data.get("proof") or ""), protocol.join_proof(net["code"], fp, nonce, pub)):
             self.node.join_fails.append(now)
             return self.error(403, "That network code isn't right. Check it with the network's admin.")
+        from . import asks
         try:
-            did, cert = crypto.issue(crypto.load_key(net["ca_key"]), crypto.load_cert(net["ca"]), pub)
+            cert_text, net = asks.admit(pub, data.get("name"), data.get("kind"))
         except ValueError:
             return self.error(400, "That machine's key can't be used.")
-        plan = json.loads(json.dumps(net["plan"]))
-        kind = data.get("kind") if data.get("kind") in protocol.KINDS else "pc"
-        old = plan["members"].get(did, {})
-        n = len(plan["members"])
-        name = old.get("name") or state.unique_name(plan, str(data.get("name") or ""), did)
-        plan["members"][did] = {"name": name, "kind": kind,
-                                "x": old.get("x", 420 * (n % 3)), "y": old.get("y", 280 * (n // 3)), "key": pub}
-        net = state.sign_plan(net, plan)
-        cert_text = crypto.cert_pem(cert)
         return _send_json(self, 200, {"ca": net["ca"], "cert": cert_text, "plan": net["plan"],
                                       "signature": net["signature"],
                                       "proof": protocol.admin_proof(net["code"], fp, nonce, cert_text)})
+
+    def ask(self):
+        """A machine on the local network asks to join without the code: the admins here decide."""
+        from . import asks
+        data = self.read_json()
+        net = state.network()
+        if not state.is_admin(net):
+            return self.error(409, "This machine isn't a network's admin.")
+        try:
+            got = asks.new(data.get("name"), data.get("kind"), str(data.get("public_key") or ""),
+                           str(data.get("nonce") or ""), self.connection.shown_fingerprint, self.client_address[0])
+        except ValueError as e:
+            return self.error(400, str(e))
+        except OverflowError as e:
+            return self.error(429, str(e))
+        name = str(data.get("name") or "A machine")[:60]
+        notify("Server Link: someone wants to join", f"{name} asks to join \"{net['plan']['network']['name']}\". "
+               f"Open Server Link to allow it or say no (number {got['check']}).")
+        me = net["plan"]["members"].get(state.identity()["device"], {}).get("name", "")
+        return _send_json(self, 202, dict(got, netname=net["plan"]["network"]["name"], admin=me))
 
     # ------------------------------------------------------------------ channels
     def channel(self, who, cid):
@@ -244,7 +275,13 @@ def describe(net):
     return {"device": state.identity()["device"], "version": net["plan"].get("version", 0),
             "order": list(state.plan_order(net["plan"], net.get("signature", ""))),
             "app_version": paths.version(), "kind": state.kind(), "suggestion": state.suggestion_state(net),
-            "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"], **_nas_space()}
+            "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"], **_nas_space(), **_claim()}
+
+
+def _claim():
+    from . import spares
+    c = spares.my_claim()
+    return {"claim": c} if c else {}
 
 
 def _nas_space():
@@ -363,6 +400,8 @@ def sync_plans():
                 continue
             from . import nas
             nas.seen(did, got.get("nas"), got.get("nas_used"), got.get("nas_limit"))
+            from . import spares
+            spares.seen(did, got.get("claim"))
             theirs = state.order_of(got)
             cur = state.network()
             mine = state.plan_order(cur["plan"], cur.get("signature", "")) if cur else (0, 0, "")
@@ -395,10 +434,28 @@ def notify_waiting(node):
                      "Open Server Link → This computer to look at it, then take it or say no.")
 
 
+def _service_running_on(port):
+    """Is the program holding that port this machine's own Server Link, about to go? (Its lock is
+    ours now, so a Server Link there is the old service of a restart.)"""
+    info = store.load(os.path.join(paths.state(), "service.json"), {})
+    return info.get("port") == port and info.get("pid") != os.getpid()
+
+
 def bind(node, host="0.0.0.0", port=protocol.PORT):
     handler = type("BoundHandler", (Handler,), {"node": node})
     last = None
-    for p in range(port, port + 20):
+    end = time.time() + 10
+    while time.time() < end:  # (its own port first: the old service may still be letting go of it after a restart)
+        try:
+            srv = Server((host, port), handler, node)
+            node.port = port
+            return srv
+        except OSError as e:
+            last = e
+            if not _service_running_on(port):
+                break
+            time.sleep(0.5)
+    for p in range(port + 1, port + 20):
         try:
             srv = Server((host, p), handler, node)
             node.port = p
@@ -428,6 +485,8 @@ def step(node, announcer, builtins, media=None):
         from . import messenger, nas
         messenger.admin_sync()
         nas.admin_sync()
+        from . import spares
+        spares.keep()
     from . import messenger, nas, remote
     messenger.keep_setup()
     nas.keep_setup()

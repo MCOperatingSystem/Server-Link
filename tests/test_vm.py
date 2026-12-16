@@ -42,7 +42,7 @@ class VmTest(unittest.TestCase):
             vmdir = os.path.join(pc.env["XDG_DATA_HOME"], "server-link", "vms", vid)
             run = wait(lambda: json.loads(open(os.path.join(vmdir, "running.json")).read() or "null"), what="the VM to start")
             # the admin sees the VM as its own machine
-            members = pc.state("state.network()['plan']['members']")
+            members = {d: m for d, m in pc.state("state.network()['plan']['members']").items() if not m.get("spare")}
             self.assertEqual(len(members), 2)
             vm_dev = [d for d in members if d != pc.device][0]
             self.assertEqual(members[vm_dev]["name"], "Test box")
