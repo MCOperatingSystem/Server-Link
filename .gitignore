@@ -1,3 +1,9 @@
 out/
 __pycache__/
 *.pyc
+dist/
+build/
+/VERSION
+android/.gradle/
+android/**/build/
+android/local.properties

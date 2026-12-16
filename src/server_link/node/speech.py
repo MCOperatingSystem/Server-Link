@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Speech for the Text to speech and Speech to text nodes, all on this computer.
 
-Text to speech: espeak-ng (installed with Server Link).
+Text to speech: espeak-ng (installed with Server Link); on Windows, Windows' own voices.
 Speech to text: Whisper. Uses whisper.cpp's whisper-cli when it's installed; otherwise
 Server Link sets up faster-whisper once, by itself, in its own folder (about 300 MB with
-the model), the first time the node is used."""
+the model), the first time the node is used. On Windows whisper.cpp comes with Server Link
+and the model (about 150 MB) is downloaded the first time."""
 
 import json
 import os
@@ -27,8 +28,32 @@ class SpeechError(Exception):
 
 # ---------------------------------------------------------------------- text to speech
 
+WINDOWS = sys.platform == "win32"
+
+_SAPI_VOICES = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer)" \
+               ".GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }"
+_SAPI_SAY = """Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+if ($env:SL_VOICE) { $s.SelectVoice($env:SL_VOICE) }
+$s.Rate = [int]$env:SL_RATE
+$s.SetOutputToWaveFile($env:SL_OUT)
+$s.Speak($env:SL_TEXT)
+$s.Dispose()"""
+
+
+def _ps(script, env=None, timeout=60):
+    return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                          env=dict(os.environ, **(env or {})), capture_output=True, encoding="utf-8", errors="replace",
+                          timeout=timeout)
+
+
 def voices():
     out = [("", "Default")]
+    if WINDOWS:
+        try:
+            return out + [(v, v) for v in _ps(_SAPI_VOICES, timeout=20).stdout.splitlines() if v.strip()]
+        except (OSError, subprocess.SubprocessError):
+            return out
     if not shutil.which("espeak-ng"):
         return out
     try:
@@ -46,6 +71,8 @@ def voices():
 
 def synthesize(text, voice="", speed=170):
     """Mono 16-bit PCM at TTS_RATE."""
+    if WINDOWS:
+        return _sapi(text, voice, speed)
     if not shutil.which("espeak-ng"):
         raise SpeechError("Text to speech needs espeak-ng (install the espeak-ng package).")
     argv = ["espeak-ng", "--stdout", "-s", str(int(speed))]
@@ -57,13 +84,38 @@ def synthesize(text, voice="", speed=170):
     with tempfile.SpooledTemporaryFile() as f:
         f.write(r.stdout)
         f.seek(0)
-        with wave.open(f) as w:
-            pcm, rate, ch = w.readframes(w.getnframes()), w.getframerate(), w.getnchannels()
+        return _pcm(f)
+
+
+def _pcm(f):
+    with wave.open(f, "rb") as w:
+        pcm, rate, ch = w.readframes(w.getnframes()), w.getframerate(), w.getnchannels()
     if ch == 2:
         pcm = b"".join(pcm[i:i + 2] for i in range(0, len(pcm), 4))
     if rate != TTS_RATE:
         pcm = _resample(pcm, rate, TTS_RATE)
     return pcm
+
+
+def _sapi(text, voice, speed):
+    """(Windows) one of Windows' own voices."""
+    fd, path = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    try:
+        rate = max(-10, min(10, round((float(speed) - 170) / 20)))
+        r = _ps(_SAPI_SAY, {"SL_VOICE": voice or "", "SL_RATE": str(rate), "SL_OUT": path, "SL_TEXT": text[:5000]},
+                timeout=120)
+        if r.returncode != 0 or not os.path.getsize(path):
+            raise SpeechError("Windows couldn't say that: " + (r.stderr.strip()[-200:] or "no sound came out"))
+        with open(path, "rb") as f:
+            return _pcm(f)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SpeechError(f"Windows couldn't say that: {e}") from None
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def _resample(pcm, src, dst):
@@ -111,6 +163,8 @@ class Transcriber:
                 w.setframerate(STT_RATE)
                 w.writeframes(pcm)
             cli = shutil.which("whisper-cli") or shutil.which("whisper-cpp")
+            if cli and WINDOWS and not _cpp_model():
+                _download_model()
             if cli and _cpp_model():
                 return self._cpp(cli, path)
             return self._faster(path)
@@ -138,6 +192,28 @@ class Transcriber:
         return json.loads(line).get("text", "")
 
 
+MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
+
+
+def _download_model():
+    """(Windows) whisper.cpp's model, once (about 150 MB)."""
+    import urllib.request
+    with Transcriber.lock:
+        if _cpp_model():
+            return
+        os.makedirs(_home(), exist_ok=True)
+        part = os.path.join(_home(), "ggml-base.bin.part")
+        Transcriber.status = "Getting speech to text ready (one time, about 150 MB)…"
+        try:
+            with urllib.request.urlopen(MODEL_URL, timeout=60) as r, open(part, "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+            os.replace(part, os.path.join(_home(), "ggml-base.bin"))
+        except OSError as e:
+            raise SpeechError(f"Couldn't download speech to text (is the internet on?): {e}") from None
+        finally:
+            Transcriber.status = ""
+
+
 def _cpp_model():
     for p in (os.path.join(_home(), "ggml-base.bin"), "/usr/share/whisper.cpp/ggml-base.bin"):
         if os.path.exists(p):
@@ -146,6 +222,8 @@ def _cpp_model():
 
 
 def _start_worker():
+    if WINDOWS:
+        raise SpeechError("Speech to text is missing from this Server Link: install it again.")
     home = _home()
     venv = os.path.join(home, "venv")
     py = os.path.join(venv, "bin", "python")

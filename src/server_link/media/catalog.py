@@ -82,16 +82,69 @@ def pulse_list(what):
     return out
 
 
+_dshow = {}
+
+
+def dshow_list(kind):
+    """(Windows) [(name, name)] of the "audio" or "video" devices ffmpeg can open."""
+    if "t" not in _dshow or time.time() - _dshow["t"] > 30:
+        _dshow.clear()
+        _dshow["t"] = time.time()
+        try:
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+                               capture_output=True, encoding="utf-8", errors="replace", timeout=10)
+            text = r.stderr
+        except (OSError, subprocess.SubprocessError):
+            text = ""
+        section = None
+        for line in text.splitlines():
+            if "DirectShow video devices" in line:
+                section = "video"
+            elif "DirectShow audio devices" in line:
+                section = "audio"
+            if "Alternative name" in line or '"' not in line:
+                continue
+            name = line.split('"')[1]
+            kind_ = "video" if "(video)" in line else "audio" if "(audio)" in line else section
+            if kind_:
+                _dshow.setdefault(kind_, []).append((name, name))
+    return list(_dshow.get(kind, []))
+
+
 def microphones():
+    if WINDOWS:
+        return [("", "Default microphone")] + dshow_list("audio")
     return [("", "Default microphone")] + pulse_list("sources")
 
 
 def speakers():
+    if WINDOWS:
+        return [("", "Default speakers")]
     return [("", "Default speakers")] + pulse_list("sinks")
+
+
+def _mic_args(p):
+    if WINDOWS:
+        dev = p.get("device") or next(iter(n for n, _ in dshow_list("audio")), "")
+        return {"args": ["-f", "dshow", "-audio_buffer_size", "40", "-i", f"audio={dev}"], "needs": dev,
+                "missing": "No microphone found on this computer."}
+    return {"args": ["-f", "pulse", "-fragment_size", "1920", "-i", p.get("device") or "default"]}
+
+
+def _camera_args(p):
+    dev = p.get("device") or (cameras()[0][0])
+    fps, size = str(int(num(p, "fps", 30))), _wh(p.get("size") or "1080")
+    if WINDOWS:
+        return {"args": ["-f", "dshow", "-rtbufsize", "200M", "-framerate", fps, "-video_size", size,
+                         "-i", f"video={dev}"], "needs": dev, "missing": "No camera found on this computer."}
+    return {"args": ["-f", "v4l2", "-framerate", fps, "-video_size", size, "-input_format", "mjpeg", "-i", dev],
+            "needs": dev, "missing": "No camera found on this computer."}
 
 
 def cameras():
     out = []
+    if WINDOWS:
+        out = dshow_list("video")
     if LINUX:
         base = "/sys/class/video4linux"
         for dev in sorted(os.listdir(base)) if os.path.isdir(base) else []:
@@ -153,10 +206,11 @@ def video_encoder():
         return _encoder
     tries = [("h264_nvenc", ["-preset", "p1", "-tune", "ll"]),
              ("h264_qsv", ["-preset", "veryfast"]),
+             ("h264_amf", ["-usage", "ultralowlatency"]),
              ("libx264", ["-preset", "veryfast", "-tune", "zerolatency"]),
              ("libopenh264", [])]  # (Fedora's own ffmpeg has this one, not x264)
     for name, extra in tries:
-        if name.endswith(("nvenc", "qsv")) and os.environ.get("SERVER_LINK_SOFTWARE_VIDEO"):
+        if name.endswith(("nvenc", "qsv", "amf")) and os.environ.get("SERVER_LINK_SOFTWARE_VIDEO"):
             continue
         r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
                             "testsrc2=s=256x144:d=0.2", "-c:v", name, *extra, "-f", "null", "-"],
@@ -178,7 +232,7 @@ def _sources():
     return {
         "mic": dict(title="Microphone", group="Inputs", outs=[("Sound", "audio")],
                     opts=[Opt("device", "Device", "choice", "", choices=microphones)],
-                    src=lambda p: {"args": ["-f", "pulse", "-fragment_size", "1920", "-i", p.get("device") or "default"]}),
+                    src=_mic_args),
         "app": dict(title="App audio", group="Inputs", outs=[("Sound", "audio")],
                     opts=[Opt("app", "App", "choice", "", choices=playing_apps)],
                     src=lambda p: {"feed": ["pw-record", "--format", "s16", "--rate", "48000", "--channels", "2",
@@ -197,11 +251,7 @@ def _sources():
                        opts=[Opt("device", "Camera", "choice", "", choices=cameras),
                              Opt("size", "Size", "choice", "1080", choices=lambda: SIZES[1:]),
                              Opt("fps", "Frames", "choice", "30", choices=lambda: RATES)],
-                       src=lambda p: {"args": ["-f", "v4l2", "-framerate", str(int(num(p, "fps", 30))),
-                                               "-video_size", _wh(p.get("size") or "1080"), "-input_format", "mjpeg",
-                                               "-i", p.get("device") or (cameras()[0][0])],
-                                      "needs": p.get("device") or cameras()[0][0],
-                                      "missing": "No camera found on this computer."}),
+                       src=_camera_args),
         "screen": dict(title="Screen", group="Inputs", outs=[("Picture", "video")],
                        opts=[Opt("fps", "Frames", "choice", "30", choices=lambda: RATES),
                              Opt("cursor", "Show the mouse", "toggle", "1")],
@@ -225,6 +275,9 @@ def _wh(height, sep="x"):
 
 def _screen(p):
     fps = str(int(num(p, "fps", 30)))
+    if WINDOWS:
+        return {"args": ["-f", "gdigrab", "-framerate", fps, "-draw_mouse", "1" if on(p, "cursor", True) else "0",
+                         "-i", "desktop"]}
     if LINUX and os.environ.get("WAYLAND_DISPLAY"):
         # Wayland: the desktop asks which screen to share (portal), PipeWire gives the picture
         return {"portal": True, "fps": fps, "cursor": on(p, "cursor", True)}
@@ -452,8 +505,10 @@ def _sinks():
     V = [("Picture", "video")]
     return {
         "out": dict(title="Speakers / virtual mic", group="Outputs", ins=A,
-                    opts=[Opt("device", "Play on", "choice", "", choices=lambda: speakers() + [("@mic", "Server Link microphone (other apps can pick it)")])],
-                    sink=lambda p: {"to": "virtual-mic" if p.get("device") == "@mic" else "pulse",
+                    opts=[Opt("device", "Play on", "choice", "", choices=lambda: speakers() + (
+                        [] if WINDOWS else [("@mic", "Server Link microphone (other apps can pick it)")]))],
+                    sink=lambda p: {"to": "player", "args": ["-f", "s16le", "-ar", "48000", "-ac", "2"]} if WINDOWS else
+                    {"to": "virtual-mic" if p.get("device") == "@mic" else "pulse",
                                     "args": ["-f", "pulse", "-buffer_duration", "40"] +
                                     (["-device", "server_link_mic" if p.get("device") == "@mic" else p.get("device")]
                                      if p.get("device") else []) + ["Server Link"]}),
@@ -505,13 +560,11 @@ def _vm():
     """The nodes of a virtual machine's own Server Link: its screen, sound and microphone."""
     if not os.environ.get("SERVER_LINK_VM"):
         return {}
-    import sys as _sys
-    entry = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "server-link")
-    entry = entry if os.path.exists(entry) else "/usr/bin/server-link"
+    from .. import osdep
     return {
         "vm-screen": dict(title="This VM's screen", group="Inputs", outs=[("Picture", "video")],
                           opts=[Opt("fps", "Frames", "choice", "30", choices=lambda: RATES)],
-                          src=lambda p: {"feed": [_sys.executable, entry, "--vm-screen", str(int(num(p, "fps", 30)))],
+                          src=lambda p: {"feed": osdep.command("--vm-screen", str(int(num(p, "fps", 30)))),
                                          "args": ["-f", "nut"]}),
         "vm-sound": dict(title="This VM's sound", group="Inputs", outs=[("Sound", "audio")], opts=[],
                          src=lambda p: {"args": ["-f", "pulse", "-i", os.environ.get("SERVER_LINK_VM_SINK", "") + ".monitor"]}),
@@ -575,6 +628,8 @@ def _flow():
                               Opt("seconds", "Switches off by itself after", "number", "0", lo=0, hi=86400, unit="s, 0 = never")]),
         "watchfolder": dict(title="Watch folder", group="Files", outs=F,
                             opts=[Opt("folder", "Folder", "folder", "")]),
+        "mirror": dict(title="Mirror folder (RAID backup)", group="Files", ins=F, outs=F,
+                       opts=[Opt("folder", "Folder kept the same everywhere", "folder", "")]),
         "runcmd": dict(title="Run command", group="AI & text", ins=T, outs=[("Output", "text")],
                        opts=[Opt("command", "Command", "text", ""),
                              Opt("mode", "The text that arrives", "choice", "input", choices=lambda: [
@@ -611,6 +666,9 @@ for _make in (_sources, _filters, _sinks, _other, _vm, _flow):
         _v.setdefault("outs", [])
         _v.setdefault("opts", [])
         NODES[_k] = _v
+if not LINUX:
+    for _k in ("app", "vcam"):  # (PipeWire app sound and v4l2loopback are Linux things)
+        NODES.pop(_k, None)
 
 GROUPS = ["AI & text", "Files", "Detect", "Inputs", "Outputs", "Volume & dynamics", "Voice cleanup", "Tone & pitch", "Effects", "Routing", "Video", "Logic"]
 

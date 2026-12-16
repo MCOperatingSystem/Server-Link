@@ -234,6 +234,16 @@ class MessengerTest(unittest.TestCase):
             got = os.path.join(sis.home, "Server Link", "Received", "Mme", "photo.txt")
             wait(lambda: os.path.exists(got), 30)
             self.assertIn("photo.txt", look(sis, inbox))
+            # sis's computer is off: the message waits, and goes when it's back
+            sis.stop()
+            how = me.py(f"from server_link.node import messenger; print(messenger.send_text({to_sis['text']!r}, 'while you were away'))")
+            self.assertEqual(how.strip(), "waiting")
+            self.assertEqual(len(look(me, "messenger.outbox()")), 1)
+            sis.start()
+            wait(lambda: "while you were away" in look(sis, inbox), 40)
+            wait(lambda: not look(me, "messenger.outbox()"), 20)
+            waiting = "[m for m in __import__('server_link.node.channels', fromlist=['x']).messages() if m.get('waiting')]"
+            self.assertEqual(look(me, waiting), [])
             # the server becomes an AI contact
             me.py(f"from server_link.node import messenger; messenger.set_ai_contact({ai.device!r}, True)")
             wait(lambda: look(ai, "messenger.ai_settings()").get("ai") == "1", 30)
@@ -246,4 +256,67 @@ class MessengerTest(unittest.TestCase):
         finally:
             for m in everyone:
                 m.stop()
+            ollama.shutdown()
+
+
+class ExtraMachineTest(unittest.TestCase):
+    """A server showing up as more machines without VMs, one of them an AI contact; and a
+    channel with an end that isn't connected yet, connected later."""
+
+    def test_extra(self):
+        ollama = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=ollama.serve_forever, daemon=True).start()
+        os.environ["MCOS_OLLAMA_HOST"] = f"127.0.0.1:{ollama.server_address[1]}"
+        me = Machine("xme")
+        try:
+            me.cli("create", "Home")
+            vid = me.cli("vm", "extra", "AI terminator").stdout.split("Made it: ")[1].split(".")[0]
+            self.assertIn("Joined", me.cli("vm", "join", vid).stdout)
+            q = "import json\nfrom server_link.node import messenger, state\nprint(json.dumps({}))"
+            look = lambda expr: json.loads(me.py(q.format(expr)))  # noqa: E731
+            members = look("state.network()['plan']['members']")
+            ai = next(d for d, m in members.items() if m["name"] == "AI terminator")
+            self.assertEqual(members[ai]["kind"], "server")
+            # a channel from me to nobody yet, then connected to it
+            cid = me.py("from server_link.node import admin, state\n"
+                        "print(admin.add_channel('text', state.identity()['device'], ''))").strip()
+            self.assertEqual(look(f"state.network()['plan']['channels'][{cid!r}]['b']"), "")
+            me.py(f"from server_link.node import admin; admin.set_channel({cid!r}, b={ai!r})")
+            self.assertEqual(look(f"state.network()['plan']['channels'][{cid!r}]['b']"), ai)
+            # remote desktop to it (it's a server): its screen out, mouse & keyboard in; a control window here
+            me.py(f"from server_link.node import remote; remote.start({ai!r})")
+            vm_setup = os.path.join(me.env["XDG_DATA_HOME"], "server-link", "vms", vid, "state", "server-link",
+                                    "setup.json")
+            wait(lambda: "rd-screen" in read(vm_setup) and "input-here" in read(vm_setup), 30)
+            wait(lambda: f"rd-v-{ai}-ctl" in look("state.setup_state()['setup']['nodes']"), 30)
+            # the computer that had it left the network: pressing Remote desktop again takes it over
+            me.py("from server_link.node import admin\n"
+                  f"def fn(plan):\n    r = plan['members'][{ai!r}]['remote']; r['viewer'] = ''\n"
+                  "    for c in (r['video'], r['input']):\n        ch = plan['channels'][c]\n"
+                  f"        ch['b' if ch['a'] == {ai!r} else 'a'] = ''\n"
+                  "admin._change(fn)")
+            wait(lambda: not any(n.startswith("rd-v") for n in look("state.setup_state()['setup']['nodes']")), 30)
+            me.py(f"from server_link.node import remote; remote.start({ai!r})")
+            r = look(f"state.network()['plan']['members'][{ai!r}]['remote']")
+            self.assertEqual(r["viewer"], me.device)
+            self.assertEqual(look(f"state.network()['plan']['channels'][{r['video']!r}]['b']"), me.device)
+            wait(lambda: f"rd-v-{ai}-ctl" in look("state.setup_state()['setup']['nodes']"), 30)
+            me.py(f"from server_link.node import remote; remote.stop({ai!r})")
+            wait(lambda: "rd-screen" not in read(vm_setup), 30)
+            wait(lambda: not any(n.startswith("rd-") for n in look("state.setup_state()['setup']['nodes']")), 30)
+            # Messenger with the extra machine as an AI contact
+            me.py("from server_link.node import messenger; messenger.set_for_network(True)")
+            me.py(f"from server_link.node import messenger; messenger.set_ai_contact({ai!r}, True)")
+            wait(lambda: ai in look("messenger.contacts()") and "text" in look("messenger.contacts()")[ai], 40)
+            to_ai = look("messenger.contacts()")[ai]["text"]
+            time.sleep(3)
+            inbox = "[m['text'] for m in __import__('server_link.node.channels', fromlist=['x']).messages()]"
+
+            def asked():
+                me.py(f"from server_link.node import channels; channels.send_text({to_ai!r}, 'ping')")
+                return True
+            wait(asked, 30)
+            wait(lambda: "AI says: ping" in look(inbox), 40)
+        finally:
+            me.stop()
             ollama.shutdown()

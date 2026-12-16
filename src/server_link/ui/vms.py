@@ -5,12 +5,12 @@ and mouse & keyboard are nodes there). Its window is like sitting at it."""
 
 import os
 import subprocess
-import sys
 import time
 
 from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
                              QInputDialog, QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
+from .. import osdep
 from ..node import state
 from ..qt import background
 from ..vm import machines
@@ -19,7 +19,7 @@ APP_NAME = "Server Link"
 
 
 def _start(args, env=None):
-    subprocess.Popen([sys.executable, machines._entry(), *args], env=env or dict(os.environ),
+    subprocess.Popen(osdep.command(*args), env=env or dict(os.environ),
                      start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -39,7 +39,12 @@ class NewVm(QDialog):
         row.addWidget(pick)
         form.addRow("ISO", row)
         self.disk = QSpinBox(minimum=4, maximum=4000, value=40, suffix=" GB")
-        self.ram = QDoubleSpinBox(minimum=0.5, maximum=512, value=4, singleStep=1, decimals=1, suffix=" GB")
+        total = osdep.total_ram_gb()
+        most = max(0.5, round(total - 1.5, 1)) if total else 512  # (the computer itself keeps some)
+        self.ram = QDoubleSpinBox(minimum=0.5, maximum=most, value=min(4, max(0.5, round(total / 2, 1)) if total else 4),
+                                  singleStep=1, decimals=1, suffix=" GB")
+        if total:
+            self.ram.setToolTip(f"This computer has {total:.0f} GB; it keeps some for itself.")
         self.cpus = QSpinBox(minimum=1, maximum=max(1, os.cpu_count() or 1), value=min(2, os.cpu_count() or 1))
         form.addRow("Hard disk", self.disk)
         form.addRow("Memory", self.ram)
@@ -70,6 +75,11 @@ class VmsPage(QWidget):
         top = QHBoxLayout()
         top.addWidget(label("Virtual machines from any ISO. Each one is its own machine in the network, with its "
                             "own channels and inside setup.", "muted"), 1)
+        extra = QPushButton("Another machine on this computer (no VM)…")
+        extra.setToolTip("Shows up in the network as its own machine, with its own channels and inside setup, "
+                         "without a virtual machine. Good for AI contacts and services on a server.")
+        extra.clicked.connect(self.make_extra)
+        top.addWidget(extra)
         self.new = QPushButton("New virtual machine…")
         self.new.clicked.connect(self.make)
         top.addWidget(self.new)
@@ -99,6 +109,8 @@ class VmsPage(QWidget):
         self.list.addStretch(1)
 
     def vm_card(self, vid, d):
+        if d.get("kind") == "extra":
+            return self.extra_card(vid, d)
         frame, lay = self.card(self.html(d["name"]))
         on = d.get("on")
         bits = [f"{d.get('ram_gb')} GB memory, {d.get('cpus')} processors, {d.get('disk_gb')} GB disk",
@@ -144,6 +156,49 @@ class VmsPage(QWidget):
         button("Delete", lambda: self.delete(vid, d["name"]))
         lay.addLayout(row)
         return frame
+
+    def extra_card(self, vid, d):
+        frame, lay = self.card(self.html(d["name"]))
+        bits = ["Another machine on this computer (no VM)", "counts as a server: the admin decides its setup",
+                "in the network" if d.get("network") else "not in the network yet"]
+        if not d["running"]:
+            bits.insert(0, "starting…")
+        lay.addWidget(self.label(" · ".join(bits), "muted"))
+        row = QHBoxLayout()
+        b = QPushButton("Its Server Link")
+        b.clicked.connect(lambda: _start([], machines.env_for(vid)))
+        b.setEnabled(bool(d["running"] and d.get("network")))
+        row.addWidget(b)
+        if not d.get("network"):
+            j = QPushButton("Put it in the network")
+            j.clicked.connect(lambda: self.join(vid))
+            j.setEnabled(bool(state.network()))
+            row.addWidget(j)
+        row.addStretch(1)
+        x = QPushButton("Delete")
+        x.clicked.connect(lambda: self.delete(vid, d["name"]))
+        row.addWidget(x)
+        lay.addLayout(row)
+        return frame
+
+    def make_extra(self):
+        name, ok = QInputDialog.getText(self, APP_NAME, "Its name in the network (like AI terminator):")
+        if not ok or not name.strip():
+            return
+        vid = machines.create_extra(name)
+        self.key = None
+        self.refresh()
+        if state.network() and state.is_admin():
+            def go():
+                for _ in range(40):  # (its service starts first)
+                    if machines.running(vid):
+                        break
+                    time.sleep(0.5)
+                return machines.join(vid)
+            self.say("Putting it in the network…")
+            background(go, lambda _, e: (self.say(self.red(str(e)) if e else
+                                                  f"{self.html(name)} is in the network as its own machine."),
+                                         setattr(self, "key", None), self.refresh()))
 
     def restart_service(self):
         from . import system

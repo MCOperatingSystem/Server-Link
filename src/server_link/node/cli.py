@@ -4,7 +4,7 @@
 import sys
 import time
 
-from .. import protocol
+from .. import osdep, protocol
 from . import admin, peers, state
 
 
@@ -68,6 +68,10 @@ def _vm(rest):
                                   o.get("disk", 40), o.get("ram", 4), o.get("cpus", 2))
             print(f"Made it: {vid}. Switch it on: server-link vm start {vid}")
             return 0
+        if sub == "extra":    # extra NAME: another machine on this computer, no VM
+            vid = machines.create_extra(" ".join(rest))
+            print(f"Made it: {vid}. Put it in the network: server-link vm join {vid}")
+            return 0
         vid = _find_vm(machines, rest[0])
         if sub in ("start", "stop"):
             machines.set_on(vid, sub == "start")
@@ -82,13 +86,14 @@ def _vm(rest):
         if sub == "window":
             import os
             import subprocess
-            subprocess.Popen([sys.executable, machines._entry(), "--vm-window", vid], start_new_session=True,
+            subprocess.Popen(osdep.command("--vm-window", vid), start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ))
             return 0
     except RuntimeError as e:
         print(str(e), file=sys.stderr)
         return 1
-    print("Usage: server-link vm list | create NAME ISO [disk=GB ram=GB cpus=N] | start|stop|delete|window VM | join VM [CODE]",
+    print("Usage: server-link vm list | create NAME ISO [disk=GB ram=GB cpus=N] | extra NAME | "
+          "start|stop|delete|window VM | join VM [CODE]",
           file=sys.stderr)
     return 2
 
@@ -107,6 +112,9 @@ def main(args):
     cmd, rest = args[0], args[1:]
     try:
         if cmd == "create":
+            if state.network():
+                print("This computer is already in a network. Leave it (or delete it) first.", file=sys.stderr)
+                return 1
             net = state.create(" ".join(rest) or f"{state.nice_hostname()}'s network")
             print(f"Network \"{net['plan']['network']['name']}\" made. Its code: {protocol.format_code(net['code'])}")
             return 0
@@ -136,7 +144,10 @@ def main(args):
             else:
                 net = state.network()
                 if not state.is_admin(net):
-                    print("Only the network's admin has the code.", file=sys.stderr)
+                    print("Only the network's admins have the code.", file=sys.stderr)
+                    return 1
+                if not net.get("code"):
+                    print("This computer doesn't have the newest code yet. Try again in a minute.", file=sys.stderr)
                     return 1
                 print(protocol.format_code(net["code"]))
             return 0
@@ -149,18 +160,29 @@ def main(args):
             me = state.identity()["device"]
             print(f"Network: {plan['network']['name']} (version {plan['version']})")
             for did, m in plan["members"].items():
-                tags = [protocol.KINDS.get(m.get("kind"), "?")] + (["admin"] if did == plan["admin"] else []) + \
+                tags = [protocol.KINDS.get(m.get("kind"), "?")] + \
+                       (["made the network"] if did == plan["admin"] else ["admin"] if did in state.admins(plan) else []) + \
                        (["this computer"] if did == me else [])
                 print(f"  {m['name']}  [{', '.join(tags)}]  {did}")
             for cid, ch in plan.get("channels", {}).items():
                 arrow = "<->" if ch.get("both") else "->"
-                print(f"  channel {cid}: {plan['members'][ch['a']]['name']} {arrow} {plan['members'][ch['b']]['name']}"
+                ends = [plan["members"].get(ch[e], {}).get("name", "(not connected yet)") for e in ("a", "b")]
+                print(f"  channel {cid}: {ends[0]} {arrow} {ends[1]}"
                       f"  {protocol.CHANNEL_TYPES[ch['type']]['label']}" + (f" \"{ch['name']}\"" if ch.get("name") else ""))
             print(f"  admin's suggestion for this computer: {state.suggestion_state(net)}")
             return 0
-        if cmd == "channel":   # channel KIND FROM TO [both] [name=...]
+        if cmd == "admin":     # admin add|remove MACHINE (only the network's creator)
+            if len(rest) != 2 or rest[0] not in ("add", "remove"):
+                print("Usage: server-link admin add|remove MACHINE", file=sys.stderr)
+                return 2
+            admin.set_admin(admin.find_member(rest[1]), rest[0] == "add")
+            return 0
+        if cmd == "channel":   # channel KIND FROM TO [both] [name=...]  (FROM/TO "-": not connected yet)
             opts = _opts(rest[3:])
-            print(admin.add_channel(rest[0], admin.find_member(rest[1]), admin.find_member(rest[2]),
+
+            def end(text):
+                return "" if text.strip() in ("", "-", "none") else admin.find_member(text)
+            print(admin.add_channel(rest[0], end(rest[1]), end(rest[2]),
                                     both=bool(opts.get("both")), name=opts.get("name") or ""))
             return 0
         if cmd == "unchannel":
@@ -197,16 +219,11 @@ def main(args):
             return _vm(rest)
         if cmd == "leave":
             net = state.network()
-            if net and not state.is_admin(net):
-                try:
-                    peers.call(net["plan"]["admin"], "POST", "/net/leave", timeout=8)
-                except peers.PeerError:
-                    pass
-            elif net:
+            if net and state.is_creator(net):
                 admin.delete_network()
                 print("The network is deleted; the others leave it when they hear about it.")
                 return 0
-            state.leave()
+            admin.leave_network()
             return 0
     except (admin.AdminError, peers.PeerError, IndexError, KeyError, OSError, ValueError) as e:
         print(str(e) or "Missing something: see server-link --help", file=sys.stderr)

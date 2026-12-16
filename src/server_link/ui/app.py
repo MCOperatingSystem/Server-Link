@@ -17,7 +17,7 @@ import time
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
                              QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
                              QScrollArea, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
@@ -118,7 +118,7 @@ class JoinDialog(QDialog):
         self.setMinimumWidth(440)
         lay = QVBoxLayout(self)
         lay.addWidget(label(f"Type <b>{html(netname)}</b>'s network code. The network's admin finds it in "
-                            "Server Link, at the top of the Network tab."))
+                            "Server Link, at the top right of its window."))
         self.code = QLineEdit()
         self.code.setPlaceholderText("XXXXX-XXXXX")
         self.code.setStyleSheet("font-size: 18pt; font-family: monospace;")
@@ -176,7 +176,8 @@ class Welcome(QWidget):
         c.addWidget(by_address, 0, Qt.AlignmentFlag.AlignLeft)
         lay.addWidget(frame)
         frame, c = card("Make a new network")
-        c.addWidget(label("You'll be its admin: you decide which machine may use what on which.", "muted"))
+        c.addWidget(label("Only one person at home does this. If someone already made a network, join theirs "
+                          "above instead. You'll be its admin: you decide which machine may use what.", "muted"))
         row = QHBoxLayout()
         self.netname = QLineEdit(f"{state.nice_hostname()}'s network")
         create = QPushButton("Make the network")
@@ -216,8 +217,9 @@ class Welcome(QWidget):
         if not nets:
             wait = time.time() - self.started < 8
             self.found.addWidget(label("Looking for networks on this local network…" if wait else
-                                       "No network found here yet. The admin's computer has to be on, with "
-                                       "Server Link installed.", "muted"))
+                                       "No network found here yet. The admin's computer has to be on, on the "
+                                       "same Wi-Fi or cable network. If it still doesn't show up, join by its "
+                                       "address: the admin sees it under the network code.", "muted"))
 
     def join(self, netname, host, port):
         d = JoinDialog(self, netname or "the network", host, port)
@@ -237,6 +239,23 @@ class Welcome(QWidget):
             return
         state.create(name)
         self.window.show_network()
+
+
+REMOTE_NOTE = ("Its screen opens here in a window in a few seconds; click in it to use the server. If the server's "
+               "desktop is Wayland, someone at it has to allow screen sharing there once.")
+
+
+def lan_address():
+    """This computer's address on the home network (what "Join by the admin computer's
+    address" asks for), or ""."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.168.255.255", 9))  # (sends nothing: only picks the way out)
+            ip = s.getsockname()[0]
+        return "" if ip.startswith("127.") else ip
+    except OSError:
+        return ""
 
 
 # ---------------------------------------------------------------------------- the network tab
@@ -269,9 +288,9 @@ class Side(QWidget):
         if self.page.admin:
             self.lay.addWidget(label("<b>Channels</b>"))
             self.lay.addWidget(label(
-                "Drag from a machine's <b>New channel</b> dot onto another machine, then pick what the channel "
-                "carries (text, files, live video or live audio) and if it goes one way or both ways. Make as "
-                "many as you like.<br><br>Click a machine to look at what's inside it and suggest a setup. "
+                "Click a machine's <b>New channel</b> dot (or right-click / double-click anywhere), or drag it "
+                "onto another machine. Pick what the channel carries and if it goes one way or both ways. An end "
+                "can stay <b>not connected yet</b>: drag it onto a machine later. Make as many as you like.<br><br>Click a machine to look at what's inside it and suggest a setup. "
                 "Right-click a channel to turn it around or delete it.", "muted"))
         else:
             self.lay.addWidget(label("<b>The network</b>"))
@@ -286,24 +305,61 @@ class Side(QWidget):
         info = self.page.info.get(did) or {}
         self.lay.addWidget(label(f"<b style='font-size:13pt'>{html(m['name'])}</b>"))
         kind = protocol.KINDS.get(m.get("kind"), "?")
-        self.lay.addWidget(label(f"{kind}{' · admin' if did == plan['admin'] else ''} · "
+        role = " · admin (made the network)" if did == plan["admin"] else " · admin" if did in state.admins(plan) else ""
+        self.lay.addWidget(label(f"{kind}{role} · "
                                  f"{'online' if info.get('online') else 'can’t be reached'}", "muted"))
         mine = state.channels_for(plan, did)
         self.lay.addWidget(label(f"On {len(mine)} channel{'s' if len(mine) != 1 else ''}."))
         if m.get("kind") == "server":
             self.lay.addWidget(label("A server takes the admin's setup by itself.", "muted"))
-        elif info.get("online"):
+        elif info.get("online") and m.get("kind") != "phone":
             self.lay.addWidget(label("Takes suggestions at once (and may change them after)."
                                      if info.get("auto_accept") else "Looks at suggestions and answers them.",
                                      "muted"))
+        if m.get("kind") == "phone":
+            self.lay.addWidget(label("A phone has no inside setup: text and files go to its chats, and its person "
+                                     "opens a live channel to watch, listen, or send the camera or microphone.", "muted"))
         if self.page.admin:
-            look = QPushButton("Look inside / suggest a setup…" if did != self.page.me else "Open this computer's setup")
-            look.clicked.connect(lambda: self.page.look_inside(did))
-            self.lay.addWidget(look)
+            if m.get("kind") != "phone":
+                look = QPushButton("Look inside / suggest a setup…" if did != self.page.me else "Open this computer's setup")
+                look.clicked.connect(lambda: self.page.look_inside(did))
+                self.lay.addWidget(look)
             rename = QPushButton("Rename…")
             rename.clicked.connect(lambda: self.rename(did))
             self.lay.addWidget(rename)
-            if did != self.page.me:
+            if m.get("kind") == "server" and did != self.page.me:
+                from ..node import remote
+                who = remote.viewer(plan, did)
+                if who and who != self.page.me:
+                    name = plan["members"].get(who, {}).get("name") or "another computer"
+                    self.lay.addWidget(label(f"Remote desktop is open on {html(name)}.", "muted"))
+                    rd = QPushButton("Remote desktop here instead")
+                    rd.clicked.connect(lambda: self.page.change(remote.start, did, done=REMOTE_NOTE))
+                    self.lay.addWidget(rd)
+                    end = QPushButton("Stop remote desktop")
+                    end.clicked.connect(lambda: self.page.change(remote.stop, did))
+                    self.lay.addWidget(end)
+                elif who:
+                    again = QPushButton("Remote desktop: show its window again")
+                    again.clicked.connect(lambda: (remote.open_again(did), self.page.status.setText(
+                        "Its window opens in a few seconds.")))
+                    self.lay.addWidget(again)
+                    end = QPushButton("Stop remote desktop")
+                    end.clicked.connect(lambda: self.page.change(remote.stop, did))
+                    self.lay.addWidget(end)
+                else:
+                    rd = QPushButton("Remote desktop")
+                    rd.setToolTip("See its screen and use it with your mouse and keyboard (on the home network).")
+                    rd.clicked.connect(lambda: self.page.change(remote.start, did, done=REMOTE_NOTE))
+                    self.lay.addWidget(rd)
+            if state.is_creator() and did != plan["admin"] and (m.get("kind") != "phone" or did in state.admins(plan)):
+                is_adm = did in state.admins(plan)
+                adm = QPushButton("Not an admin any more" if is_adm else "Make it an admin too")
+                adm.setToolTip("Admins can change the network: channels, suggestions, names, the code. "
+                               "Only this computer (it made the network) chooses who is an admin.")
+                adm.clicked.connect(lambda: self.page.change(admin.set_admin, did, not is_adm))
+                self.lay.addWidget(adm)
+            if did != self.page.me and (state.is_creator() or did not in state.admins(plan)):
                 remove = QPushButton("Take it out of the network")
                 remove.clicked.connect(lambda: self.remove(did, m["name"]))
                 self.lay.addWidget(remove)
@@ -311,13 +367,24 @@ class Side(QWidget):
     def show_channel(self, cid):
         plan = self.plan()
         ch = plan["channels"][cid]
-        a, b = plan["members"][ch["a"]]["name"], plan["members"][ch["b"]]["name"]
+        def who(d):
+            return plan["members"].get(d, {}).get("name", "?") if d else "not connected yet"
         self.lay.addWidget(label(f"<b style='font-size:13pt'>{html(channel_text(ch))}</b>"))
-        self.lay.addWidget(label(f"{html(a)} {'↔' if ch.get('both') else '→'} {html(b)}"))
-        self.lay.addWidget(label("It only carries something when both machines have it plugged into "
-                                 "something inside.", "muted"))
+        self.lay.addWidget(label(f"{html(who(ch['a']))} {'↔' if ch.get('both') else '→'} {html(who(ch['b']))}"))
+        self.lay.addWidget(label("It only carries something when both ends are connected to machines that have "
+                                 "it plugged into something inside.", "muted"))
         if not self.page.admin:
             return
+        for end, text in (("a", "From"), ("b", "To")):
+            pick = QComboBox()
+            for d, m in plan["members"].items():
+                pick.addItem(m.get("name", "?"), d)
+            pick.addItem("Not connected yet", "")
+            pick.setCurrentIndex(max(0, pick.findData(ch[end])))
+            pick.currentIndexChanged.connect(lambda _, e=end, p=pick: self.page.change(
+                admin.set_channel, cid, **{e: p.currentData()}))
+            self.lay.addWidget(label(text))
+            self.lay.addWidget(pick)
         name = QLineEdit(ch.get("name") or "")
         name.setPlaceholderText("Name (like Sister's camera)")
         name.editingFinished.connect(lambda: self.page.change(admin.set_channel, cid, name=name.text()))
@@ -464,7 +531,7 @@ class HerePage(QWidget):
         locks.addWidget(never)
         self.kind_locks = {}
         for kind, spec in protocol.CHANNEL_TYPES.items():
-            box = QCheckBox(spec["label"].lower())
+            box = QCheckBox(spec["label"].lower().replace("&", "&&"))
             box.toggled.connect(lambda on, k=kind: self.lock_kind(k, on))
             locks.addWidget(box)
             self.kind_locks[kind] = box
@@ -515,9 +582,10 @@ class HerePage(QWidget):
             self.view.load(preview, mine, names, False, st["locks"])
             return
         self.help.setText(("This is a server: the admin's setup is taken by itself. " if server else "") +
-                          "Right-click the empty space to plug a channel into something, drag between dots to "
-                          "wire, right-click a box to lock it or remove it. Nothing leaves or arrives that isn't "
-                          "wired here.")
+                          "Right-click the empty space (or Shift+A) to add a box, drag from a dot to wire it (let go "
+                          "on empty space to add what fits), right-click a box to lock, rename or remove it. "
+                          "Drag on empty space to pick several; middle-drag moves around, the wheel zooms. "
+                          "Nothing leaves or arrives that isn't wired here.")
         self.view.load(st["setup"], mine, names, True, st["locks"], can_lock=True, problems=runner.status())
 
     def toggle_look(self):
@@ -639,6 +707,7 @@ class NetworkPage(QWidget):
         top.addWidget(self.title, 1)
         self.code = label("")
         self.code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.code.setWordWrap(False)
         top.addWidget(self.code)
         menu_button = QToolButton()
         menu_button.setText("☰")
@@ -672,7 +741,7 @@ class NetworkPage(QWidget):
         if not os.environ.get("SERVER_LINK_VM"):  # (a VM's own window doesn't make VMs)
             from .vms import VmsPage
             self.vms = VmsPage(self)
-            self.tabs.addTab(self.vms, "Virtual machines")
+            self.tabs.addTab(self.vms, "More machines")
             self.view.show_vms = lambda: (self.tabs.setCurrentWidget(self.vms), self.vms.make())
         self.stamp = None
         self.timer = QTimer(self, interval=1000, timeout=self.tick)
@@ -682,13 +751,13 @@ class NetworkPage(QWidget):
         self.tick()
         self.ask()
 
-    def change(self, fn, *args, **kw):
+    def change(self, fn, *args, done=None, **kw):
         try:
             fn(*args, **kw)
         except admin.AdminError as e:
             self.status.setText(red(str(e)))
             return
-        self.status.setText("Saved. It reaches the other machines in a few seconds.")
+        self.status.setText(done or "Saved. It reaches the other machines in a few seconds.")
         self.tick()
 
     def look_inside(self, did):
@@ -698,6 +767,29 @@ class NetworkPage(QWidget):
         d = SuggestDialog(self, did)
         if d.exec():
             self.status.setText(f"Suggested. {html(self.plan['members'][did]['name'])} decides what to do with it.")
+
+    def next_step(self):
+        """A line on what to do next, while the network is new."""
+        from ..node import messenger
+        members = self.plan.get("members", {})
+        mine = state.channels_for(self.plan, self.me)
+        if self.admin and len(members) == 1:
+            hint = ("<b>Next:</b> install Server Link on the other computers and phones, open it there and pick "
+                    "<b>Join</b>, then type the network code shown at the top right.")
+        elif self.admin and not self.plan.get("channels") and not messenger.on_for_network(self.plan):
+            hint = ("<b>Next:</b> to chat, turn on Messenger in its tab. To send video, sound, files or text "
+                    "between two machines, click a machine's <b>New channel</b> dot.")
+        elif not self.admin and not mine:
+            hint = ("You're in the network. The admin decides what this computer is connected to; "
+                    "nothing is shared until they do.")
+        else:
+            hint = ""
+        cur = self.status.text()
+        if hint and (not cur or cur == getattr(self, "hint", None)):
+            self.status.setText(hint)
+        elif not hint and cur and cur == getattr(self, "hint", None):
+            self.status.setText("")
+        self.hint = hint
 
     def tick(self):
         net = state.network()
@@ -709,11 +801,18 @@ class NetworkPage(QWidget):
             self.stamp = stamp
             self.plan, self.admin = net["plan"], state.is_admin(net)
             self.title.setText(html(self.plan["network"]["name"]))
-            self.code.setText(f"Network code: <b style='font-family:monospace;font-size:13pt'>"
-                              f"{protocol.format_code(net['code'])}</b>" if self.admin else "")
+            self.code.setText((f"Network code: <b style='font-family:monospace;font-size:13pt'>"
+                               f"{protocol.format_code(net['code'])}</b>" if net.get("code") else
+                               "Network code: <i>getting it from the other admins…</i>") if self.admin else "")
+            addr = lan_address()
+            if self.admin and addr:
+                self.code.setText(self.code.text() + f"<br><span style='color:#888;font-size:9pt'>this computer's "
+                                                     f"address: {addr}</span>")
+                self.code.setToolTip("A machine that can't find the network by itself can join with this address.")
             self.build_menu()
             self.view.load(self.plan, self.info, self.me, self.admin)
             self.side.show_pick(*(self.view.picked_now() or ("", None)))
+            self.next_step()
         waiting = state.suggestion_state(net) == "waiting"
         self.tabs.setTabText(1, "This computer (suggestion waiting)" if waiting else "This computer")
         self.here.refresh()
@@ -742,6 +841,7 @@ class NetworkPage(QWidget):
             self.menu.addAction("New network code", self.new_code)
             self.menu.addAction("Rename the network…", self.rename)
             self.menu.addSeparator()
+        if state.is_creator():
             self.menu.addAction("Delete the network", self.leave)
         else:
             self.menu.addAction("Leave the network", self.leave)
@@ -762,23 +862,22 @@ class NetworkPage(QWidget):
             self.change(admin.rename_network, name)
 
     def leave(self):
-        if self.admin:
+        creator = state.is_creator()
+        if creator:
             q = "Delete the network? Every machine leaves it, and all channels are gone."
         else:
             q = "Leave the network? To come back you need its code again."
         if QMessageBox.question(self, APP_NAME, q) != QMessageBox.StandardButton.Yes:
             return
-        if self.admin:
+        if creator:
             self.change(admin.delete_network)
             return
 
         def work():
-            net = state.network()
             try:
-                peers.call(net["plan"]["admin"], "POST", "/net/leave", timeout=6)
-            except peers.PeerError:
-                pass
-            state.leave()
+                admin.leave_network()
+            except (admin.AdminError, OSError):
+                state.leave()
         background(work, lambda *_: self.window.show_welcome())
 
 

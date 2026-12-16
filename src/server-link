@@ -10,6 +10,8 @@ channels are plugged into (the inside setup).
   server-link status               the network, its machines and channels
   server-link code [--new]         the network code (admin)
   server-link channel KIND FROM TO [both=yes] [name=NAME]   (admin) KIND: text files video audio input
+                                   (FROM or TO "-": not connected to a machine yet)
+  server-link admin add|remove MACHINE   (the network's creator) more admins
   server-link unchannel CHANNEL    (admin)
   server-link suggest MACHINE FILE (admin) suggest a machine's inside setup (.json)
   server-link setup FILE           this computer's own inside setup
@@ -17,8 +19,9 @@ channels are plugged into (the inside setup).
   server-link accept|decline       answer the admin's suggestion
   server-link send CHANNEL TEXT    / send-files CHANNEL FILE…
   server-link leave                leave the network
-  server-link vm list | create NAME ISO [disk=GB ram=GB cpus=N] | start|stop|window|delete VM | join VM [CODE]
-                                   virtual machines: each is its own machine in the network
+  server-link vm list | create NAME ISO [disk=GB ram=GB cpus=N] | extra NAME | start|stop|window|delete VM | join VM [CODE]
+                                   virtual machines, and extra machines without a VM:
+                                   each is its own machine in the network
   server-link --messenger           MCOS Messenger (message anyone in the network)
   server-link --daemon             the background service itself (server-link.service)
 """
@@ -27,6 +30,10 @@ import sys
 
 here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, here if os.path.isdir(os.path.join(here, "server_link")) else "/usr/lib/server-link")
+
+from server_link import osdep  # noqa: E402
+osdep.bundled_tools()  # (Windows build: its ffmpeg)
+osdep.hide_consoles()  # (Windows: no console windows popping up)
 
 
 def main(argv):

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package org.mcos.serverlink.core
+
+import java.io.File
+import kotlin.concurrent.thread
+
+/**
+ * The phone's Server Link without the phone, for tests on a computer:
+ *   java -jar core.jar DIR join CODE HOST:PORT [NAME]
+ *   java -jar core.jar DIR run [PORT]     then lines on stdin:
+ *       found DEVICE HOST PORT | send CHANNEL TEXT | sendfile CHANNEL PATH | sync | leave | status | quit
+ * Everything that happens is printed as one JSON line each.
+ */
+fun main(args: Array<String>) {
+    val dir = File(args[0])
+    fun say(vararg kv: Pair<String, Any?>) = synchronized(System.out) { println(Json.dumps(linkedMapOf(*kv))); System.out.flush() }
+    val node = Node(dir, object : Node.Events() {
+        override fun message(m: Map<String, Any?>) = say("event" to "message", "message" to m)
+        override fun left(why: String) = say("event" to "left", "why" to why)
+    })
+    when (args.getOrNull(1)) {
+        "join" -> {
+            val (host, port) = args[3].split(":").let { it[0] to (it.getOrNull(1)?.toInt() ?: Node.PORT) }
+            if (args.size > 4) node.name = args[4]
+            try {
+                say("joined" to node.join(host, port, args[2]), "device" to node.device)
+            } catch (e: PeerError) {
+                say("error" to e.message)
+                kotlin.system.exitProcess(1)
+            }
+        }
+        "run" -> {
+            node.serve(args.getOrNull(2)?.toInt() ?: Node.PORT)
+            say("event" to "listening", "port" to node.port, "device" to node.device)
+            thread(isDaemon = true) {
+                while (true) {
+                    try { if (node.network() != null) node.syncPlans() } catch (e: Exception) { say("error" to e.toString()) }
+                    Thread.sleep(500)
+                }
+            }
+            while (true) {
+                val line = readLine() ?: break
+                val p = line.split(" ", limit = 3)
+                try {
+                    when (p[0]) {
+                        "found" -> { val (d, h, pt) = p[1].let { listOf(it) + p[2].split(" ") }; node.rememberFound(d, h, pt.toInt()); say("ok" to true) }
+                        "send" -> { val how = node.sendText(p[1], p[2]); say("ok" to true, "how" to how) }
+                        "sendfile" -> { val f = File(p[2]); node.sendFiles(p[1], listOf(Triple(f.name, f.length()) { f.inputStream() })); say("ok" to true) }
+                        "sync" -> { node.syncPlans(); say("ok" to true) }
+                        "leave" -> { node.leave(); say("ok" to true) }
+                        "status" -> say("plan" to node.plan(), "channels" to node.myChannels(), "contacts" to node.contacts())
+                        "live-recv" -> {  // live-recv CHANNEL FILE: keeps what arrives, counts what it holds
+                            val f = File(p[2])
+                            node.liveSink(p[1]) { inp ->
+                                var v = 0; var a = 0
+                                f.outputStream().use { o ->
+                                    val tee = object : java.io.InputStream() {
+                                        override fun read() = inp.read().also { if (it >= 0) o.write(it) }
+                                        override fun read(b: ByteArray, off: Int, len: Int) = inp.read(b, off, len).also { if (it > 0) o.write(b, off, it) }
+                                    }
+                                    TsDemuxer({ _, _ -> if (++v % 30 == 1) say("event" to "live", "video" to v) },
+                                        { _, _ -> if (++a % 50 == 1) say("event" to "live", "audio" to a) }).run(tee)
+                                }
+                            }
+                            say("ok" to true)
+                        }
+                        "live-send" -> {  // live-send CHANNEL FILE.ts: sends it again through the phone's own muxer
+                            val out = node.openLive(p[1])
+                            thread(isDaemon = true) {
+                                try {
+                                    remux(File(p[2]).inputStream(), out, paced = true)
+                                } catch (e: Exception) {
+                                    say("error" to e.toString())
+                                } finally {
+                                    try { out.close() } catch (e: Exception) { }
+                                }
+                            }
+                            say("ok" to true)
+                        }
+                        "quit" -> break
+                    }
+                } catch (e: PeerError) {
+                    say("error" to e.message)
+                }
+            }
+            node.stop()
+        }
+        "tsremux" -> {  // tsremux IN.ts OUT.ts: through the phone's demuxer and muxer
+            File(args[3]).outputStream().use { remux(File(args[2]).inputStream(), it, paced = false) }
+        }
+        else -> println("Usage: DIR join CODE HOST:PORT [NAME] | DIR run [PORT] | DIR tsremux IN OUT")
+    }
+}
+
+
+/** Reads MPEG-TS and writes it again with TsMuxer (paced: as fast as it plays). */
+fun remux(inp: java.io.InputStream, out: java.io.OutputStream, paced: Boolean) {
+    val bytes = inp.readBytes()
+    var hasVideo = false
+    var hasOpus = false
+    val probe = TsDemuxer({ _, _ -> hasVideo = true }, { _, _ -> hasOpus = true })
+    probe.run(bytes.inputStream())
+    val mux = TsMuxer(out, hasVideo, if (hasOpus) probe.opusChannels else 0)
+    val start = System.nanoTime()
+    var first = -1L
+    fun pace(pts: Long) {
+        if (!paced || pts < 0) return
+        if (first < 0) first = pts
+        val wait = (pts - first) / 1000 - (System.nanoTime() - start) / 1_000_000
+        if (wait > 0) Thread.sleep(wait)
+    }
+    TsDemuxer({ au, pts -> pace(pts); mux.video(au, pts, 5 in nalTypes(au)) }, { pkt, pts -> pace(pts); mux.opus(pkt, pts) })
+        .run(bytes.inputStream())
+}

@@ -3,24 +3,46 @@
 
 import json
 import os
+import threading
+import time
 
 
 def load(path, default=None):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
         return data if default is None or isinstance(data, type(default)) else default
     except (OSError, ValueError):
         return default
 
 
+def _replace(tmp, path):
+    """os.replace; on Windows a file someone is reading for a moment can't be replaced: retry."""
+    for i in range(50):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if i == 49:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.02)
+
+
+def _tmp(path):
+    return f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+
+
 def save(path, data, private=False):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = _tmp(path)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
-    os.replace(tmp, path)
+    _replace(tmp, path)
 
 
 def mtime(path):
@@ -32,8 +54,8 @@ def mtime(path):
 
 def save_text(path, text, private=False):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = _tmp(path)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
-    os.replace(tmp, path)
+    _replace(tmp, path)

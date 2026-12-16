@@ -29,7 +29,7 @@ import socketserver
 import threading
 import time
 
-from .. import paths, protocol, store
+from .. import osdep, paths, protocol, store
 from . import peers, setup as setups, state
 
 BLOCK = 1 << 16
@@ -76,6 +76,8 @@ def why_not(cid, direction, who=None):
         return "That channel only goes the other way."
     if direction == "receive" and not ch["receive"]:
         return "That channel only goes the other way."
+    if not ch["other"]:
+        return "This channel isn't connected to another machine yet (the admin connects it)."
     if who and who != ch["other"]:
         return "That machine isn't on this channel."
     if not plugged(cid, direction):
@@ -184,7 +186,7 @@ def _token_ok(tok):
 
 class LocalServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = not osdep.WINDOWS
 
 
 def serve_local(port=None):
@@ -216,7 +218,7 @@ def open_local(cid, direction, port=None, timeout=10):
     return sock
 
 
-def send_text(cid, text, port=None):
+def send_text(cid, text, port=None, record=True):
     text = (text or "").strip()[:20000]
     if not text:
         return
@@ -225,18 +227,29 @@ def send_text(cid, text, port=None):
         sock.sendall(json.dumps({"text": text}).encode() + b"\n")
     finally:
         sock.close()
-    state_add_message(cid, None, text, sent=True)
+    if record:
+        state_add_message(cid, None, text, sent=True)
 
 
 def send_files(cid, files, port=None, progress=None):
+    """files: paths, or {"file": path, "path": where it goes under a mirrored folder, "mtime": …}."""
     sock = open_local(cid, "send", port)
     try:
-        for path in files:
-            size = os.path.getsize(path)
-            sock.sendall(json.dumps({"file": os.path.basename(path), "size": size}).encode() + b"\n")
+        for item in files:
+            meta = item if isinstance(item, dict) else {"file": item}
+            path = meta["file"]
             with open(path, "rb") as f:
-                while block := f.read(BLOCK):
+                size = os.fstat(f.fileno()).st_size
+                head = {"file": os.path.basename(path), "size": size}
+                for k in ("path", "mtime"):
+                    if meta.get(k) is not None:
+                        head[k] = meta[k]
+                sock.sendall(json.dumps(head).encode() + b"\n")
+                left = size
+                while left > 0:  # (exactly as many bytes as it said, even if the file changes meanwhile)
+                    block = f.read(min(BLOCK, left)) or b"\0" * min(BLOCK, left)
                     sock.sendall(block)
+                    left -= len(block)
             if progress:
                 progress(path)
     finally:
@@ -256,14 +269,32 @@ def messages():
 _msg_lock = threading.Lock()
 
 
-def state_add_message(cid, who, text, sent, file=None):
-    item = {"channel": cid, "from": who, "text": text, "sent": sent, "time": time.time()}
+def state_add_message(cid, who, text, sent, file=None, waiting=False):
+    """Keeps a message for the chats. Its id."""
+    import secrets
+    item = {"id": secrets.token_hex(6), "channel": cid, "from": who, "text": text, "sent": sent, "time": time.time()}
     if file:
         item["file"] = file
+    if waiting:
+        item["waiting"] = True
     with _msg_lock:
         msgs = messages()
         msgs.append(item)
         store.save(messages_path(), msgs[-5000:])
+    return item["id"]
+
+
+def mark_messages(outcome):
+    """{message id: "sent" | "gone"} for messages that were waiting."""
+    with _msg_lock:
+        msgs = messages()
+        for m in msgs:
+            how = outcome.get(m.get("id"))
+            if how:
+                m.pop("waiting", None)
+                if how == "gone":
+                    m["failed"] = True
+        store.save(messages_path(), msgs)
 
 
 class Lines:
@@ -332,10 +363,20 @@ class FolderNode:
                 self.head[who] = b""
                 self.start(who, line)
                 continue
-            f, left, tmp, final = cur
+            f, left, tmp, final = cur[:4]
             part, block = block[:left], block[left:]
             if f:
-                f.write(part)
+                try:
+                    f.write(part)
+                except OSError as e:  # (the disk is full, say: the rest of this file is skipped)
+                    f.close()
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                    cur[0] = None
+                    cur[3] = None
+                    state_add_message(self.cid, who, f"{os.path.basename(final)} wasn't saved: {_why(e)}", sent=False)
             left -= len(part)
             cur[1] = left
             if left == 0:
@@ -344,27 +385,32 @@ class FolderNode:
     def start(self, who, line):
         try:
             head = json.loads(line)
-            name = os.path.basename(str(head.get("file") or "")).strip() or "file"
+            name = osdep.safe_name(os.path.basename(str(head.get("file") or "").replace("\\", "/")))
             size = int(head.get("size") or 0)
         except (ValueError, TypeError, AttributeError):
-            self.cur[who] = [None, 0, None, None]
+            self.cur[who] = [None, 0, None, None, {}]
             return
-        folder = os.path.join(self.path, peers.name_of(who).replace("/", "-"))
-        os.makedirs(folder, exist_ok=True)
+        folder = os.path.join(self.path, osdep.safe_name(peers.name_of(who), "machine"))
         f = tmp = final = None
         if self.limit is None or folder_used(self.path) + size <= self.limit:
-            final = _free_name(os.path.join(folder, name))
-            tmp = final + ".part"
-            f = open(tmp, "wb")
+            try:
+                os.makedirs(folder, exist_ok=True)
+                final = _free_name(os.path.join(folder, name))
+                tmp = final + ".part"
+                f = open(tmp, "wb")
+            except OSError as e:
+                f = tmp = final = None
+                state_add_message(self.cid, who, f"{name} wasn't saved: {_why(e)}", sent=False)
         else:
             state_add_message(self.cid, who, f"{name} wasn't saved: this computer takes at most "
                                              f"{self.limit / 1024 ** 3:g} GB of received files.", sent=False)
-        self.cur[who] = [f, size, tmp, final]
+        meta = {k: head[k] for k in ("path", "mtime") if head.get(k) is not None}
+        self.cur[who] = [f, size, tmp, final, meta]
         if size == 0:
             self.finish(who)
 
     def finish(self, who):
-        f, _, tmp, final = self.cur.pop(who)
+        f, _, tmp, final, _ = self.cur.pop(who)
         if f:
             f.close()
             os.replace(tmp, final)
@@ -377,6 +423,15 @@ class FolderNode:
                 os.remove(cur[2])  # (cut off half way)
             except OSError:
                 pass
+
+
+def _why(e):
+    import errno
+    if getattr(e, "errno", None) == errno.ENOSPC:
+        return "this computer's disk is full."
+    if getattr(e, "errno", None) in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return "Server Link may not write in that folder."
+    return "it couldn't be written here."
 
 
 def _free_name(path):
@@ -425,11 +480,10 @@ class InputHere:
 
     def feed(self, block, who):
         import subprocess
-        import sys
-        from ..media.runner import _entry
+        from .. import osdep
         for line in self.lines.take(block, who):
             if self.proc is None or self.proc.poll() is not None:
-                self.proc = subprocess.Popen([sys.executable, _entry(), "--input-here"],
+                self.proc = subprocess.Popen(osdep.command("--input-here"),
                                              stdin=subprocess.PIPE, start_new_session=True)
             try:
                 self.proc.stdin.write(line.strip() + b"\n")

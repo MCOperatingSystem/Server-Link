@@ -20,6 +20,7 @@ suggest any machine's inside setup; the machine decides: a server takes suggesti
 itself, a computer with auto-accept on takes them at once (and can change them after),
 otherwise the person accepts, declines or just looks. Locked parts are never touched."""
 
+import hashlib
 import os
 import secrets
 import socket
@@ -117,18 +118,92 @@ def stamps():
     return tuple(store.mtime(_p(n)) for n in ("network.json", "settings.json", "setup.json"))
 
 
+def admins(plan):
+    """The machines that may change the network: its creator and whoever the creator made admin."""
+    grant = (plan.get("admins_grant") or {})
+    members = plan.get("members", {})
+    return [plan.get("admin")] + [d for d in grant.get("admins", []) if d != plan.get("admin") and d in members]
+
+
 def is_admin(net=None):
     net = net or network()
-    return bool(net and net.get("ca_key") and net["plan"].get("admin") == identity()["device"])
+    return bool(net and net.get("ca_key") and identity()["device"] in admins(net["plan"]))
+
+
+def has_code(net=None):
+    """An admin that knows the network's newest code (and can let new machines in)."""
+    net = net or network()
+    return bool(is_admin(net) and net.get("code") and
+                int(net.get("code_n", 0)) >= int(net["plan"].get("code_n", 0)))
+
+
+def is_creator(net=None):
+    net = net or network()
+    return bool(net and net["plan"].get("admin") == identity()["device"])
+
+
+def _grant_body(plan, grant):
+    return {"network": plan["network"]["id"], "admins": list(grant.get("admins", [])), "n": int(grant.get("n", 0))}
+
+
+def make_grant(net, admin_list):
+    """(creator) The list of admins, signed with the creator's own key."""
+    old = net["plan"].get("admins_grant") or {}
+    grant = {"admins": sorted(set(admin_list) - {net["plan"]["admin"]}), "n": int(old.get("n", 0)) + 1}
+    grant["sig"] = crypto.sign(crypto.load_key(identity()["key"]), _grant_body(net["plan"], grant))
+    return grant
+
+
+def _member_key(plans, device):
+    for plan in plans:
+        pem = (plan.get("members", {}).get(device) or {}).get("key")
+        if pem:
+            try:
+                pub = crypto.load_public(pem)
+            except ValueError:
+                continue
+            if crypto.device_id(pub) == device:
+                return pub
+    return None
+
+
+def _grant_ok(cur, new):
+    """The new plan's admin list is the old one, or a newer one the creator signed."""
+    g_old, g_new = cur.get("admins_grant") or {}, new.get("admins_grant") or {}
+    if _grant_body(cur, g_old) == _grant_body(new, g_new) and g_old.get("sig") == g_new.get("sig"):
+        return True
+    if not g_new or int(g_new.get("n", 0)) <= int(g_old.get("n", 0)):
+        return False
+    root = _member_key([cur, new], cur.get("admin"))
+    return bool(root) and crypto.verify_key(root, _grant_body(new, g_new), g_new.get("sig", ""))
+
+
+def _signer_ok(cur, new):
+    """In a network with more than one admin every plan names who made it, signed with their key."""
+    if not (cur.get("admins_grant") or new.get("admins_grant")):
+        return True  # (only the creator can sign: the network key is only theirs)
+    if new.get("admin") != cur.get("admin") or not _grant_ok(cur, new):
+        return False
+    signer = (new.get("signer") or {})
+    who = signer.get("device")
+    leaving = who in admins(cur) and who not in new.get("members", {})  # (an admin's own leaving)
+    if who not in admins(new) and not leaving:
+        return False
+    key = _member_key([cur, new], who)
+    body = dict(new, signer={"device": who})
+    return bool(key) and crypto.verify_key(key, body, signer.get("sig", ""))
 
 
 def create(name):
     """A new network with this machine as its admin."""
+    if network():
+        raise RuntimeError("This computer is already in a network. Leave it (or delete it) first.")
     ident = identity()
     ca_key, ca_cert = crypto.new_ca(name)
     did, cert = crypto.issue(ca_key, ca_cert, crypto.public_pem(crypto.load_key(ident["key"])))
     plan = {"network": {"id": secrets.token_hex(8), "name": name[:60]}, "version": 1, "admin": did,
-            "deleted": False, "members": {did: {"name": nice_hostname(), "kind": kind(), "x": 0, "y": 0}},
+            "deleted": False, "members": {did: {"name": nice_hostname(), "kind": kind(), "x": 0, "y": 0,
+                                                "key": crypto.public_pem(crypto.load_key(ident["key"]))}},
             "channels": {}, "suggestions": {}}
     net = {"ca": crypto.cert_pem(ca_cert), "cert": crypto.cert_pem(cert), "ca_key": crypto.key_pem(ca_key),
            "code": protocol.new_code(), "plan": plan}
@@ -141,6 +216,10 @@ def sign_plan(net, plan):
     """The admin's change: a new version of the plan, signed (the service passes it on)."""
     plan = dict(plan)
     plan["version"] = int(net["plan"].get("version", 0)) + 1
+    if plan.get("admins_grant") or net["plan"].get("admins_grant"):
+        me = identity()["device"]
+        plan["signer"] = {"device": me}
+        plan["signer"]["sig"] = crypto.sign(crypto.load_key(identity()["key"]), dict(plan, signer={"device": me}))
     net = dict(net, plan=plan, signature=crypto.sign(crypto.load_key(net["ca_key"]), plan))
     save_network(net)
     return net
@@ -150,19 +229,50 @@ def plan_ok(net, plan, signature):
     return crypto.verify(crypto.load_cert(net["ca"]), plan, signature)
 
 
+def unique_name(plan, name, device=None):
+    """NAME, or "NAME 2", "NAME 3"… when another machine of the plan is already called that
+    (two laptops called "archlinux" would be hard to tell apart)."""
+    name = (name or "").strip()[:56] or "A computer"
+    taken = {(m.get("name") or "").lower() for d, m in plan.get("members", {}).items() if d != device}
+    out, n = name, 2
+    while out.lower() in taken:
+        out, n = f"{name} {n}", n + 1
+    return out
+
+
+def plan_order(plan, signature):
+    """Which of two plans wins: the one with the creator's newest admin list (so an admin who
+    was taken out can't win with changes made after that, while away), then the higher
+    version; two admins' changes made at the same moment are settled the same way on every
+    machine, by their signatures."""
+    return (int((plan.get("admins_grant") or {}).get("n", 0)), int(plan.get("version", 0)),
+            hashlib.sha256(str(signature).encode()).hexdigest()[:16])
+
+
+def order_of(got):
+    """A plan order another machine told (older versions sent [version, hash])."""
+    o = list(got.get("order") or [got.get("version", 0), ""])
+    if len(o) == 2:
+        o = [0] + o
+    return (int(o[0]), int(o[1]), str(o[2]))
+
+
 def adopt(plan, signature):
-    """A newer plan from another member (signed by the admin). True when taken."""
+    """A newer plan from another member (signed by an admin). True when taken."""
     net = network()
     if not net or plan.get("network", {}).get("id") != net["plan"]["network"]["id"]:
         return False
-    if int(plan.get("version", 0)) <= int(net["plan"].get("version", 0)):
+    if plan_order(plan, signature) <= plan_order(net["plan"], net.get("signature", "")):
         return False
-    if not plan_ok(net, plan, signature):
+    if not plan_ok(net, plan, signature) or not _signer_ok(net["plan"], plan):
         return False
     if plan.get("deleted") or identity()["device"] not in plan.get("members", {}):
         leave()  # (the network was deleted, or this machine was removed from it)
         return True
     net["plan"], net["signature"] = plan, signature
+    if net.get("ca_key") and identity()["device"] not in admins(plan):
+        net.pop("ca_key", None)  # (no longer an admin: the network's keys go)
+        net.pop("code", None)
     save_network(net)
     return True
 
@@ -196,7 +306,7 @@ def channels_for(plan, me):
     """The same for any machine of the plan."""
     out = {}
     for cid, ch in plan.get("channels", {}).items():
-        if me not in (ch["a"], ch["b"]):
+        if not me or me not in (ch["a"], ch["b"]):
             continue
         mine_a = me == ch["a"]
         out[cid] = dict(ch, other=ch["b"] if mine_a else ch["a"],

@@ -19,6 +19,7 @@ from .. import paths, protocol
 from ..media import catalog
 from ..media.compile import CHANNEL_OPTS
 from ..node import setup as setups
+from .addmenu import AddMenu
 from .graph import Box, Canvas, Port, Wire
 
 KIND_COLORS = {k: v["color"] for k, v in protocol.CHANNEL_TYPES.items()}
@@ -51,8 +52,10 @@ class InsideView(Canvas):
         self.can_lock = False
         self.problems = {}
         self.connect.connect(self.made)
-        self.moved.connect(self.box_moved)
+        self.moved_many.connect(self.boxes_moved)
         self.menu.connect(self.context)
+        self.rewired.connect(self.rewire)
+        self.dropped.connect(self.dropped_wire)
         self.failed = None
 
     def load(self, setup, channels, names, editable, locks=(), can_lock=False, problems=None):
@@ -64,16 +67,36 @@ class InsideView(Canvas):
         if getattr(self, "_key", None) == key:
             return
         self._key = copy.deepcopy(key)
-        picked = self.picked_now()
+        picked = getattr(self, "after_load", None) or [p for p in self.picked_all() if p[0] == "box"]
+        self.after_load = None
+        names = dict(names)
+        names.setdefault("", "nobody yet")
         self.setup, self.channels, self.names = setup, channels, names
         self.editable, self.locks, self.can_lock = editable, list(locks), can_lock
         self.clear()
+        self.empty_text = self.empty_hint()
         for nid, n in setup["nodes"].items():
             self.add_box(self.box_for(nid, n), n["x"], n["y"])
         for i, (a, b, pa, pb) in enumerate(setup["links"]):
             color = self.port_color(a, "o", pa)
             self.add_wire(Wire(self, i, (a, f"o{pa}"), (b, f"i{pb}"), color))
         self.done(picked)
+
+    def empty_hint(self):
+        if not self.editable:
+            return "Nothing set up inside yet."
+        lines = []
+        for cid, ch in self.channels.items():
+            kind = protocol.CHANNEL_TYPES.get(ch.get("type"), {}).get("label", ch.get("type"))
+            name = f"{ch['name']} ({kind})" if ch.get("name") else kind
+            other = self.names.get(ch.get("other") or "", "nobody yet")
+            how = "both ways with" if ch.get("send") and ch.get("receive") else ("to" if ch.get("send") else "from")
+            lines.append(f"{name} {how} {other}")
+        head = "Nothing is set up here yet: nothing arrives or leaves."
+        if lines:
+            return (head + "\n\nChannels of this machine:\n" + "\n".join(lines[:8]) + ("\n…" if len(lines) > 8 else "")
+                    + "\n\nRight-click (or Shift+A) and pick Network input / Network output to use one.")
+        return head + "\n\nRight-click (or Shift+A) to add a box. The admin makes channels to other machines."
 
     # ------------------------------------------------------------------ boxes
     def kind_of(self, nid, side, index):
@@ -127,7 +150,7 @@ class InsideView(Canvas):
                 path = n["props"].get("path") or paths.received()
                 limit = n["props"].get("limit_gb")
                 sub = path.replace(os.path.expanduser("~"), "~") + (f" · up to {limit} GB" if limit else "")
-            return Box(self, nid, n["props"].get("#title") or spec["title"], sub, ports, width=230,
+            return Box(self, nid, n["props"].get("#label") or n["props"].get("#title") or spec["title"], sub, ports, width=230,
                        movable=self.editable, locked=locked)
         spec = catalog.NODES.get(t)
         if spec:
@@ -136,6 +159,7 @@ class InsideView(Canvas):
             problem = self.problems.get(nid)
             sub = self.summary(spec, n["props"])
             title = n["props"].get("Note")[:40] if t == "note" and n["props"].get("Note") else spec["title"]
+            title = n["props"].get("#label") or title
             return Box(self, nid, title, sub, ports, width=220, movable=self.editable, locked=locked,
                        footer=("⚠ " + problem[:60]) if problem else "")
         # something this version doesn't know
@@ -171,46 +195,179 @@ class InsideView(Canvas):
         self._key = None
         self.changed.emit(copy.deepcopy(self.setup))
 
-    def made(self, src, dst):
-        if not self.editable or not src[1] or not dst[1]:
-            return
-        a, pa = src[0], int(src[1][1:])
-        b, pb = dst[0], int(dst[1][1:])
+    def ports_of(self, nid, side):
+        """[(index, kind)] of a box's inputs ("i") or outputs ("o")."""
+        n = self.setup["nodes"].get(nid)
+        if not n:
+            return []
+        if n["type"] in (setups.CHANNEL_IN, setups.CHANNEL_OUT):
+            has = (n["type"] == setups.CHANNEL_IN) == (side == "o")
+            return [(0, self.kind_of(nid, side, 0))] if has else []
+        spec = BUILTIN.get(n["type"])
+        if spec:
+            return [(i, k) for i, (_, k) in enumerate(spec["in" if side == "i" else "out"])]
+        spec = catalog.NODES.get(n["type"])
+        if spec:
+            return [(i, k) for i, (_, k) in enumerate(spec["ins" if side == "i" else "outs"])]
+        return []
+
+    def fitting(self, nid, side, kind):
+        """The port of that box a wire of that kind goes into: a free one first."""
+        ok = [i for i, k in self.ports_of(nid, side) if not kind or not k or k == kind]
+        if not ok:
+            return None
+        used = {lk[3] if side == "i" else lk[2] for lk in self.setup["links"]
+                if lk[1 if side == "i" else 0] == nid}
+        return next((i for i in ok if i not in used), ok[0])
+
+    def link_for(self, src, dst):
+        """[a, b, pa, pb] for a wire from src to dst ((box, "oN"/None), (box, "iN"/None)), or a reason."""
+        a, b = src[0], dst[0]
+        if a == b:
+            return "A box can't be wired into itself."
+        if src[1] is None and dst[1] is None:
+            return None
+        if src[1] is None:
+            pb = int(dst[1][1:])
+            pa = self.fitting(a, "o", self.kind_of(b, "i", pb))
+        else:
+            pa = int(src[1][1:])
+        if dst[1] is None:
+            pb = self.fitting(b, "i", self.kind_of(a, "o", pa))
+        elif src[1] is not None:
+            pb = int(dst[1][1:])
+        if pa is None or pb is None:
+            kind = self.kind_of(a, "o", pa) if pa is not None else self.kind_of(b, "i", pb)
+            label = protocol.CHANNEL_TYPES.get(kind, {}).get("label", "That")
+            return f"{label} can't go into that box."
         ka, kb = self.kind_of(a, "o", pa), self.kind_of(b, "i", pb)
         if ka and kb and ka != kb:
-            if self.failed:
-                self.failed(f"{protocol.CHANNEL_TYPES[ka]['label']} can't go into "
-                            f"{protocol.CHANNEL_TYPES[kb]['label'].lower()}.")
-            return
+            return (f"{protocol.CHANNEL_TYPES[ka]['label']} can't go into "
+                    f"{protocol.CHANNEL_TYPES[kb]['label'].lower()}.")
         if a in self.locks or b in self.locks:
-            if self.failed:
-                self.failed("That box is locked. Unlock it first (right-click it).")
+            return "That box is locked. Unlock it first (right-click it)."
+        return [a, b, pa, pb]
+
+    def say(self, text):
+        if self.failed and text:
+            self.failed(text)
+
+    def made(self, src, dst):
+        if not self.editable:
             return
-        link = [a, b, pa, pb]
+        link = self.link_for(src, dst)
+        if not isinstance(link, list):
+            return self.say(link)
         if link not in self.setup["links"]:
             self.setup["links"].append(link)
             self.emit()
 
-    def box_moved(self, nid, x, y):
-        n = self.setup["nodes"].get(nid)
-        if self.editable and n and (round(x), round(y)) != (round(n["x"]), round(n["y"])):
-            n["x"], n["y"] = float(x), float(y)
+    def rewire(self, index, dst, scene_pos, global_pos):
+        """A wire's input end was taken somewhere else (or dropped on empty space)."""
+        if not self.editable or not (0 <= index < len(self.setup["links"])):
+            return
+        old = self.setup["links"][index]
+        if old[1] in self.locks:
+            return self.say("That box is locked. Unlock it first (right-click it).")
+        src = (old[0], f"o{old[2]}")
+        if dst is None:
+            self.setup["links"].pop(index)
             self.emit()
-
-    def add_node(self, kind, props, pos):
-        nid = secrets.token_hex(3)
-        self.setup["nodes"][nid] = {"type": kind, "x": float(pos.x()), "y": float(pos.y()), "props": props}
+            self.dropped_wire((old[0], f"o{old[2]}", True), scene_pos, global_pos)
+            return
+        link = self.link_for(src, dst)
+        if not isinstance(link, list):
+            return self.say(link)
+        self.setup["links"].pop(index)
+        if link not in self.setup["links"]:
+            self.setup["links"].append(link)
         self.emit()
 
+    def boxes_moved(self, moves):
+        changed = False
+        for nid, x, y in moves:
+            n = self.setup["nodes"].get(nid)
+            if self.editable and n and (round(x), round(y)) != (round(n["x"]), round(n["y"])):
+                n["x"], n["y"] = float(x), float(y)
+                changed = True
+        if changed:
+            self.emit()
+
+    def add_node(self, kind, props, pos, wire=None):
+        """A new box; wire=(box, port, output): the wire being dragged goes into (or out of) it."""
+        nid = secrets.token_hex(3)
+        self.setup["nodes"][nid] = {"type": kind, "x": float(pos.x()), "y": float(pos.y()), "props": props}
+        if wire:
+            box, port, output = wire
+            link = self.link_for((box, port), (nid, None)) if output else self.link_for((nid, None), (box, port))
+            if isinstance(link, list):
+                self.setup["links"].append(link)
+        self.emit()
+        return nid
+
+    def add_entries(self, pos, wire=None):
+        """What the add menu offers: [(group, title, callback)], only what fits the dragged wire."""
+        kind = None
+        if wire:
+            box, port, output = wire
+            kind = self.kind_of(box, "o" if output else "i", int(port[1:]))
+            if self.setup["nodes"].get(box, {}).get("type") in (setups.CHANNEL_IN, setups.CHANNEL_OUT) and not kind:
+                kind = None
+
+        def fits(ins, outs):
+            if not wire:
+                return True
+            rows = ins if wire[2] else outs
+            return any(not kind or not k or k == kind for k in rows)
+
+        out = []
+        have = {(n["type"], n["props"].get("channel")) for n in self.setup["nodes"].values()}
+        for cid, ch in self.channels.items():
+            label = f"{self.names.get(ch['other'], '?')}: {protocol.CHANNEL_TYPES[ch['type']]['label']}" + (
+                f" \"{ch['name']}\"" if ch.get("name") else "")
+            if ch.get("receive") and (setups.CHANNEL_IN, cid) not in have and fits([], [ch["type"]]):
+                out.append(("Network input (what arrives)", label,
+                            lambda c=cid: self.add_node(setups.CHANNEL_IN, {"channel": c}, pos, wire)))
+            if ch.get("send") and (setups.CHANNEL_OUT, cid) not in have and fits([ch["type"]], []):
+                out.append(("Network output (what goes out)", label,
+                            lambda c=cid: self.add_node(setups.CHANNEL_OUT, {"channel": c}, pos, wire)))
+        if not wire:
+            out.append(("Network input (what arrives)", "Blank: pick its channel later",
+                        lambda: self.add_node(setups.CHANNEL_IN, {"channel": ""}, pos)))
+            out.append(("Network output (what goes out)", "Blank: pick its channel later",
+                        lambda: self.add_node(setups.CHANNEL_OUT, {"channel": ""}, pos)))
+        for t, spec in BUILTIN.items():
+            if fits([k for _, k in spec["in"]], [k for _, k in spec["out"]]):
+                props = {"path": paths.received(), "limit_gb": "20"} if t == "folder" else {}
+                out.append(("", spec["title"], lambda t=t, props=props: self.add_node(t, dict(props), pos, wire)))
+        for group in catalog.GROUPS:
+            for t, spec in catalog.NODES.items():
+                if spec["group"] == group and not spec.get("hidden") and \
+                        fits([k for _, k in spec["ins"]], [k for _, k in spec["outs"]]):
+                    out.append((group, spec["title"], lambda t=t, spec=spec: self.add_node(
+                        t, {o.key: o.default for o in spec["opts"] if o.default != ""}, pos, wire)))
+        return out
+
+    def dropped_wire(self, wire, scene_pos, global_pos):
+        """A wire dropped on empty space: offer what can take it, and wire the new box up."""
+        if not self.editable or global_pos is None:
+            return
+        AddMenu(self, self.add_entries(scene_pos, wire), "Add and connect:").popup_at(global_pos)
+
     def context(self, kind, key, scene_pos, global_pos):
-        if kind == "delete:box":
-            return self.delete_box(key)
-        if kind == "delete:wire":
-            return self.delete_wire(key)
+        if kind == "delete:many":
+            return self.delete_many(key)
         if global_pos is None or kind == "port":
+            return
+        if kind == "disconnect":
+            if self.editable:
+                m = QMenu(self)
+                m.addAction("Disconnect inputs", lambda: self.disconnect_port(*key))
+                m.exec(global_pos)
             return
         m = QMenu(self)
         if kind == "box":
+            picked = [k for t, k in self.picked_all() if t == "box"] or [key]
             if self.can_lock:
                 locked = key in self.locks
                 m.addAction("Unlock" if locked else "Lock (suggestions never touch it)", lambda: self.toggle_lock(key))
@@ -219,39 +376,92 @@ class InsideView(Canvas):
                 if n.get("type") == "folder":
                     m.addAction("Pick the folder…", lambda: self.pick_folder(key))
                     m.addAction("Size limit…", lambda: self.folder_limit(key))
-                m.addAction("Remove", lambda: self.delete_box(key))
+                m.addAction("Rename…", lambda: self.rename(key))
+                m.addAction("Disconnect", lambda: self.disconnect(picked))
+                m.addAction("Duplicate", lambda: self.duplicate(picked))
+                m.addSeparator()
+                m.addAction(f"Tidy {len(picked)} boxes (Ctrl+L)" if len(picked) > 1 else "Tidy layout (Ctrl+L)",
+                            self.tidy)
+                if self.last_tidy:
+                    m.addAction("Undo tidy (Ctrl+Z)", self.undo_tidy)
+                m.addSeparator()
+                m.addAction(f"Delete {len(picked)} boxes" if len(picked) > 1 else "Delete",
+                            lambda: self.delete_boxes(picked))
         elif kind == "wire":
             if self.editable:
-                m.addAction("Remove this wire", lambda: self.delete_wire(key))
+                m.addAction("Remove connection", lambda: self.delete_wire(key))
         elif self.editable:
-            have = {(n["type"], n["props"].get("channel")) for n in self.setup["nodes"].values()}
-            got = m.addMenu("Network input (what arrives)")
-            send = m.addMenu("Network output (what goes out)")
-            for cid, ch in self.channels.items():
-                label = f"{self.names.get(ch['other'], '?')}: {protocol.CHANNEL_TYPES[ch['type']]['label']}" + (
-                    f" \"{ch['name']}\"" if ch.get("name") else "")
-                if ch.get("receive") and (setups.CHANNEL_IN, cid) not in have:
-                    got.addAction(label, lambda c=cid: self.add_node(setups.CHANNEL_IN, {"channel": c}, scene_pos))
-                if ch.get("send") and (setups.CHANNEL_OUT, cid) not in have:
-                    send.addAction(label, lambda c=cid: self.add_node(setups.CHANNEL_OUT, {"channel": c}, scene_pos))
-            for menu, t in ((got, setups.CHANNEL_IN), (send, setups.CHANNEL_OUT)):
-                if menu.isEmpty():
-                    menu.addAction("No channel for it yet: pick one later" if not self.channels else
-                                   "Every channel already has one: add a blank one",
-                                   lambda t=t: self.add_node(t, {"channel": ""}, scene_pos))
-            m.addSeparator()
-            m.addAction("Chat", lambda: self.add_node("chat", {}, scene_pos))
-            m.addAction("Folder", lambda: self.add_node("folder", {"path": paths.received(), "limit_gb": "20"},
-                                                        scene_pos))
-            m.addSeparator()
-            for group in catalog.GROUPS:
-                sub = m.addMenu(group)
-                for t, spec in catalog.NODES.items():
-                    if spec["group"] == group and not spec.get("hidden"):
-                        sub.addAction(spec["title"], lambda t=t, spec=spec: self.add_node(
-                            t, {o.key: o.default for o in spec["opts"] if o.default != ""}, scene_pos))
+            AddMenu(self, self.add_entries(scene_pos)).popup_at(global_pos)
+            return
         if not m.isEmpty():
             m.exec(global_pos)
+
+    def rename(self, nid):
+        n = self.setup["nodes"].get(nid)
+        if not n or nid in self.locks:
+            return
+        name, ok = QInputDialog.getText(self, "Rename", "Name (empty: its usual name):",
+                                        text=n["props"].get("#label", ""))
+        if ok:
+            if name.strip():
+                n["props"]["#label"] = name.strip()[:40]
+            else:
+                n["props"].pop("#label", None)
+            self.emit()
+
+    def disconnect(self, nids):
+        keep = [lk for lk in self.setup["links"] if not ({lk[0], lk[1]} & set(nids)) or
+                lk[0] in self.locks or lk[1] in self.locks]
+        if keep != self.setup["links"]:
+            self.setup["links"] = keep
+            self.emit()
+
+    def disconnect_port(self, nid, port):
+        if nid in self.locks:
+            return
+        pb = int(port[1:])
+        self.setup["links"] = [lk for lk in self.setup["links"] if not (lk[1] == nid and lk[3] == pb)]
+        self.emit()
+
+    def duplicate(self, nids):
+        """Copies of the boxes (and the wires between them), a little down and right."""
+        new = {}
+        for nid in nids:
+            n = self.setup["nodes"].get(nid)
+            if not n or n["type"] in (setups.CHANNEL_IN, setups.CHANNEL_OUT) and n["props"].get("channel"):
+                continue  # (one box per channel)
+            c = copy.deepcopy(n)
+            c["x"], c["y"] = n["x"] + 30, n["y"] + 30
+            new[nid] = secrets.token_hex(3)
+            self.setup["nodes"][new[nid]] = c
+        for a, b, pa, pb in list(self.setup["links"]):
+            if a in new and b in new:
+                self.setup["links"].append([new[a], new[b], pa, pb])
+        if new:
+            self.emit()
+            self.after_load = [("box", k) for k in new.values()]
+
+    def delete_many(self, picked):
+        if not self.editable:
+            return
+        wires = {k for t, k in picked if t == "wire"}
+        boxes = {k for t, k in picked if t == "box" and k not in self.locks}
+        links = [lk for i, lk in enumerate(self.setup["links"])
+                 if not (i in wires and lk[0] not in self.locks and lk[1] not in self.locks)]
+        links = [lk for lk in links if lk[0] not in boxes and lk[1] not in boxes]
+        for nid in boxes:
+            self.setup["nodes"].pop(nid, None)
+        if boxes or links != self.setup["links"]:
+            self.setup["links"] = links
+            self.emit()
+
+    def delete_boxes(self, nids):
+        gone = [n for n in nids if n not in self.locks]
+        for nid in gone:
+            self.setup["nodes"].pop(nid, None)
+        self.setup["links"] = [lk for lk in self.setup["links"] if lk[0] not in gone and lk[1] not in gone]
+        if gone:
+            self.emit()
 
     def delete_box(self, nid):
         if not self.editable or nid in self.locks:
@@ -323,9 +533,10 @@ class Settings(QWidget):
         n = self.view.setup["nodes"].get(self.nid) if self.nid else None
         if not n:
             self.note("<b>Inside this computer</b>")
-            self.note("Right-click the empty space to add a box: what arrives from a channel, what to send into one, "
-                      "a chat, a folder, a camera, the microphone, effects… Drag from a dot on the right to a dot on "
-                      "the left to wire them. Click a box for its settings.", True)
+            self.note("Right-click the empty space (or press Shift+A) to add a box: what arrives from a channel, what "
+                      "to send into one, a chat, a folder, a camera, the microphone, effects… Type in the menu to find "
+                      "one. Drag from a dot on the right to a dot on the left to wire them, or let go on empty space "
+                      "to add something that fits. Click a box for its settings.", True)
             self.lay.addStretch()
             return
         t = n["type"]

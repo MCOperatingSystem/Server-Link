@@ -47,6 +47,9 @@ class Machine:
         if server:
             open(os.path.join(self.home, "server-mark"), "w").close()
         self.device = self.py("from server_link.node import state; print(state.identity()['device'])").strip()
+        self.start()
+
+    def start(self):
         self.proc = subprocess.Popen([sys.executable, os.path.join(SRC, "server-link"), "--daemon"], env=self.env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -293,7 +296,8 @@ class NetworkTest(unittest.TestCase):
         # removing her takes her out of the network
         me.py("from server_link.node import admin; admin.remove(%r)" % sister.device)
         wait(lambda: sister.state("state.network() is None"))
-        self.assertNotIn(cam, me.state("state.network()['plan']['channels']"))
+        # her channel ends stay, not connected yet, for another machine
+        self.assertEqual(me.state("state.network()['plan']['channels']")[cam]["a"], "")
 
 
 class SetupTest(unittest.TestCase):

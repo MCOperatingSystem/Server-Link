@@ -7,11 +7,10 @@ import collections
 import os
 import socket
 import subprocess
-import sys
 import threading
 import time
 
-from .. import paths, store
+from .. import osdep, paths, store
 from ..node import channels, peers, state
 from . import compile as comp
 
@@ -28,12 +27,6 @@ def _connect(port, alive, timeout=20):
         except OSError:
             time.sleep(0.1)
     return None
-
-
-def _entry():
-    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    p = os.path.join(here, "server-link")
-    return p if os.path.exists(p) else "/usr/bin/server-link"
 
 
 class Feed:
@@ -100,12 +93,20 @@ class Running:
             threading.Thread(target=self.feed, args=(port, what, arg), daemon=True).start()
         for port, cid in self.job.sends:
             threading.Thread(target=self.send, args=(port, cid), daemon=True).start()
-        for port, w, h, cid, title in self.job.controls:
+        for port, w, h, cid, title, _ in self.job.controls:
             try:
-                self.helpers.append(subprocess.Popen([sys.executable, _entry(), "--control-window", str(port), str(w), str(h),
-                                                      cid or "-", title], stdin=subprocess.DEVNULL))
+                self.helpers.append(subprocess.Popen(osdep.command("--control-window", str(port), str(w), str(h),
+                                                                   cid or "-", title), stdin=subprocess.DEVNULL))
             except OSError as e:
                 self.log.append(f"Can't open the control window: {e}")
+        for port in self.job.players:
+            try:
+                self.helpers.append(subprocess.Popen(
+                    ["ffplay", "-hide_banner", "-loglevel", "error", "-nodisp", "-autoexit", "-fflags", "nobuffer",
+                     "-f", "s16le", "-ar", "48000", "-ch_layout", "stereo", "-i", f"tcp://127.0.0.1:{port}"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            except OSError as e:
+                self.log.append(f"Can't play the sound: {e}")
         for port, nid in self.job.taps:
             threading.Thread(target=self.tap, args=(port, nid), daemon=True).start()
         for path, cid in self.job.textfiles.items():

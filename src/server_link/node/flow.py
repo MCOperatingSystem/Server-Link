@@ -20,7 +20,7 @@ import threading
 import time
 import urllib.request
 
-from .. import paths, store
+from .. import osdep, paths, store
 from ..media import catalog
 from . import channels, peers, speech, state
 from . import setup as setups
@@ -408,20 +408,11 @@ class NotifyNode(Node):
         text = text_of(item).strip() or (os.path.basename(item.get("file", "")) if item.get("file") else "")
         if not text:
             return
-        if not shutil.which("notify-send"):
+        if not osdep.can_notify():
             raise RuntimeError("Notifications need notify-send (libnotify).")
         who = peers.name_of(item["from"]) if item.get("from") else None
         title = self.props.get("#title") or "Server Link"
-        subprocess.run(["notify-send", "-a", "Server Link", f"{title} ({who})" if who else title, text[:1000]],
-                       capture_output=True, timeout=10)
-
-
-def _clip_tools():
-    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
-        return ["wl-copy"], ["wl-paste", "-n"]
-    if shutil.which("xclip"):
-        return ["xclip", "-selection", "clipboard"], ["xclip", "-o", "-selection", "clipboard"]
-    return None, None
+        osdep.notify(f"{title} ({who})" if who else title, text[:1000], wait=True)
 
 
 class ClipboardNode(Node):
@@ -438,23 +429,21 @@ class ClipboardNode(Node):
         text = text_of(item)
         if not text:
             return
-        copy, _ = _clip_tools()
-        if not copy:
-            raise RuntimeError("The clipboard needs wl-clipboard (Wayland) or xclip (X11).")
         self.last = text
-        subprocess.run(copy, input=text.encode(), capture_output=True, timeout=10)
+        try:
+            osdep.clipboard_set(text)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise RuntimeError(f"Couldn't put it on the clipboard: {e}") from None
 
     def watch(self):
-        _, paste = _clip_tools()
-        if not paste:
+        if not osdep.clipboard_tools():
             self.problem("The clipboard needs wl-clipboard (Wayland) or xclip (X11).")
             return
         first = True
         while not self.stopped:
             try:
-                r = subprocess.run(paste, capture_output=True, timeout=5)
-                text = r.stdout.decode(errors="replace") if r.returncode == 0 else None
-            except (OSError, subprocess.TimeoutExpired):
+                text = osdep.clipboard_get()
+            except (OSError, subprocess.SubprocessError, RuntimeError):
                 text = None
             if text and text != self.last:
                 self.last = text
@@ -552,6 +541,169 @@ class WatchFolderNode(Node):
             time.sleep(2)
 
 
+MANIFEST = ".server-link-mirror.json"
+
+
+class MirrorNode(Node):
+    """RAID 1 over the network: keeps a folder the same on every machine whose Mirror box is
+    wired to it (through a two-way files channel). New and changed files go to the others at
+    once; every minute each side also says what it has, and the other sends what's missing or
+    newer there, so a machine that was off catches up. The newest copy of a file wins.
+    Deleting a file deletes it on the others too, but there it goes to the folder's
+    ".server-link-deleted" folder for 30 days, so a mistake can be undone."""
+
+    def start(self):
+        super().start()
+        self.index = os.path.join(paths.state(), f"mirror-{self.nid}", "known.json")
+        # relpath -> (size, mtime) already sent or taken (kept, so a restart doesn't send it all again)
+        self.known = {r: tuple(i) for r, i in (store.load(self.index, {}) or {}).items()}
+        self.saved_known = dict(self.known)
+        self.gone_path = os.path.join(paths.state(), f"mirror-{self.nid}", "deleted.json")
+        self.gone = store.load(self.gone_path, {}) or {}  # relpath -> [mtime of the copy deleted, when]
+        self.last_manifest = 0
+        self.last_trash = 0
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def folder(self):
+        f = os.path.expanduser(self.props.get("folder") or "")
+        if not f:
+            raise RuntimeError("Pick the folder it keeps the same everywhere.")
+        os.makedirs(f, exist_ok=True)
+        return f
+
+    def scan(self, folder):
+        out = {}
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = [d for d in dirs if not d.startswith(".server-link")]
+            for n in files:
+                if n == MANIFEST or n.endswith((".part", ".crdownload", "~")) or n.startswith(".~lock"):
+                    continue
+                p = os.path.join(root, n)
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                out[os.path.relpath(p, folder).replace(os.sep, "/")] = (st.st_size, int(st.st_mtime))
+        return out
+
+    def send(self, folder, rel, info):
+        self.known[rel] = info
+        self.emit(0, {"file": os.path.join(folder, *rel.split("/")), "path": rel, "mtime": info[1], "from": None})
+
+    def watch(self):
+        sizes = {}
+        while not self.stopped:
+            try:
+                folder = self.folder()
+                now = self.scan(folder)
+                missing = [r for r in self.known if r not in now]
+                if missing:  # (deleted here: the others hear it with the next list, now)
+                    for r in missing:
+                        self.gone[r] = [self.known.pop(r)[1], time.time()]
+                    self.last_manifest = 0
+                for r in [r for r in self.gone if r in now or time.time() - self.gone[r][1] > 30 * 86400]:
+                    del self.gone[r]
+                if self.gone != store.load(self.gone_path, {}):
+                    store.save(self.gone_path, self.gone)
+                if time.time() - self.last_trash > 3600:
+                    self.last_trash = time.time()
+                    self.empty_trash(folder)
+                for rel, info in now.items():
+                    if self.known.get(rel) == info:
+                        continue
+                    if sizes.get(rel) == info:  # (stopped changing: send it)
+                        self.send(folder, rel, info)
+                    sizes[rel] = info
+                if self.known != self.saved_known:
+                    snap = dict(self.known)
+                    store.save(self.index, {r: list(i) for r, i in snap.items()})
+                    self.saved_known = snap
+                if time.time() - self.last_manifest > float(self.props.get("every") or 60):
+                    self.last_manifest = time.time()
+                    tmp = os.path.join(paths.state(), f"mirror-{self.nid}", MANIFEST)
+                    os.makedirs(os.path.dirname(tmp), exist_ok=True)
+                    store.save(tmp, {"files": {r: list(i) for r, i in now.items()}, "deleted": self.gone})
+                    self.emit(0, {"file": tmp, "path": MANIFEST, "from": None})
+                self.problem(None)
+            except Exception as e:  # noqa: BLE001 - shown on the box
+                self.problem(str(e))
+            for _ in range(10):
+                if self.stopped:
+                    return
+                time.sleep(0.3)
+
+    def handle(self, port, item):
+        src = item.get("file")
+        rel = str(item.get("path") or (os.path.basename(src) if src else ""))
+        if not src:
+            return
+        folder = self.folder()
+        if rel == MANIFEST:  # what another machine has: send it what it lacks or has older
+            try:
+                data = store.load(src, {}) or {}
+            finally:
+                _remove(src)
+            theirs, deleted = data.get("files") or {}, data.get("deleted") or {}
+            mine = self.scan(folder)
+            for r, d in deleted.items():  # (deleted there: here it goes to the deleted folder)
+                if r in mine and mine[r][1] <= int(d[0]):
+                    self.trash(folder, r)
+                    self.known.pop(r, None)
+                    mine.pop(r)
+            for r, info in mine.items():
+                t = theirs.get(r)
+                if not t or int(t[1]) < info[1]:
+                    self.send(folder, r, info)
+            return
+        parts = [osdep.safe_name(p) for p in rel.replace("\\", "/").split("/") if p not in ("", ".", "..")]
+        if not parts:
+            return _remove(src)
+        dest = os.path.join(folder, *parts)
+        mtime = int(item.get("mtime") or time.time())
+        try:
+            if os.path.exists(dest) and int(os.path.getmtime(dest)) >= mtime:
+                return _remove(src)  # (this one is as new or newer: it goes the other way)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.move(src, dest + ".part")
+            os.utime(dest + ".part", (mtime, mtime))
+            os.replace(dest + ".part", dest)
+            self.known["/".join(parts)] = (os.path.getsize(dest), mtime)
+        except OSError as e:
+            _remove(src)
+            raise RuntimeError(f"Couldn't keep {'/'.join(parts)}: {e.strerror or e}")
+
+
+    def trash(self, folder, rel):
+        src = os.path.join(folder, *rel.split("/"))
+        dest = os.path.join(folder, ".server-link-deleted", *rel.split("/"))
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            if os.path.exists(dest):
+                os.remove(dest)
+            os.replace(src, dest)
+            os.utime(dest)  # (when it was deleted: it stays 30 days from now)
+        except OSError:
+            pass
+
+    def empty_trash(self, folder):
+        top = os.path.join(folder, ".server-link-deleted")
+        for root, _, files in os.walk(top):
+            for n in files:
+                p = os.path.join(root, n)
+                try:
+                    if time.time() - os.path.getmtime(p) > 30 * 86400:
+                        os.remove(p)
+                except OSError:
+                    pass
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 class RunCommandNode(Node):
     def handle(self, port, item):
         text = text_of(item)
@@ -561,9 +713,9 @@ class RunCommandNode(Node):
         if not state.command_allowed(cmd):
             raise RuntimeError("This command came in a suggestion: allow it on This computer first.")
         if self.props.get("mode") == "arg":
-            argv, stdin = ["sh", "-c", cmd + ' "$1"', "sh", text], None
+            argv, stdin = osdep.shell(cmd, text), None
         else:
-            argv, stdin = ["sh", "-c", cmd], text
+            argv, stdin = osdep.shell(cmd), text
         r = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=300)
         out = (r.stdout or "").strip() or (r.stderr or "").strip()
         if out:
@@ -580,7 +732,7 @@ class ChannelOutNode(Node):
     def handle(self, port, item):
         cid = self.props.get("channel")
         if item.get("file"):
-            channels.send_files(cid, [item["file"]])
+            channels.send_files(cid, [{k: item.get(k) for k in ("file", "path", "mtime")}])
             return
         text = text_of(item).strip()
         if not text:
@@ -640,7 +792,7 @@ class MessengerNode(Node):
         cid, who = item.get("channel"), item.get("from")
         name = messenger.contacts().get(who, {}).get("name") or peers.name_of(who)
         if item.get("file"):
-            folder = os.path.join(paths.received(), name.replace("/", "-"))
+            folder = os.path.join(paths.received(), osdep.safe_name(name, "machine"))
             os.makedirs(folder, exist_ok=True)
             dest = channels._free_name(os.path.join(folder, os.path.basename(item["file"])))
             shutil.move(item["file"], dest)
@@ -656,7 +808,12 @@ class MessengerNode(Node):
             return
         history = self.histories.setdefault(who, [])
         msg = {"role": "user", "content": text}
-        answer = ask_ai(self.props, history, msg)
+        try:
+            answer = ask_ai(self.props, history, msg)
+        except Exception as e:  # noqa: BLE001 - the one asking hears why, instead of nothing
+            why = str(e) if isinstance(e, RuntimeError) else "its AI program didn't answer. Is Local AI working there?"
+            channels.send_text(cid, f"(This AI can't answer right now: {why})")
+            return
         history += [msg, {"role": "assistant", "content": answer}]
         del history[:-20]
         if answer:
@@ -664,17 +821,12 @@ class MessengerNode(Node):
 
 
 def _notify(title, text):
-    if shutil.which("notify-send"):
-        try:
-            subprocess.run(["notify-send", "-a", "MCOS Messenger", "-i", "internet-chat", title, text[:300]],
-                           capture_output=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+    osdep.notify(title, text[:300], app="MCOS Messenger", icon="internet-chat", wait=True)
 
 
 KINDS = {"ai": AiNode, "stt": SttNode, "tts": TtsNode, "notify": NotifyNode, "clipboard": ClipboardNode,
          "textlog": TextLogNode, "textfilter": TextFilterNode, "keyword": KeywordNode, "watchfolder": WatchFolderNode,
-         "runcmd": RunCommandNode, "snapshot": SnapshotNode, "motion": MotionNode, "voice": VoiceNode}
+         "runcmd": RunCommandNode, "mirror": MirrorNode, "snapshot": SnapshotNode, "motion": MotionNode, "voice": VoiceNode}
 SINKS = {setups.CHANNEL_OUT: ChannelOutNode, "folder": FolderSink, "subtitles": SubtitlesSink,
          "messenger": MessengerNode}
 
@@ -704,10 +856,10 @@ class FilesIn(channels.FolderNode):
         self.flow, self.nid = flow, nid
 
     def finish(self, who):
-        _, _, _, final = self.cur[who]
+        _, _, _, final, meta = self.cur[who]
         super().finish(who)
         if final:
-            self.flow.route(self.nid, 0, {"file": final, "from": who, "channel": self.cid})
+            self.flow.route(self.nid, 0, dict(meta, file=final, **{"from": who, "channel": self.cid}))
 
 
 # ---------------------------------------------------------------------- the whole thing
