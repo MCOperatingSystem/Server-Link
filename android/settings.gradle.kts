@@ -1,6 +1,6 @@
 // Server Link for Android. ":core" is the phone's Server Link in plain Kotlin (tested on a
 // computer against the real Python service); ":app" is the Android app around it.
-// Build only the core (no Android SDK needed): gradle -PcoreOnly :core:jar
+// Build only the core (no Android SDK needed): gradle -PcoreOnly :core:fatJar
 val coreOnly = providers.gradleProperty("coreOnly").isPresent
 pluginManagement {
     repositories {

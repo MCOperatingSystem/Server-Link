@@ -3,7 +3,7 @@
 running the Python service: it joins with the code, checks and passes on the signed plan
 (also with a second admin), is in MCOS Messenger, takes and sends text and files both
 ways, and leaves when the admin takes it out. Needs the core built:
-gradle -p android -PcoreOnly :core:jar (skipped otherwise)."""
+gradle -p android -PcoreOnly :core:fatJar (skipped otherwise)."""
 
 import json
 import os
@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_network import TMP, Machine, free_port, wait  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-JAR = os.environ.get("SERVER_LINK_PHONE_JAR") or os.path.join(ROOT, "android", "core", "build", "libs", "core.jar")
+JAR = os.environ.get("SERVER_LINK_PHONE_JAR") or os.path.join(ROOT, "android", "core", "build", "libs", "core-all.jar")
 
 
 class Phone:

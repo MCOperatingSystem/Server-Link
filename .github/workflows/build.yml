@@ -62,7 +62,7 @@ jobs:
         with:
           gradle-version: "8.14.3"
       - name: Build the phone's Server Link core (for its test against the computers)
-        run: gradle -p android -PcoreOnly :core:jar
+        run: gradle -p android -PcoreOnly :core:fatJar
       - name: Test
         # three machines on this one computer: joining, channels, setups, suggestions, locks,
         # chat, files, and 4K video + sound through ffmpeg; every sound and video node runs;
