@@ -24,6 +24,13 @@ channels are plugged into (the inside setup).
                                    each is its own machine in the network
   server-link --messenger           MCOS Messenger (message anyone in the network)
   server-link --daemon             the background service itself (server-link.service)
+
+  A computer can be in several networks:
+  server-link networks             this computer's networks
+  server-link another              room for one more network (then: --network ID create|join …)
+  server-link --network NAME|ID COMMAND …   a command for that network ("first": the first one)
+  server-link share NAME|ID cpu|net|nas PERCENT   how much of this computer it gets when all are busy
+  server-link share nas-total GB   NAS space for all networks together (0: no total)
 """
 import os
 import sys
@@ -37,6 +44,15 @@ osdep.hide_consoles()  # (Windows: no console windows popping up)
 
 
 def main(argv):
+    if len(argv) > 2 and argv[1] == "--network":
+        from server_link import paths
+        from server_link.node import share
+        slot = share.find_slot(argv[2])
+        if slot is None:
+            print(f"This computer isn't in a network called {argv[2]!r} (see: server-link networks).", file=sys.stderr)
+            return 1
+        paths.set_slot(slot)
+        argv = argv[:1] + argv[3:]
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "--daemon":
         from server_link.node import daemon

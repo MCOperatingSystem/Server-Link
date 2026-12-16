@@ -570,7 +570,11 @@ class MirrorNode(Node):
 
     def limit(self):
         """The most bytes the folder may hold here, or 0 for no limit."""
-        return int(catalog.num(self.props, "limit_gb", 0, 0, 1000000) * 1024 ** 3)
+        own = int(catalog.num(self.props, "limit_gb", 0, 0, 1000000) * 1024 ** 3)
+        if self.nid == "nas":  # (the NAS: with a total for all this computer's networks, its share of it)
+            from . import share
+            return share.nas_limit_bytes(own)
+        return own
 
     def room(self):
         return max(0, self.limit() - (self.used or 0)) if self.limit() else None
@@ -591,7 +595,7 @@ class MirrorNode(Node):
             store.save(path, usage)
 
     def full_text(self):
-        return f"Full: it may use {self.limit() / 1024 ** 3:g} GB here. New files from the others wait until there's room."
+        return f"Full: it may use {self.limit() / 1024 ** 3:.3g} GB here. New files from the others wait until there's room."
 
     def folder(self):
         f = os.path.expanduser(self.props.get("folder") or "")

@@ -8,6 +8,6 @@ import android.content.Intent
 /** After a restart (or an update) the phone is reachable again by itself. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (App.app.node.network() != null) LinkService.start(context)
+        if (App.app.anyNetwork()) LinkService.start(context)
     }
 }

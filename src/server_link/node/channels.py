@@ -160,8 +160,12 @@ class LocalHandler(socketserver.StreamRequestHandler):
         except peers.PeerError as e:
             return self.say({"error": str(e)})
         self.say({"ok": True})
+        from .share import THROTTLE
+        files = ch.get("type") == "files"
         try:
             while block := self.rfile.read1(BLOCK):
+                if files:
+                    THROTTLE(len(block))  # (its share of the speed while other networks send too)
                 remote.sendall(block)
         except OSError:
             pass
@@ -190,16 +194,33 @@ class LocalServer(socketserver.ThreadingTCPServer):
 
 
 def serve_local(port=None):
-    srv = LocalServer(("127.0.0.1", port or protocol.CHANNEL_PORT), LocalHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
+    """Apps on this computer plug in here. Each of the computer's networks has its own port
+    (the first free one from 47850; service.json says which)."""
+    first = port or (protocol.CHANNEL_PORT + (1 if paths.slot() else 0))  # (the first network keeps 47850)
+    last = None
+    for p in range(first, first + (1 if paths.slot() == "" or port else 40)):
+        try:
+            srv = LocalServer(("127.0.0.1", p), LocalHandler)
+        except OSError as e:
+            last = e
+            continue
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+    raise last
+
+
+def local_port():
+    """The channel port of this network's service on this computer."""
+    if paths.slot() == "":
+        return protocol.CHANNEL_PORT
+    return int(store.load(os.path.join(paths.state(), "service.json"), {}).get("channel_port") or protocol.CHANNEL_PORT)
 
 
 # ---------------------------------------------------------------------- sending from code
 
 def open_local(cid, direction, port=None, timeout=10):
     """A socket plugged into a channel on this machine (for apps written in Python)."""
-    sock = socket.create_connection(("127.0.0.1", port or protocol.CHANNEL_PORT), timeout=timeout)
+    sock = socket.create_connection(("127.0.0.1", port or local_port()), timeout=timeout)
     sock.sendall(json.dumps({"token": state.local_token(), "channel": cid, "dir": direction}).encode() + b"\n")
     line = b""
     while not line.endswith(b"\n"):

@@ -189,6 +189,13 @@ def join(host, port, code, name=None):
     if not state.plan_ok(net, net["plan"], net["signature"]):
         raise PeerError("The network's plan wasn't signed right. Nothing was joined.")
     state.save_network(net)
+    if net["plan"]["network"].get("id") in state.other_networks():
+        from . import admin
+        try:
+            admin.leave_network()
+        except Exception:  # noqa: BLE001 - it's taken off here anyway
+            state.leave()
+        raise PeerError(f"This computer is already in \"{net['plan']['network']['name']}\".")
     return net["plan"]["network"]["name"]
 
 

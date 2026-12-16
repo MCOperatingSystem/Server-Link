@@ -35,6 +35,11 @@ admins.
 
 - **Tabs**: **Network** (opens first: machines and channels, this computer's setup, sending by
   hand, more machines), **Messenger**, **NAS** and **Settings**.
+- **Several networks**: a computer or phone can be in more than one network ("Join or make
+  another network" in the ☰ menu; a picker at the top switches). Each network has its own
+  service, identity, channels and inside setup. In Settings, sliders share the computer
+  between its networks (compute, network speed, NAS space): a network gets its share when
+  all are busy, and whatever the others leave unused.
 - **NAS**: one shared folder that's the same on every computer that takes part (a Mirror
   folder box over a "NAS" channel between every two computers, made by the admin's service).
   Each computer's person turns it on in the NAS tab; it's off until they do, and can set the

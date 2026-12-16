@@ -28,7 +28,11 @@ class App : Application() {
         const val CH_SERVICE = "service"
     }
 
-    lateinit var node: Node
+    /** A phone can be in several networks: one Node each ("" = the first; others in server-link-networks/). */
+    val nodes = java.util.concurrent.ConcurrentHashMap<String, Node>()
+    /** The network the screens show. */
+    @Volatile var current = ""
+    val node: Node get() = nodes[current] ?: nodeOf("")
     private val main = Handler(Looper.getMainLooper())
     private val listeners = mutableListOf<() -> Unit>()
     @Volatile var openChat: String? = null  // (the contact whose chat is on screen: no notification for it)
@@ -37,22 +41,71 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         app = this
-        node = Node(File(filesDir, "server-link"), object : Node.Events() {
+        current = try { File(filesDir, "current-network").readText().trim() } catch (e: Exception) { "" }
+        if (current !in slots()) current = ""
+        for (slot in slots()) nodeOf(slot)
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH_MESSAGES, "Messages and files", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_SERVICE, "Staying connected", NotificationManager.IMPORTANCE_MIN))
+        if (anyNetwork()) LinkService.start(this)
+    }
+
+    fun dirOf(slot: String): File = if (slot.isEmpty()) File(filesDir, "server-link") else File(File(filesDir, "server-link-networks"), slot)
+
+    fun slots(): List<String> = listOf("") + (File(filesDir, "server-link-networks").listFiles()
+        ?.filter { it.isDirectory && !File(it, "removed").exists() }?.map { it.name }?.sorted() ?: emptyList())
+
+    fun nodeOf(slot: String): Node = nodes.getOrPut(slot) { makeNode(slot) }
+
+    fun anyNetwork(): Boolean = slots().any { nodeOf(it).network() != null }
+
+    fun networkName(slot: String): String =
+        nodeOf(slot).plan()["network"].asMap()["name"].asStr().ifEmpty { "Joining or making a network…" }
+
+    private fun makeNode(slot: String): Node {
+        val n = Node(dirOf(slot), object : Node.Events() {
             override fun message(m: Map<String, Any?>) {
-                if (m["sent"] != true) received(m)
+                if (m["sent"] != true) received(slot, m)
                 changed()
             }
             override fun changed() = this@App.changed()
             override fun left(why: String) {
                 leftWhy = why
+                if (slot.isNotEmpty()) forget(slot)
                 LinkService.restart(this@App)
             }
         })
-        node.settings().let { if (it["received"] == null) node.saveSettings(it.also { s -> s["received"] = File(getExternalFilesDir(null) ?: filesDir, "Received").path }) }
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH_MESSAGES, "Messages and files", NotificationManager.IMPORTANCE_HIGH))
-        nm.createNotificationChannel(NotificationChannel(CH_SERVICE, "Staying connected", NotificationManager.IMPORTANCE_MIN))
-        if (node.network() != null) LinkService.start(this)
+        n.settings().let { if (it["received"] == null) n.saveSettings(it.also { s -> s["received"] = File(getExternalFilesDir(null) ?: filesDir, "Received").path }) }
+        return n
+    }
+
+    fun switchTo(slot: String) {
+        current = if (slot in slots()) slot else ""
+        try { File(filesDir, "current-network").writeText(current) } catch (e: Exception) {}
+        changed()
+    }
+
+    /** Room for one more network on this phone (shown at once: join or make it there). */
+    fun addNetwork() {
+        val slot = "n" + java.lang.Long.toHexString(System.nanoTime() xor (Math.random() * 1e15).toLong()).takeLast(6)
+        dirOf(slot).mkdirs()
+        nodeOf(slot)
+        switchTo(slot)
+    }
+
+    /** Takes a network that isn't the first off this phone (left, or never joined). */
+    fun forget(slot: String) {
+        if (slot.isEmpty()) return
+        nodes.remove(slot)?.stop()
+        dirOf(slot).deleteRecursively()
+        if (current == slot) switchTo("")
+    }
+
+    /** The network this phone just joined is one it's in already? */
+    fun alreadyIn(slot: String): String? {
+        val id = nodeOf(slot).plan()["network"].asMap()["id"].asStr()
+        if (id.isEmpty()) return null
+        return slots().firstOrNull { it != slot && nodeOf(it).plan()["network"].asMap()["id"].asStr() == id }?.let { networkName(it) }
     }
 
     fun listen(f: () -> Unit) = synchronized(listeners) { listeners.add(f) }
@@ -69,18 +122,19 @@ class App : Application() {
     fun contactName(device: String?): String =
         node.contacts()[device]?.get("name").asStr().ifEmpty { node.nameOf(device) }
 
-    private fun received(m: Map<String, Any?>) {
+    private fun received(slot: String, m: Map<String, Any?>) {
         val who = m["from"].asStr()
         val file = m["file"] as? String
-        if (file != null) publish(file, contactName(who))
-        if (openChat == who) return
+        val from = nodeOf(slot).contacts()[who]?.get("name").asStr().ifEmpty { nodeOf(slot).nameOf(who) }
+        if (file != null) publish(file, from)
+        if (openChat == who && current == slot) return
         val text = if (file != null) "sent you ${File(file).name}" else m["text"].asStr()
-        val open = Intent(this, ChatActivity::class.java).putExtra("device", who)
+        val open = Intent(this, ChatActivity::class.java).putExtra("device", who).putExtra("slot", slot)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pi = PendingIntent.getActivity(this, who.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(this, CH_MESSAGES)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle(contactName(who))
+            .setContentTitle(if (slots().size > 1) "$from (${networkName(slot)})" else from)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(pi)

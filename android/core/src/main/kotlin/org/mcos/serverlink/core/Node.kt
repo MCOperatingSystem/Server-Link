@@ -1072,6 +1072,9 @@ class Node(val dir: File, val events: Events = Events()) {
         server = null
     }
 
+    /** Answering the other machines now? */
+    fun serving(): Boolean = server?.isClosed == false
+
     private fun acceptLoop(ss: ServerSocket) {
         while (!stopped && !ss.isClosed) {
             val s = try { ss.accept() } catch (e: Exception) { break }

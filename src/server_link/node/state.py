@@ -98,6 +98,18 @@ def network():
     return net if net.get("plan") and net.get("ca") and net.get("cert") else None
 
 
+def other_networks():
+    """{network id: slot} of this computer's other networks."""
+    out = {}
+    for s in paths.slots():
+        if s == paths.slot():
+            continue
+        plan = (store.load(os.path.join(paths.slot_folder(s), "network.json"), {}) or {}).get("plan") or {}
+        if plan.get("network", {}).get("id"):
+            out[plan["network"]["id"]] = s
+    return out
+
+
 def save_network(net):
     store.save(_p("network.json"), net, private=True)
 
@@ -108,6 +120,9 @@ def leave():
             os.remove(_p(name))
         except OSError:
             pass
+    if paths.slot():  # (one of this computer's other networks: its folder goes too)
+        from . import share
+        share.remove_slot(paths.slot())
 
 
 def network_stamp():

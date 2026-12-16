@@ -5,10 +5,12 @@ import os
 
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QCheckBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QWidget
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (QCheckBox, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+                             QSlider, QWidget)
 
 from .. import paths, protocol
-from ..node import messenger, nas, state
+from ..node import messenger, nas, share, state
 from . import system
 
 
@@ -200,6 +202,27 @@ class SettingsPage(QWidget):
         row.addStretch()
         c.addLayout(row)
         lay.addWidget(frame)
+        self.share_frame, c = card("Sharing this computer between its networks")
+        c.addWidget(label("When the networks all want more than this computer has, each gets its share. What one "
+                          "network doesn't use goes to the others: a network alone at work gets everything, and is "
+                          "dialled back to its share as soon as another one needs its part.", "muted"))
+        self.share_grid = QGridLayout()
+        c.addLayout(self.share_grid)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("NAS space for all networks together:"))
+        self.nas_total = QDoubleSpinBox()
+        self.nas_total.setRange(0, 1000000)
+        self.nas_total.setDecimals(0)
+        self.nas_total.setSuffix(" GB")
+        self.nas_total.setSpecialValueText("No total")
+        self.nas_total.setKeyboardTracking(False)
+        self.nas_total.valueChanged.connect(lambda gb: (share.set_nas_total_gb(gb), self.refresh_shares()))
+        row.addWidget(self.nas_total)
+        row.addStretch()
+        c.addLayout(row)
+        self.sliders = {}
+        self.share_slots = None
+        lay.addWidget(self.share_frame)
         self.version = label(f"Server Link {paths.version()}: text, files, live video and live audio between "
                              "the machines at home, end-to-end encrypted.", "muted")
         lay.addWidget(self.version)
@@ -237,3 +260,53 @@ class SettingsPage(QWidget):
             _set(box, on)
             box.setEnabled(is_admin)
         self.leave.setText("Delete the network…" if state.is_creator(net) else "Leave the network…")
+        self.refresh_shares()
+
+    def refresh_shares(self):
+        """A slider for each network and each kind (compute, network speed, NAS space)."""
+        slots = paths.slots()
+        self.share_frame.setVisible(len(slots) > 1)
+        if len(slots) < 2:
+            return
+        if slots != self.share_slots:
+            self.share_slots = slots
+            while self.share_grid.count():
+                w = self.share_grid.takeAt(0).widget()
+                if w:
+                    w.deleteLater()
+            self.sliders = {}
+            for col, s in enumerate(slots):
+                head = QLabel(f"<b>{share.name_of(s)}</b>" + (" (shown now)" if s == paths.slot() else ""))
+                self.share_grid.addWidget(head, 0, col + 1)
+            for r, (kind, text) in enumerate(share.KINDS.items()):
+                self.share_grid.addWidget(QLabel(text), r + 1, 0)
+                for col, s in enumerate(slots):
+                    box = QWidget()
+                    h = QHBoxLayout(box)
+                    h.setContentsMargins(0, 0, 0, 0)
+                    slider = QSlider(Qt.Orientation.Horizontal)
+                    slider.setRange(0, 100)
+                    slider.setMinimumWidth(120)
+                    pct = QLabel("")
+                    pct.setMinimumWidth(40)
+                    slider.valueChanged.connect(lambda v, s=s, k=kind: (share.set_weight(s, k, v), self.show_pcts()))
+                    h.addWidget(slider)
+                    h.addWidget(pct)
+                    self.share_grid.addWidget(box, r + 1, col + 1)
+                    self.sliders[(s, kind)] = (slider, pct)
+        for (s, kind), (slider, _) in self.sliders.items():
+            if not slider.isSliderDown() and slider.value() != int(share.weight(s, kind)):
+                slider.blockSignals(True)
+                slider.setValue(int(share.weight(s, kind)))
+                slider.blockSignals(False)
+        if not self.nas_total.hasFocus() and self.nas_total.value() != share.nas_total_gb():
+            self.nas_total.blockSignals(True)
+            self.nas_total.setValue(share.nas_total_gb())
+            self.nas_total.blockSignals(False)
+        self.show_pcts()
+
+    def show_pcts(self):
+        for kind in share.KINDS:
+            f = share.fractions(kind, self.share_slots)
+            for s in self.share_slots:
+                self.sliders[(s, kind)][1].setText(f"{round(100 * f.get(s, 0))}%")

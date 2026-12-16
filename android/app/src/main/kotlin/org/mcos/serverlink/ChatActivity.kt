@@ -43,6 +43,7 @@ class ChatActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent.getStringExtra("slot")?.let { if (it != App.app.current) App.app.switchTo(it) }
         device = intent.getStringExtra("device")
         channel = intent.getStringExtra("channel")
         val col = column()
