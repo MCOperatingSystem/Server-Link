@@ -65,6 +65,8 @@ class InsideView(Canvas):
             return
         self._key = copy.deepcopy(key)
         picked = self.picked_now()
+        names = dict(names)
+        names.setdefault("", "nobody yet")
         self.setup, self.channels, self.names = setup, channels, names
         self.editable, self.locks, self.can_lock = editable, list(locks), can_lock
         self.clear()

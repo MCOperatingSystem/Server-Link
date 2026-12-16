@@ -16,6 +16,7 @@ from ..node import admin
 from .graph import Box, Canvas, Port, Wire
 
 NEW = "+new"
+OPEN = "+open"  # (the box of channel ends that aren't connected to a machine yet)
 
 
 def channel_text(ch):
@@ -35,19 +36,14 @@ class NewChannel(QDialog):
         members = plan.get("members", {})
         lay = QVBoxLayout(self)
         if len(members) < 2:
-            msg = QLabel("A channel goes between two machines, and only this computer is in the network so far.\n\n"
-                         "Add another one: on that computer, open Server Link and join with the network code "
-                         "(at the top right). Or make a virtual machine here and put it in the network.")
+            msg = QLabel("Only this computer is in the network so far. You can still make channels now and "
+                         "connect their other end later, when another computer joins with the network code "
+                         "(or make a virtual machine).")
             msg.setWordWrap(True)
             lay.addWidget(msg)
-            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
             vm = QPushButton("Make a virtual machine…")
             vm.clicked.connect(self.go_vm)
-            buttons.addButton(vm, QDialogButtonBox.ButtonRole.ActionRole)
-            buttons.rejected.connect(self.reject)
-            lay.addWidget(buttons)
-            self.ok = None
-            return
+            lay.addWidget(vm)
         form = QFormLayout()
         lay.addLayout(form)
         self.kind = QComboBox()
@@ -59,8 +55,14 @@ class NewChannel(QDialog):
         for did, m in members.items():
             self.a.addItem(m.get("name", "?"), did)
             self.b.addItem(m.get("name", "?"), did)
+        self.a.addItem("Not connected yet", "")
+        self.b.addItem("Not connected yet", "")
         self.a.setCurrentIndex(max(0, self.a.findData(a)) if a else 0)
-        self.b.setCurrentIndex(self.b.findData(b) if b and b != a else (1 if self.a.currentIndex() == 0 else 0))
+        if b is not None and self.b.findData(b) >= 0 and b != a:
+            self.b.setCurrentIndex(self.b.findData(b))
+        else:
+            other = next((i for i in range(self.b.count()) if self.b.itemData(i) != self.a.currentData()), 0)
+            self.b.setCurrentIndex(other)
         self.way = QComboBox()
         self.way.addItem("One way (from → to)", False)
         self.way.addItem("Both ways", True)
@@ -85,8 +87,8 @@ class NewChannel(QDialog):
         self.check()
 
     def check(self):
-        same = self.a.currentData() == self.b.currentData()
-        self.error.setText("Pick two different machines." if same else "")
+        same = bool(self.a.currentData()) and self.a.currentData() == self.b.currentData()
+        self.error.setText("Pick two different machines (or leave an end not connected yet)." if same else "")
         self.ok.setEnabled(not same)
 
     def go_vm(self):
@@ -123,7 +125,8 @@ class NetworkView(Canvas):
                     continue
                 sends = did == ch["a"] or ch.get("both")
                 gets = did == ch["b"] or ch.get("both")
-                other = members.get(ch["b"] if did == ch["a"] else ch["a"], {}).get("name", "?")
+                other_id = ch["b"] if did == ch["a"] else ch["a"]
+                other = members.get(other_id, {}).get("name", "?") if other_id else "not connected yet"
                 way = "↔" if ch.get("both") else ("→" if did == ch["a"] else "←")
                 ports.append(Port(cid, f"{channel_text(ch)} {way} {other}",
                                   protocol.CHANNEL_TYPES[ch["type"]]["color"], left=gets, right=sends))
@@ -150,13 +153,39 @@ class NetworkView(Canvas):
             box = Box(self, did, m.get("name", "?"), " · ".join(tags), ports, width=300,
                       movable=is_admin, footer=" · ".join(foot), online=bool(info.get("online")))
             self.add_box(box, m.get("x", 0), m.get("y", 0))
+        open_ports = []
         for cid, ch in chans.items():
-            self.add_wire(Wire(self, cid, (ch["a"], cid), (ch["b"], cid), protocol.CHANNEL_TYPES[ch["type"]]["color"],
+            if ch["a"] and ch["b"]:
+                continue
+            ends = [members.get(ch[e], {}).get("name") for e in ("a", "b") if ch[e]]
+            open_ports.append(Port(cid, f"{channel_text(ch)}" + (f" · {ends[0]}" if ends else ""),
+                                   protocol.CHANNEL_TYPES[ch["type"]]["color"],
+                                   left=not ch["b"] or bool(ch.get("both")), right=not ch["a"] or bool(ch.get("both"))))
+        if open_ports:
+            box = Box(self, OPEN, "Not connected yet", "drag a dot onto a machine to connect it", open_ports,
+                      width=300, movable=False, footer="")
+            self.add_box(box, plan.get("network", {}).get("open_x", -420), plan.get("network", {}).get("open_y", 0))
+        for cid, ch in chans.items():
+            if not ch["a"] and not ch["b"]:
+                continue  # (only its dots on the "not connected yet" box)
+            self.add_wire(Wire(self, cid, (ch["a"] or OPEN, cid), (ch["b"] or OPEN, cid),
+                               protocol.CHANNEL_TYPES[ch["type"]]["color"],
                                label=channel_text(ch), both=bool(ch.get("both"))))
         self.done(picked)
 
     def made(self, src, dst):
-        if not self.editable or src[1] != NEW:
+        if not self.editable:
+            return
+        if src[0] == OPEN and dst[0] in self.plan.get("members", {}):
+            self.run(admin.set_channel, src[1], a=dst[0])
+            return
+        if dst[0] == OPEN and src[0] in self.plan.get("members", {}) and dst[1]:
+            self.run(admin.set_channel, dst[1], b=src[0])
+            return
+        if src[1] != NEW:
+            return
+        if dst[0] == OPEN:
+            self.new_channel(src[0], "")
             return
         a, b = src[0], dst[0]
         m = QMenu(self)
@@ -176,7 +205,7 @@ class NetworkView(Canvas):
                 self.failed("Only the network's admin makes channels.")
             return
         d = NewChannel(self, self.plan, a or self.me, b)
-        if d.exec() and d.ok is not None:
+        if d.exec():
             kind, a, b, both, name = d.values()
             self.run(admin.add_channel, kind, a, b, both, name)
         elif d.wants_vm and self.show_vms:
@@ -192,6 +221,8 @@ class NetworkView(Canvas):
         super().mouseDoubleClickEvent(event)
 
     def box_moved(self, did, x, y):
+        if did == OPEN:
+            return
         m = self.plan.get("members", {}).get(did)
         if self.editable and m and (int(x), int(y)) != (m.get("x"), m.get("y")):
             self.run(admin.move, did, x, y)

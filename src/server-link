@@ -17,8 +17,9 @@ channels are plugged into (the inside setup).
   server-link accept|decline       answer the admin's suggestion
   server-link send CHANNEL TEXT    / send-files CHANNEL FILE…
   server-link leave                leave the network
-  server-link vm list | create NAME ISO [disk=GB ram=GB cpus=N] | start|stop|window|delete VM | join VM [CODE]
-                                   virtual machines: each is its own machine in the network
+  server-link vm list | create NAME ISO [disk=GB ram=GB cpus=N] | extra NAME | start|stop|window|delete VM | join VM [CODE]
+                                   virtual machines, and extra machines without a VM:
+                                   each is its own machine in the network
   server-link --messenger           MCOS Messenger (message anyone in the network)
   server-link --daemon             the background service itself (server-link.service)
 """

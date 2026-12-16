@@ -76,6 +76,8 @@ def why_not(cid, direction, who=None):
         return "That channel only goes the other way."
     if direction == "receive" and not ch["receive"]:
         return "That channel only goes the other way."
+    if not ch["other"]:
+        return "This channel isn't connected to another machine yet (the admin connects it)."
     if who and who != ch["other"]:
         return "That machine isn't on this channel."
     if not plugged(cid, direction):

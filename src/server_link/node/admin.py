@@ -43,15 +43,17 @@ def find_member(text):
 
 
 def add_channel(kind, a, b, both=False, name=""):
-    """A new channel from machine a to machine b (both ways when "both"). Its id."""
+    """A new channel from machine a to machine b (both ways when "both"). Its id. Either end
+    may be "" (not connected yet: a machine is picked for it later)."""
     if kind not in protocol.CHANNEL_TYPES:
         raise AdminError(f"There's no channel kind called {kind!r}.")
-    if a == b:
+    a, b = a or "", b or ""
+    if a and a == b:
         raise AdminError("A channel goes between two different machines.")
 
     def fn(plan):
         for d in (a, b):
-            if d not in plan["members"]:
+            if d and d not in plan["members"]:
                 raise AdminError("That machine isn't in the network.")
         cid = secrets.token_hex(5)
         plan.setdefault("channels", {})[cid] = {"type": kind, "a": a, "b": b, "both": bool(both),
@@ -71,6 +73,14 @@ def set_channel(cid, **changes):
             ch["name"] = (changes["name"] or "").strip()[:60]
         if changes.get("flip"):
             ch["a"], ch["b"] = ch["b"], ch["a"]
+        for end in ("a", "b"):
+            if end in changes:
+                d = changes[end] or ""
+                if d and d not in plan["members"]:
+                    raise AdminError("That machine isn't in the network.")
+                ch[end] = d
+        if ch["a"] and ch["a"] == ch["b"]:
+            raise AdminError("A channel goes between two different machines.")
     _change(fn)
 
 

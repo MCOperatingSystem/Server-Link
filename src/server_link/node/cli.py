@@ -68,6 +68,10 @@ def _vm(rest):
                                   o.get("disk", 40), o.get("ram", 4), o.get("cpus", 2))
             print(f"Made it: {vid}. Switch it on: server-link vm start {vid}")
             return 0
+        if sub == "extra":    # extra NAME: another machine on this computer, no VM
+            vid = machines.create_extra(" ".join(rest))
+            print(f"Made it: {vid}. Put it in the network: server-link vm join {vid}")
+            return 0
         vid = _find_vm(machines, rest[0])
         if sub in ("start", "stop"):
             machines.set_on(vid, sub == "start")
@@ -88,7 +92,8 @@ def _vm(rest):
     except RuntimeError as e:
         print(str(e), file=sys.stderr)
         return 1
-    print("Usage: server-link vm list | create NAME ISO [disk=GB ram=GB cpus=N] | start|stop|delete|window VM | join VM [CODE]",
+    print("Usage: server-link vm list | create NAME ISO [disk=GB ram=GB cpus=N] | extra NAME | "
+          "start|stop|delete|window VM | join VM [CODE]",
           file=sys.stderr)
     return 2
 

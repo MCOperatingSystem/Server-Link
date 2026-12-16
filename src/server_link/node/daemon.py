@@ -222,7 +222,11 @@ def remove_member(net, device):
     plan = json.loads(json.dumps(net["plan"]))
     plan["members"].pop(device, None)
     plan.setdefault("suggestions", {}).pop(device, None)
-    plan["channels"] = {k: v for k, v in plan.get("channels", {}).items() if device not in (v["a"], v["b"])}
+    for v in plan.get("channels", {}).values():  # (its ends stay, not connected, for another machine)
+        for end in ("a", "b"):
+            if v[end] == device:
+                v[end] = ""
+    plan["channels"] = {k: v for k, v in plan.get("channels", {}).items() if v["a"] or v["b"]}
     return state.sign_plan(net, plan)
 
 

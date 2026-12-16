@@ -17,7 +17,7 @@ import time
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
                              QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
                              QScrollArea, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
@@ -269,9 +269,9 @@ class Side(QWidget):
         if self.page.admin:
             self.lay.addWidget(label("<b>Channels</b>"))
             self.lay.addWidget(label(
-                "Drag from a machine's <b>New channel</b> dot onto another machine, then pick what the channel "
-                "carries (text, files, live video or live audio) and if it goes one way or both ways. Make as "
-                "many as you like.<br><br>Click a machine to look at what's inside it and suggest a setup. "
+                "Click a machine's <b>New channel</b> dot (or right-click / double-click anywhere), or drag it "
+                "onto another machine. Pick what the channel carries and if it goes one way or both ways. An end "
+                "can stay <b>not connected yet</b>: drag it onto a machine later. Make as many as you like.<br><br>Click a machine to look at what's inside it and suggest a setup. "
                 "Right-click a channel to turn it around or delete it.", "muted"))
         else:
             self.lay.addWidget(label("<b>The network</b>"))
@@ -311,13 +311,24 @@ class Side(QWidget):
     def show_channel(self, cid):
         plan = self.plan()
         ch = plan["channels"][cid]
-        a, b = plan["members"][ch["a"]]["name"], plan["members"][ch["b"]]["name"]
+        def who(d):
+            return plan["members"].get(d, {}).get("name", "?") if d else "not connected yet"
         self.lay.addWidget(label(f"<b style='font-size:13pt'>{html(channel_text(ch))}</b>"))
-        self.lay.addWidget(label(f"{html(a)} {'↔' if ch.get('both') else '→'} {html(b)}"))
-        self.lay.addWidget(label("It only carries something when both machines have it plugged into "
-                                 "something inside.", "muted"))
+        self.lay.addWidget(label(f"{html(who(ch['a']))} {'↔' if ch.get('both') else '→'} {html(who(ch['b']))}"))
+        self.lay.addWidget(label("It only carries something when both ends are connected to machines that have "
+                                 "it plugged into something inside.", "muted"))
         if not self.page.admin:
             return
+        for end, text in (("a", "From"), ("b", "To")):
+            pick = QComboBox()
+            for d, m in plan["members"].items():
+                pick.addItem(m.get("name", "?"), d)
+            pick.addItem("Not connected yet", "")
+            pick.setCurrentIndex(max(0, pick.findData(ch[end])))
+            pick.currentIndexChanged.connect(lambda _, e=end, p=pick: self.page.change(
+                admin.set_channel, cid, **{e: p.currentData()}))
+            self.lay.addWidget(label(text))
+            self.lay.addWidget(pick)
         name = QLineEdit(ch.get("name") or "")
         name.setPlaceholderText("Name (like Sister's camera)")
         name.editingFinished.connect(lambda: self.page.change(admin.set_channel, cid, name=name.text()))
@@ -672,7 +683,7 @@ class NetworkPage(QWidget):
         if not os.environ.get("SERVER_LINK_VM"):  # (a VM's own window doesn't make VMs)
             from .vms import VmsPage
             self.vms = VmsPage(self)
-            self.tabs.addTab(self.vms, "Virtual machines")
+            self.tabs.addTab(self.vms, "More machines")
             self.view.show_vms = lambda: (self.tabs.setCurrentWidget(self.vms), self.vms.make())
         self.stamp = None
         self.timer = QTimer(self, interval=1000, timeout=self.tick)

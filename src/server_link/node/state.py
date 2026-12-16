@@ -196,7 +196,7 @@ def channels_for(plan, me):
     """The same for any machine of the plan."""
     out = {}
     for cid, ch in plan.get("channels", {}).items():
-        if me not in (ch["a"], ch["b"]):
+        if not me or me not in (ch["a"], ch["b"]):
             continue
         mine_a = me == ch["a"]
         out[cid] = dict(ch, other=ch["b"] if mine_a else ch["a"],

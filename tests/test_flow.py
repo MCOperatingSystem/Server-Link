@@ -247,3 +247,45 @@ class MessengerTest(unittest.TestCase):
             for m in everyone:
                 m.stop()
             ollama.shutdown()
+
+
+class ExtraMachineTest(unittest.TestCase):
+    """A server showing up as more machines without VMs, one of them an AI contact; and a
+    channel with an end that isn't connected yet, connected later."""
+
+    def test_extra(self):
+        ollama = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=ollama.serve_forever, daemon=True).start()
+        os.environ["MCOS_OLLAMA_HOST"] = f"127.0.0.1:{ollama.server_address[1]}"
+        me = Machine("xme")
+        try:
+            me.cli("create", "Home")
+            vid = me.cli("vm", "extra", "AI terminator").stdout.split("Made it: ")[1].split(".")[0]
+            self.assertIn("Joined", me.cli("vm", "join", vid).stdout)
+            q = "import json\nfrom server_link.node import messenger, state\nprint(json.dumps({}))"
+            look = lambda expr: json.loads(me.py(q.format(expr)))  # noqa: E731
+            members = look("state.network()['plan']['members']")
+            ai = next(d for d, m in members.items() if m["name"] == "AI terminator")
+            self.assertEqual(members[ai]["kind"], "server")
+            # a channel from me to nobody yet, then connected to it
+            cid = me.py("from server_link.node import admin, state\n"
+                        "print(admin.add_channel('text', state.identity()['device'], ''))").strip()
+            self.assertEqual(look(f"state.network()['plan']['channels'][{cid!r}]['b']"), "")
+            me.py(f"from server_link.node import admin; admin.set_channel({cid!r}, b={ai!r})")
+            self.assertEqual(look(f"state.network()['plan']['channels'][{cid!r}]['b']"), ai)
+            # Messenger with the extra machine as an AI contact
+            me.py("from server_link.node import messenger; messenger.set_for_network(True)")
+            me.py(f"from server_link.node import messenger; messenger.set_ai_contact({ai!r}, True)")
+            wait(lambda: ai in look("messenger.contacts()") and "text" in look("messenger.contacts()")[ai], 40)
+            to_ai = look("messenger.contacts()")[ai]["text"]
+            time.sleep(3)
+            inbox = "[m['text'] for m in __import__('server_link.node.channels', fromlist=['x']).messages()]"
+
+            def asked():
+                me.py(f"from server_link.node import channels; channels.send_text({to_ai!r}, 'ping')")
+                return True
+            wait(asked, 30)
+            wait(lambda: "AI says: ping" in look(inbox), 40)
+        finally:
+            me.stop()
+            ollama.shutdown()

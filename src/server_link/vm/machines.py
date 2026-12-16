@@ -81,6 +81,22 @@ def create(name, iso, disk_gb=40, ram_gb=4, cpus=2):
     return vid
 
 
+def create_extra(name):
+    """Another machine of the network on this computer, with no VM: its own key, channels
+    and inside setup, run by a second Server Link service. It counts as a server (the
+    network's admin decides its setup), and it's on whenever this computer is."""
+    vid = secrets.token_hex(4)
+    os.makedirs(folder(vid))
+    open(os.path.join(folder(vid), "server-mark"), "w").close()
+    save_config(vid, {"name": (name or "Extra machine").strip()[:60], "kind": "extra", "on": True,
+                      "on_since": time.time()})
+    return vid
+
+
+def is_extra(vid):
+    return config(vid).get("kind") == "extra"
+
+
 def delete(vid):
     cfg = config(vid)
     cfg["on"] = False
@@ -115,10 +131,14 @@ def env_for(vid):
     run = running(vid)
     env = dict(os.environ, XDG_STATE_HOME=os.path.join(base, "state"), XDG_CONFIG_HOME=os.path.join(base, "config"),
                SERVER_LINK_NAME=config(vid).get("name") or "Virtual machine", SERVER_LINK_VM=vid,
-               SERVER_LINK_SERVER_MARK=os.path.join(base, "no-server-mark"))
+               SERVER_LINK_SERVER_MARK=os.path.join(base, "server-mark" if is_extra(vid) else "no-server-mark"))
+    if is_extra(vid):
+        env.pop("SERVER_LINK_VM")
+        env["SERVER_LINK_EXTRA"] = vid
     if run:
-        env.update(SERVER_LINK_PORT=str(run["port"]), SERVER_LINK_CHANNEL_PORT=str(run["channel_port"]),
-                   SERVER_LINK_VM_VNC=str(run["vnc"]), SERVER_LINK_VM_SINK=run["sink"],
+        env.update(SERVER_LINK_PORT=str(run["port"]), SERVER_LINK_CHANNEL_PORT=str(run["channel_port"]))
+    if run and not is_extra(vid):
+        env.update(SERVER_LINK_VM_VNC=str(run["vnc"]), SERVER_LINK_VM_SINK=run["sink"],
                    SERVER_LINK_VM_SOURCE=run["source"])
     return env
 
@@ -156,6 +176,15 @@ class Running:
     def start(self):
         cfg = config(self.vid)
         base = folder(self.vid)
+        if cfg.get("kind") == "extra":
+            port = _free_port(protocol.PORT + 1)
+            chan = _free_port(protocol.CHANNEL_PORT + 1)
+            store.save(os.path.join(base, "running.json"), {"port": port, "channel_port": chan, "pid": os.getpid()})
+            self.node = subprocess.Popen([sys.executable, _entry(), "--daemon"], env=env_for(self.vid),
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=open(os.path.join(base, "service.log"), "w"))
+            self.started = time.time()
+            return
         vnc = _free_port(5910)
         port = _free_port(protocol.PORT + 1)
         chan = _free_port(protocol.CHANNEL_PORT + 1)
@@ -190,11 +219,12 @@ class Running:
         self.started = time.time()
 
     def alive(self):
-        return self.qemu is not None and self.qemu.poll() is None
+        p = self.node if self.qemu is None else self.qemu
+        return p is not None and p.poll() is None
 
     def problem(self):
         try:
-            with open(os.path.join(folder(self.vid), "qemu.log")) as f:
+            with open(os.path.join(folder(self.vid), "service.log" if self.qemu is None else "qemu.log")) as f:
                 lines = [ln.strip() for ln in f if ln.strip()]
             return lines[-1] if lines else None
         except OSError:
@@ -236,8 +266,8 @@ class Keeper:
         self.failed = {}
 
     def sync(self):
-        if os.environ.get("SERVER_LINK_VM"):
-            return  # (a VM's own service doesn't run VMs)
+        if os.environ.get("SERVER_LINK_VM") or os.environ.get("SERVER_LINK_EXTRA"):
+            return  # (a VM's or extra machine's own service doesn't run machines)
         vms = all_vms()
         for vid in list(self.running):
             if vid not in vms or not vms[vid].get("on") or not self.running[vid].alive():
@@ -250,7 +280,7 @@ class Keeper:
                     store.save(os.path.join(folder(vid), "last-stop.json"), {"time": time.time(), "problem": r.problem()})
                 r.stop()
         for vid, cfg in vms.items():
-            if cfg.get("on") and vid not in self.running and not can_run():
+            if cfg.get("on") and vid not in self.running and (cfg.get("kind") == "extra" or not can_run()):
                 r = Running(vid)
                 try:
                     r.start()
