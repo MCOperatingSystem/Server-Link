@@ -198,7 +198,7 @@ def _build(members, nodes, into, live, channels, memo, problems):
             problems[nid] = f"Can't start: {e}"
             continue
         if "needs" in src and not src["needs"]:
-            problems[nid] = "Pick what it plays (or which device) in its settings."
+            problems[nid] = src.get("missing") or "Pick what it plays (or which device) in its settings."
             continue
         if src.get("portal"):
             src = {"feed": ["server-link", "--screencast", src["fps"], "1" if src["cursor"] else "0"],

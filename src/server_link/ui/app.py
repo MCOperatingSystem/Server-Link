@@ -24,7 +24,8 @@ from ..node import admin, peers, state
 from ..qt import STYLE, background
 from ..node import channels as chans, setup as setups
 from . import system
-from .inside_view import InsideView
+from ..media import runner
+from .inside_view import InsideView, Settings
 from .network_view import NetworkView, channel_text
 
 APP_NAME = "Server Link"
@@ -361,7 +362,12 @@ class SuggestDialog(QDialog):
         self.view = InsideView()
         self.view.failed = lambda t: self.note.setText(red(t))
         self.view.changed.connect(self.redraw)
-        lay.addWidget(self.view, 1)
+        split = QSplitter()
+        split.addWidget(self.view)
+        split.addWidget(Settings(self.view))
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 1)
+        lay.addWidget(split, 1)
         row = QHBoxLayout()
         self.start_over = QPushButton("Start from what it has now")
         self.start_over.clicked.connect(self.from_current)
@@ -468,7 +474,12 @@ class HerePage(QWidget):
         self.view.failed = lambda t: self.page.status.setText(red(t))
         self.view.changed.connect(lambda s: (state.save_setup(s), self.refresh(force=True)))
         self.view.locks_changed.connect(lambda locks: (state.save_setup(locks=locks), self.refresh(force=True)))
-        lay.addWidget(self.view, 1)
+        split = QSplitter()
+        split.addWidget(self.view)
+        split.addWidget(Settings(self.view))
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 1)
+        lay.addWidget(split, 1)
 
     def refresh(self, force=False):
         net = state.network()
@@ -505,7 +516,7 @@ class HerePage(QWidget):
                           "Right-click the empty space to plug a channel into something, drag between dots to "
                           "wire, right-click a box to lock it or remove it. Nothing leaves or arrives that isn't "
                           "wired here.")
-        self.view.load(st["setup"], mine, names, True, st["locks"], can_lock=True)
+        self.view.load(st["setup"], mine, names, True, st["locks"], can_lock=True, problems=runner.status())
 
     def toggle_look(self):
         self.looking = not self.looking

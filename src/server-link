@@ -1,18 +1,21 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Server Link: a network of your machines on the local network (files, AI, Minecraft
-servers, virtual computers), set up by the network's admin in a node editor.
+"""Server Link: connect the computers at home. The admin makes channels (text, files,
+live video, live audio) between machines; on each machine its person decides what the
+channels are plugged into (the inside setup).
 
   server-link                      the window
   server-link create NAME          make a network (this computer is its admin)
-  server-link join CODE            join the network on this local network with its code
-  server-link status               the network, its machines and wires
+  server-link join CODE [--host ADDRESS[:PORT]]   join with the network code
+  server-link status               the network, its machines and channels
   server-link code [--new]         the network code (admin)
-  server-link wire FROM TO SERVICE [send=yes browse=read|write|none control=yes]  (admin)
-  server-link unwire WIRE          (admin)
-  server-link rule WIRE time|size|expires|ask|readonly [days=0,1,2 start=08:00 end=22:00 gb=5 date=2026-12-31]
-  server-link unrule RULE          (admin)
-  server-link approve|refuse WIRE|all   answer wires to this computer
+  server-link channel KIND FROM TO [both=yes] [name=NAME]   (admin) KIND: text files video audio
+  server-link unchannel CHANNEL    (admin)
+  server-link suggest MACHINE FILE (admin) suggest a machine's inside setup (.json)
+  server-link setup FILE           this computer's own inside setup
+  server-link lock NODE|send:KIND  / unlock …   parts suggestions never touch
+  server-link accept|decline       answer the admin's suggestion
+  server-link send CHANNEL TEXT    / send-files CHANNEL FILE…
   server-link leave                leave the network
   server-link --daemon             the background service itself (server-link.service)
 """
@@ -28,6 +31,9 @@ def main(argv):
     if cmd == "--daemon":
         from server_link.node import daemon
         return daemon.main()
+    if cmd == "--screencast":
+        from server_link.media import screencast
+        return screencast.main(argv[2:])
     if cmd in ("-h", "--help", "help"):
         print(__doc__.strip())
         return 0

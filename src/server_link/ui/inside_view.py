@@ -12,11 +12,17 @@ import os
 import secrets
 
 from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import QFileDialog, QInputDialog, QMenu
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QInputDialog, QLabel, QLineEdit,
+                             QMenu, QPushButton, QVBoxLayout, QWidget)
 
 from .. import paths, protocol
+from ..media import catalog
+from ..media.compile import CHANNEL_OPTS
 from ..node import setup as setups
 from .graph import Box, Canvas, Port, Wire
+
+KIND_COLORS = {k: v["color"] for k, v in protocol.CHANNEL_TYPES.items()}
+KIND_COLORS["onoff"] = "#c9a227"
 
 # the inside nodes Server Link runs itself: (inputs, outputs) as [(label, channel kind)]
 BUILTIN = {
@@ -43,15 +49,18 @@ class InsideView(Canvas):
         super().__init__(parent)
         self.setup, self.locks, self.channels, self.names = setups.empty(), [], {}, {}
         self.can_lock = False
+        self.problems = {}
         self.connect.connect(self.made)
         self.moved.connect(self.box_moved)
         self.menu.connect(self.context)
         self.failed = None
 
-    def load(self, setup, channels, names, editable, locks=(), can_lock=False):
-        """channels: this machine's channels {id: {..., "other", "send", "receive"}}."""
+    def load(self, setup, channels, names, editable, locks=(), can_lock=False, problems=None):
+        """channels: this machine's channels {id: {..., "other", "send", "receive"}}.
+        problems: {node id: what's wrong} from the service."""
         setup = setups.clean(setup)
-        key = (setup, dict(channels), dict(names), editable, list(locks), can_lock)
+        self.problems = dict(problems or {})
+        key = (setup, dict(channels), dict(names), editable, list(locks), can_lock, self.problems)
         if getattr(self, "_key", None) == key:
             return
         self._key = copy.deepcopy(key)
@@ -77,11 +86,14 @@ class InsideView(Canvas):
         if spec:
             rows = spec["in" if side == "i" else "out"]
             return rows[index][1] if index < len(rows) else None
-        return None  # (an Audio Nodes node: whatever it is)
+        spec = catalog.NODES.get(n["type"])
+        if spec:
+            rows = spec["ins" if side == "i" else "outs"]
+            return rows[index][1] if index < len(rows) else None
+        return None
 
     def port_color(self, nid, side, index):
-        kind = self.kind_of(nid, side, index)
-        return protocol.CHANNEL_TYPES.get(kind, {}).get("color", "#9a9a9a")
+        return KIND_COLORS.get(self.kind_of(nid, side, index), "#9a9a9a")
 
     def box_for(self, nid, n):
         locked = nid in self.locks
@@ -112,12 +124,42 @@ class InsideView(Canvas):
                 sub = path.replace(os.path.expanduser("~"), "~") + (f" · up to {limit} GB" if limit else "")
             return Box(self, nid, n["props"].get("#title") or spec["title"], sub, ports, width=230,
                        movable=self.editable, locked=locked)
-        # an Audio Nodes node
+        spec = catalog.NODES.get(t)
+        if spec:
+            ports = [Port(f"i{i}", lab, KIND_COLORS.get(k, "#9a9a9a"), left=True) for i, (lab, k) in enumerate(spec["ins"])]
+            ports += [Port(f"o{i}", lab, KIND_COLORS.get(k, "#9a9a9a"), right=True) for i, (lab, k) in enumerate(spec["outs"])]
+            problem = self.problems.get(nid)
+            sub = self.summary(spec, n["props"])
+            title = n["props"].get("Note")[:40] if t == "note" and n["props"].get("Note") else spec["title"]
+            return Box(self, nid, title, sub, ports, width=220, movable=self.editable, locked=locked,
+                       footer=("⚠ " + problem[:60]) if problem else "")
+        # something this version doesn't know
         ins, outs = ports_used(self.setup, nid)
         ports = [Port(f"i{i}", f"in {i + 1}", "#9a9a9a", left=True) for i in range(max(ins | {0}) + 1)]
         ports += [Port(f"o{i}", f"out {i + 1}", "#9a9a9a", right=True) for i in range(max(outs | {0}) + 1)]
-        return Box(self, nid, n["props"].get("#title") or t.replace("-", " ").capitalize(), "Audio Nodes", ports,
+        return Box(self, nid, t.replace("-", " ").capitalize(), "needs a newer Server Link", ports,
                    width=200, movable=self.editable, locked=locked)
+
+    @staticmethod
+    def summary(spec, props):
+        """One line of its settings, for under the title."""
+        bits = []
+        for o in spec["opts"][:2]:
+            v = props.get(o.key, o.default)
+            if o.kind == "choice":
+                try:
+                    v = dict(o.choices()).get(v, v)
+                except Exception:  # noqa: BLE001 - a device list that can't be read here
+                    pass
+            elif o.kind == "toggle":
+                v = o.label if catalog.on(props, o.key, o.default == "1") else ""
+            elif o.kind in ("file", "folder"):
+                v = os.path.basename(v) if v else ""
+            elif v not in ("", None):
+                v = f"{v}{o.unit and ' ' + o.unit}"
+            if v:
+                bits.append(str(v))
+        return " · ".join(bits)[:48]
 
     # ------------------------------------------------------------------ changes
     def emit(self):
@@ -193,6 +235,13 @@ class InsideView(Canvas):
             m.addAction("Chat", lambda: self.add_node("chat", {}, scene_pos))
             m.addAction("Folder", lambda: self.add_node("folder", {"path": paths.received(), "limit_gb": "20"},
                                                         scene_pos))
+            m.addSeparator()
+            for group in catalog.GROUPS:
+                sub = m.addMenu(group)
+                for t, spec in catalog.NODES.items():
+                    if spec["group"] == group:
+                        sub.addAction(spec["title"], lambda t=t, spec=spec: self.add_node(
+                            t, {o.key: o.default for o in spec["opts"] if o.default != ""}, scene_pos))
         if not m.isEmpty():
             m.exec(global_pos)
 
@@ -232,3 +281,124 @@ class InsideView(Canvas):
         if ok:
             props["limit_gb"] = f"{gb:g}" if gb else ""
             self.emit()
+
+
+class Settings(QWidget):
+    """The picked box's settings, next to the inside view."""
+
+    def __init__(self, view):
+        super().__init__()
+        self.view = view
+        self.setMinimumWidth(260)
+        self.lay = QVBoxLayout(self)
+        self.nid = None
+        view.picked.connect(self.pick)
+        self.pick("", None)
+
+    def clear(self):
+        while self.lay.count():
+            item = self.lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+    def note(self, text, muted=False):
+        lab = QLabel(text)
+        lab.setWordWrap(True)
+        if muted:
+            lab.setObjectName("muted")
+        self.lay.addWidget(lab)
+        return lab
+
+    def pick(self, kind, key):
+        self.clear()
+        self.nid = key if kind == "box" else None
+        n = self.view.setup["nodes"].get(self.nid) if self.nid else None
+        if not n:
+            self.note("<b>Inside this computer</b>")
+            self.note("Right-click the empty space to add a box: what arrives from a channel, what to send into one, "
+                      "a chat, a folder, a camera, the microphone, effects… Drag from a dot on the right to a dot on "
+                      "the left to wire them. Click a box for its settings.", True)
+            self.lay.addStretch()
+            return
+        t = n["type"]
+        spec = catalog.NODES.get(t)
+        title = spec["title"] if spec else BUILTIN.get(t, {}).get("title") or {
+            setups.CHANNEL_IN: "What arrives", setups.CHANNEL_OUT: "What goes out"}.get(t, t)
+        self.note(f"<b style='font-size:12pt'>{title}</b>")
+        if self.nid in self.view.locks:
+            self.note("🔒 Locked: the admin's suggestions don't touch it.", True)
+        problem = self.view.problems.get(self.nid)
+        if problem:
+            self.note(f"<span style='color:#d9534f'>{problem}</span>")
+        opts = []
+        if spec:
+            opts = spec["opts"]
+        elif t == "folder":
+            opts = [catalog.Opt("path", "Folder", "folder", paths.received()),
+                    catalog.Opt("limit_gb", "Keep at most (GB, 0 = no limit)", "number", "20", lo=0, hi=100000)]
+        elif t == setups.CHANNEL_OUT:
+            ch = self.view.channels.get(n["props"].get("channel")) or {}
+            opts = CHANNEL_OPTS.get(ch.get("type"), [])
+            if ch.get("type") == "video":
+                self.note("Sent at up to 4K. The graphics card does the work when it can.", True)
+        if not opts:
+            self.note("Nothing to set.", True)
+        editable = self.view.editable and self.nid not in self.view.locks
+        for o in opts:
+            self.add_opt(n, o, editable)
+        self.lay.addStretch()
+
+    def add_opt(self, n, o, editable):
+        props = n["props"]
+        val = props.get(o.key, o.default)
+        self.note(o.label + (f" ({o.unit})" if o.unit else ""))
+        if o.kind == "choice":
+            w = QComboBox()
+            try:
+                choices = list(o.choices())
+            except Exception:  # noqa: BLE001
+                choices = []
+            if val and val not in dict(choices):
+                choices.append((val, val))
+            for k, label in choices:
+                w.addItem(label, k)
+            w.setCurrentIndex(max(0, w.findData(val)))
+            w.currentIndexChanged.connect(lambda _: self.set(o.key, w.currentData()))
+        elif o.kind == "toggle":
+            w = QCheckBox("On")
+            w.setChecked(catalog.on(props, o.key, o.default == "1"))
+            w.toggled.connect(lambda v: self.set(o.key, "1" if v else "0"))
+        elif o.kind == "number":
+            w = QDoubleSpinBox()
+            w.setRange(o.lo if o.lo is not None else -1e9, o.hi if o.hi is not None else 1e9)
+            w.setDecimals(2 if (o.step or 1) < 1 else 0)
+            w.setSingleStep(o.step or 1)
+            w.setValue(catalog.num(props, o.key, float(o.default or 0)))
+            w.editingFinished.connect(lambda: self.set(o.key, f"{w.value():g}"))
+        elif o.kind in ("file", "folder"):
+            w = QPushButton(os.path.basename(val) or "Pick…")
+            w.clicked.connect(lambda: self.pick_path(o))
+        else:
+            w = QLineEdit(val)
+            w.editingFinished.connect(lambda: self.set(o.key, w.text()))
+        w.setEnabled(editable)
+        self.lay.addWidget(w)
+
+    def pick_path(self, o):
+        n = self.view.setup["nodes"].get(self.nid)
+        if not n:
+            return
+        cur = n["props"].get(o.key) or os.path.expanduser("~")
+        if o.kind == "folder":
+            path = QFileDialog.getExistingDirectory(self, o.label, cur)
+        else:
+            path, _ = QFileDialog.getOpenFileName(self, o.label, cur)
+        if path:
+            self.set(o.key, path)
+            self.pick("box", self.nid)
+
+    def set(self, key, value):
+        n = self.view.setup["nodes"].get(self.nid)
+        if n and self.view.editable and n["props"].get(key) != value:
+            n["props"][key] = value
+            self.view.emit()
