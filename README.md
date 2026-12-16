@@ -42,9 +42,18 @@ download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the M
 Each comes as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and an Arch package. Needs
 ffmpeg and QEMU (installed with it). Optional: `pactl` / PipeWire (microphones, speakers, app sound), python-dbus-next and
 GStreamer's PipeWire plugin (screen sharing and being controlled on Wayland), xdotool
-(being controlled on X11), v4l2loopback (virtual camera). QEMU (virtual machines) comes with the package.
+(being controlled on X11), v4l2loopback (virtual camera), libnotify, wl-clipboard or xclip. QEMU (virtual machines)
+and espeak-ng (text to speech) come with the package; speech to text sets itself up the
+first time it's used (or uses whisper.cpp when it's installed).
 
 ## The nodes inside a machine
+
+AI & text: **AI** (a Local AI model: questions and files in, answers out, with your own
+instructions), speech to text, text to speech, notification, clipboard, text log, text
+filter / template, keyword trigger, run command (a command that came in the admin's
+suggestion only runs once the person here allows it). Files: watch folder, snapshot.
+Detect: motion detector, voice detector (both give on/off). AI is a node *inside* a
+machine; between machines it's just text and files.
 
 Inputs: microphone, app audio, audio file, test tone, camera, screen, video file, picture.
 Outputs: speakers or Server Link's virtual microphone, virtual camera, preview window,

@@ -51,7 +51,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pyqt6 python3-zeroconf python3-cryptography ffmpeg libegl1 libxkbcommon0 qemu-system-x86 qemu-utils
+          sudo apt-get install -y python3-pyqt6 python3-zeroconf python3-cryptography ffmpeg libegl1 libxkbcommon0 qemu-system-x86 qemu-utils espeak-ng
       - name: Test
         # three machines on this one computer: joining, channels, setups, suggestions, locks,
         # chat, files, and 4K video + sound through ffmpeg; every sound and video node runs;

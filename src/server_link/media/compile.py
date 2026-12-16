@@ -43,13 +43,18 @@ class Job:
         self.nodes = []
         self.windows = False   # (shows a window: needs the person's screen)
         self.controls = []     # (port, width, height, input channel or None, title): control windows
+        self.taps = []         # (port, node id): what ffmpeg writes there goes to that text/files node
 
     def key(self):
         """Same key = the same run (ports aside)."""
         data = {"argv": [a if "127.0.0.1:" not in a else "tcp" for a in self.argv],
                 "feeds": [f[1] for f in self.feeds], "sends": [s[1] for s in self.sends],
-                "controls": [c[1:] for c in self.controls]}
+                "controls": [c[1:] for c in self.controls], "taps": [t[1] for t in self.taps]}
         return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def subtitles_file(state_dir, nid):
+    return os.path.join(state_dir, "subtitles", f"{nid}.txt")
 
 
 def kind_of_port(node, side, index, channels):
@@ -95,15 +100,15 @@ def compile_setup(setup, channels, state_dir, memo=None, problems=None):
         if ka in MEDIA and kb in MEDIA and ka == kb:
             media_links.append((a, b, pa, pb, ka))
         elif ka == "onoff" and kb == "onoff":
-            nodes[b]["props"]["_on"] = catalog.onoff_value(nodes[a])
+            nodes[b]["props"]["_on"] = catalog.onoff_value(nodes[a], nid=a)
         elif ka == "input" and kb == "input" and nodes[a]["type"] == "control" and nodes[b]["type"] == setups.CHANNEL_OUT:
             ch = channels.get(nodes[b]["props"].get("channel")) or {}
             if ch.get("send") and setups.channel_ends(setup).get(nodes[b]["props"].get("channel")):
                 nodes[a]["props"]["_input"] = nodes[b]["props"].get("channel")
-        elif ka == "text" and kb == "text" and nodes[b]["type"] == "subtitles" and nodes[a]["type"] == setups.CHANNEL_IN:
-            path = os.path.join(state_dir, "subtitles", f"{b}.txt")
-            nodes[b]["props"]["_textfile"] = path
-            nodes[b]["props"]["_textchannel"] = nodes[a]["props"].get("channel")
+        elif ka == "text" and kb == "text" and nodes[b]["type"] == "subtitles":
+            nodes[b]["props"]["_textfile"] = subtitles_file(state_dir, b)
+            if nodes[a]["type"] == setups.CHANNEL_IN:
+                nodes[b]["props"]["_textchannel"] = nodes[a]["props"].get("channel")
     # which inputs each node has, and which nodes lead to an output
     into = {}
     for a, b, pa, pb, k in media_links:
@@ -210,10 +215,10 @@ def _build(members, nodes, into, live, channels, memo, problems):
             src = {"feed": ["server-link", "--screencast", src["fps"], "1" if src["cursor"] else "0"],
                    "args": ["-f", "matroska"]}
         idx = len(inputs)
-        if "feed" in src:
+        if "feed" in src or src.get("flow"):
             port = free_port()
             inputs.append(src["args"] + ["-i", f"tcp://127.0.0.1:{port}?listen=1"])
-            job.feeds.append((port, ("cmd", src["feed"])))
+            job.feeds.append((port, ("flow", nid) if src.get("flow") else ("cmd", src["feed"])))
         else:
             inputs.append(src["args"])
         for p, (_, k) in enumerate(spec["outs"]):
@@ -316,6 +321,15 @@ def _build(members, nodes, into, live, channels, memo, problems):
             outputs.append(["-map", f"[e{nid}]", "-f", "rawvideo", f"tcp://127.0.0.1:{port}?listen=1"])
             job.controls.append((port, w, h, props.get("_input"), props.get("#title") or "Server Link"))
             job.windows = True
+            continue
+        if sink.get("to") == "flow":
+            port = free_port()
+            lab = labels[0][1]
+            if sink.get("pre"):
+                parts.append(f"{lab}{sink['pre']}[e{nid}]")
+                lab = f"[e{nid}]"
+            outputs.append(["-map", lab] + sink["args"] + ["-flush_packets", "1", f"tcp://127.0.0.1:{port}?listen=1"])
+            job.taps.append((port, nid))
             continue
         maps = []
         for pb, lab in labels:

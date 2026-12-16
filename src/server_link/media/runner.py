@@ -106,8 +106,12 @@ class Running:
                                                       cid or "-", title], stdin=subprocess.DEVNULL))
             except OSError as e:
                 self.log.append(f"Can't open the control window: {e}")
+        for port, nid in self.job.taps:
+            threading.Thread(target=self.tap, args=(port, nid), daemon=True).start()
         for path, cid in self.job.textfiles.items():
             r = TextFile(path)
+            if not cid:
+                continue  # (the text comes from a node here: the background service writes it)
             channels.HUB.add(cid, r)
             self.receivers.append((cid, r))
 
@@ -118,6 +122,10 @@ class Running:
     def feed(self, port, what, arg):
         sock = _connect(port, self.alive)
         if not sock:
+            return
+        if what == "flow":
+            from ..node import flow
+            flow.FLOW.source(arg, sock, self.alive)
             return
         if what == "channel":
             r = Feed(sock)
@@ -138,6 +146,12 @@ class Running:
             pass
         finally:
             sock.close()
+
+    def tap(self, port, nid):
+        sock = _connect(port, self.alive)
+        if sock:
+            from ..node import flow
+            flow.FLOW.tap(nid, sock, self.alive)
 
     def send(self, port, cid):
         sock = _connect(port, self.alive)
@@ -238,5 +252,7 @@ class Runner:
 
 def status():
     """{node id: what's wrong} for the window."""
-    return store.load(os.path.join(paths.state(), "media-status.json"), {})
+    out = store.load(os.path.join(paths.state(), "flow-status.json"), {})
+    out.update(store.load(os.path.join(paths.state(), "media-status.json"), {}))
+    return out
 

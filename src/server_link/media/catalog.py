@@ -522,20 +522,98 @@ def _vm():
     }
 
 
+def _ai_models():
+    try:
+        from ..node import flow
+        names = flow.ai_models()
+    except Exception:  # noqa: BLE001 - Local AI not there
+        names = []
+    return [("", "Local AI's model")] + [(n, n) for n in names]
+
+
+def _voices():
+    try:
+        from ..node import speech
+        return speech.voices()
+    except Exception:  # noqa: BLE001
+        return [("", "Default")]
+
+
+SENSE = [("low", "Low"), ("medium", "Medium"), ("high", "High")]
+
+
+def _flow():
+    """Nodes the background service runs itself (text, files, on/off), some fed by sound or video."""
+    T, F = [("Text", "text")], [("Files", "files")]
+    return {
+        "ai": dict(title="AI", group="AI & text", ins=[("Question", "text"), ("Files", "files")], outs=[("Answer", "text")],
+                   opts=[Opt("model", "Model", "choice", "", choices=_ai_models),
+                         Opt("instructions", "Instructions (how it should answer)", "text", ""),
+                         Opt("memory", "Remembers the conversation", "toggle", "1")]),
+        "stt": dict(title="Speech to text", group="AI & text", ins=[("Sound", "audio")], outs=T,
+                    opts=[Opt("language", "Language", "choice", "auto", choices=lambda: [
+                        ("auto", "Any (it guesses)"), ("en", "English"), ("sk", "Slovak"), ("cs", "Czech"),
+                        ("de", "German"), ("es", "Spanish"), ("fr", "French"), ("pl", "Polish")])],
+                    sink=lambda p: {"to": "flow", "args": ["-ac", "1", "-ar", "16000", "-f", "s16le"]}),
+        "tts": dict(title="Text to speech", group="AI & text", ins=T, outs=[("Speech", "audio")],
+                    opts=[Opt("voice", "Voice", "choice", "", choices=_voices),
+                          Opt("speed", "Speed", "number", "170", lo=80, hi=400, step=10, unit="words a minute")],
+                    src=lambda p: {"flow": True, "args": ["-f", "s16le", "-ar", "22050", "-ac", "1"]}),
+        "notify": dict(title="Notification", group="AI & text", ins=T,
+                       opts=[Opt("#title", "Title", "text", "Server Link")]),
+        "clipboard": dict(title="Clipboard", group="AI & text", ins=[("Put on the clipboard", "text")],
+                          outs=[("What you copy", "text")], opts=[]),
+        "textlog": dict(title="Text log", group="AI & text", ins=T,
+                        opts=[Opt("folder", "Folder", "folder", ""), Opt("#name", "File name", "text", "Server Link log.txt")]),
+        "textfilter": dict(title="Text filter", group="AI & text", ins=T, outs=T,
+                           opts=[Opt("contains", "Only lines with one of these words (commas)", "text", ""),
+                                 Opt("skip", "Drop lines with one of these words (commas)", "text", ""),
+                                 Opt("template", "Template ({text} = the line)", "text", "{text}")]),
+        "keyword": dict(title="Keyword trigger", group="AI & text", ins=T, outs=[("On/off", "onoff")],
+                        opts=[Opt("on_words", "Words that switch it on (commas)", "text", "on"),
+                              Opt("off_words", "Words that switch it off (commas)", "text", "off"),
+                              Opt("seconds", "Switches off by itself after", "number", "0", lo=0, hi=86400, unit="s, 0 = never")]),
+        "watchfolder": dict(title="Watch folder", group="Files", outs=F,
+                            opts=[Opt("folder", "Folder", "folder", "")]),
+        "runcmd": dict(title="Run command", group="AI & text", ins=T, outs=[("Output", "text")],
+                       opts=[Opt("command", "Command", "text", ""),
+                             Opt("mode", "The text that arrives", "choice", "input", choices=lambda: [
+                                 ("input", "goes to its input"), ("arg", "is added as its last word")])]),
+        "snapshot": dict(title="Snapshot", group="Files", ins=[("Picture", "video")], outs=[("Pictures", "files")],
+                         opts=[Opt("every", "Every", "number", "10", lo=1, hi=86400, unit="s"),
+                               Opt("folder", "Also keep them in", "folder", "")],
+                         sink=lambda p: {"to": "flow", "args": ["-r", f"1/{int(num(p, 'every', 10, 1, 86400))}",
+                                                                "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe"]}),
+        "motion": dict(title="Motion detector", group="Detect", ins=[("Picture", "video")], outs=[("On/off", "onoff")],
+                       opts=[Opt("sense", "Sensitivity", "choice", "medium", choices=lambda: SENSE),
+                             Opt("hold", "Stays on for", "number", "10", lo=1, hi=3600, unit="s")],
+                       sink=lambda p: {"to": "flow", "pre": "fps=5,scale=64:36,format=gray",
+                                       "args": ["-f", "rawvideo"]}),
+        "voice": dict(title="Voice detector", group="Detect", ins=[("Sound", "audio")], outs=[("On/off", "onoff")],
+                      opts=[Opt("sense", "Sensitivity", "choice", "medium", choices=lambda: SENSE),
+                            Opt("hold", "Stays on for", "number", "2", lo=0.5, hi=600, step=0.5, unit="s")],
+                      sink=lambda p: {"to": "flow", "args": ["-ac", "1", "-ar", "16000", "-f", "s16le"]}),
+    }
+
+
+FLOW_ONOFF = {}  # node id -> True/False, set by the background service's text/files nodes
+
 NODES = {}
-for _make in (_sources, _filters, _sinks, _other, _vm):
+for _make in (_sources, _filters, _sinks, _other, _vm, _flow):
     for _k, _v in _make().items():
         _v.setdefault("ins", [])
         _v.setdefault("outs", [])
         _v.setdefault("opts", [])
         NODES[_k] = _v
 
-GROUPS = ["Inputs", "Outputs", "Volume & dynamics", "Voice cleanup", "Tone & pitch", "Effects", "Routing", "Video", "Logic"]
+GROUPS = ["AI & text", "Files", "Detect", "Inputs", "Outputs", "Volume & dynamics", "Voice cleanup", "Tone & pitch", "Effects", "Routing", "Video", "Logic"]
 
 
-def onoff_value(node, now=None):
+def onoff_value(node, now=None, nid=None):
     """What an on/off or timer node says right now."""
     p = node["props"]
+    if node["type"] not in ("onoff", "timer"):
+        return bool(FLOW_ONOFF.get(nid))
     if node["type"] == "onoff":
         return on(p, "on", True)
     if node["type"] == "timer":

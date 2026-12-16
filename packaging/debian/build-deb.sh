@@ -16,8 +16,8 @@ Package: server-link
 Version: $version-1
 Architecture: all
 Maintainer: MC OS <noreply@github.com>
-Depends: python3, python3-pyqt6, python3-zeroconf, python3-cryptography, ffmpeg, systemd, pkexec | policykit-1, qemu-system-x86, qemu-utils
-Recommends: pulseaudio-utils, pipewire-bin, python3-dbus-next, gstreamer1.0-pipewire, gstreamer1.0-tools
+Depends: python3, python3-pyqt6, python3-zeroconf, python3-cryptography, ffmpeg, systemd, pkexec | policykit-1, qemu-system-x86, qemu-utils, espeak-ng
+Recommends: libnotify-bin, wl-clipboard, python3-venv, pulseaudio-utils, pipewire-bin, python3-dbus-next, gstreamer1.0-pipewire, gstreamer1.0-tools
 Suggests: xdotool
 Section: net
 Priority: optional

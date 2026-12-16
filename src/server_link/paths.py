@@ -19,6 +19,10 @@ def state():
     return os.path.join(_xdg("XDG_STATE_HOME", "~/.local/state"), "server-link")
 
 
+def data():
+    return os.path.join(_xdg("XDG_DATA_HOME", "~/.local/share"), "server-link")
+
+
 def received():
     """Where files other machines send end up (a folder per sender)."""
     return os.path.join(os.path.expanduser("~"), "Server Link", "Received")

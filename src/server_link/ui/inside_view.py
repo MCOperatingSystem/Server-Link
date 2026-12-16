@@ -346,6 +346,16 @@ class Settings(QWidget):
         editable = self.view.editable and self.nid not in self.view.locks
         for o in opts:
             self.add_opt(n, o, editable)
+        cmd = (n["props"].get("command") or "").strip()
+        if t == "runcmd" and cmd and self.view.can_lock:
+            from ..node import state
+            if not state.command_allowed(cmd):
+                self.note("This command came in the admin's suggestion. It only runs once you allow it.")
+                allow = QPushButton("Allow this command")
+                allow.clicked.connect(lambda: (state.allow_command(cmd), self.pick("box", self.nid)))
+                self.lay.addWidget(allow)
+            else:
+                self.note("Allowed: it runs when text arrives.", True)
         self.lay.addStretch()
 
     def add_opt(self, n, o, editable):
