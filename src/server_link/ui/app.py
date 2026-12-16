@@ -319,7 +319,7 @@ class Side(QWidget):
                     rd.setToolTip("See its screen and use it with your mouse and keyboard (on the home network).")
                     rd.clicked.connect(lambda: self.page.change(remote.start, did))
                     self.lay.addWidget(rd)
-            if state.is_creator() and did != plan["admin"]:
+            if state.is_creator() and did != plan["admin"] and (m.get("kind") != "phone" or did in state.admins(plan)):
                 is_adm = did in state.admins(plan)
                 adm = QPushButton("Not an admin any more" if is_adm else "Make it an admin too")
                 adm.setToolTip("Admins can change the network: channels, suggestions, names, the code. "
