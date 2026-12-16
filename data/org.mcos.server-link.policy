@@ -3,13 +3,13 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <action id="org.mcos.server-link.open-firewall">
-    <description>Let Server Link Server through the firewall</description>
-    <message>Server Link Server needs your password to let your other computers through the firewall.</message>
+    <description>Let Server Link through the firewall</description>
+    <message>Server Link needs your password to let the other computers in your network through the firewall.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/server-link-server/open-firewall</annotate>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/server-link/open-firewall</annotate>
   </action>
 </policyconfig>

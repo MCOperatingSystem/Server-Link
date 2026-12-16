@@ -1,7 +1,0 @@
-post_install() {
-    /usr/lib/server-link-server/open-firewall
-}
-
-post_upgrade() {
-    post_install
-}
