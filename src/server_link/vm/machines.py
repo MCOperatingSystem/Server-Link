@@ -20,7 +20,7 @@ import socket
 import subprocess
 import time
 
-from .. import osdep, protocol, store
+from .. import osdep, paths, protocol, store
 
 
 def root():
@@ -36,7 +36,7 @@ def all_vms():
     if os.path.isdir(root()):
         for vid in sorted(os.listdir(root())):
             cfg = store.load(os.path.join(folder(vid), "vm.json"), {})
-            if cfg.get("name"):
+            if cfg.get("name") and cfg.get("slot", "") == paths.slot():  # (each network its own)
                 out[vid] = cfg
     return out
 
@@ -46,6 +46,7 @@ def config(vid):
 
 
 def save_config(vid, cfg):
+    cfg.setdefault("slot", paths.slot())
     store.save(os.path.join(folder(vid), "vm.json"), cfg)
 
 

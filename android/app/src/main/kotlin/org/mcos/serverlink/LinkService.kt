@@ -29,11 +29,11 @@ class LinkService : Service() {
 
         fun restart(context: Context) {
             context.stopService(Intent(context, LinkService::class.java))
-            if (App.app.node.network() != null) start(context)
+            if (App.app.anyNetwork()) start(context)
         }
     }
 
-    private var discovery: Discovery? = null
+    private val discoveries = java.util.concurrent.ConcurrentHashMap<String, Discovery>()
     private var multicast: WifiManager.MulticastLock? = null
     @Volatile private var running = false
     private var netCallback: ConnectivityManager.NetworkCallback? = null
@@ -55,35 +55,50 @@ class LinkService : Service() {
         return START_STICKY
     }
 
+    /** Every network this phone is in: its own answering port, Wi-Fi announcement and plan upkeep. */
     private fun begin() {
-        val node = App.app.node
-        if (node.network() == null) {
+        val app = App.app
+        if (!app.anyNetwork()) {
             stopSelf()
             return
         }
         running = true
         multicast = (applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
             .createMulticastLock("server-link").apply { setReferenceCounted(false); acquire() }
-        App.app.background({
-            node.stop()
-            node.serve()
-        }) { error ->
-            if (error != null) App.app.changed()
-            discovery = Discovery(this, node).also { it.start() }
-        }
+        val handler = android.os.Handler(mainLooper)
         Thread {
             var n = 0
-            var admin = node.hasCode()
+            val admin = HashMap<String, Boolean>()
             while (running) {
-                try {
-                    if (node.network() == null) break
-                    node.syncPlans()
-                    if (node.hasCode() != admin) {  // (became an admin, or not any more: tell the Wi-Fi)
-                        admin = !admin
-                        android.os.Handler(mainLooper).post { discovery?.restart() }
+                for (slot in app.slots()) {
+                    val node = app.nodeOf(slot)
+                    try {
+                        if (node.network() == null) {
+                            if (node.serving()) node.stop()
+                            discoveries.remove(slot)?.let { d -> handler.post { d.stop() } }
+                            continue
+                        }
+                        if (!node.serving()) {
+                            node.stop()
+                            node.serve()
+                            discoveries.remove(slot)?.let { d -> handler.post { d.stop() } }
+                        }
+                        if (discoveries[slot] == null) {
+                            val d = Discovery(this, node)
+                            discoveries[slot] = d
+                            handler.post { d.start() }
+                        }
+                        node.syncPlans()
+                        val now = node.hasCode()
+                        if (admin[slot] != null && admin[slot] != now)  // (became an admin, or not any more: tell the Wi-Fi)
+                            discoveries[slot]?.let { d -> handler.post { d.restart() } }
+                        admin[slot] = now
+                    } catch (e: Exception) {
                     }
-                } catch (e: Exception) {
                 }
+                for (slot in discoveries.keys.toList()) if (slot !in app.slots())
+                    discoveries.remove(slot)?.let { d -> handler.post { d.stop() } }
+                if (!app.anyNetwork()) break
                 n++
                 try { Thread.sleep(if (n < 20) 2000 else 5000) } catch (e: InterruptedException) { break }
             }
@@ -91,14 +106,15 @@ class LinkService : Service() {
         // a new Wi-Fi: announce again where this phone is
         val cm = getSystemService(ConnectivityManager::class.java)
         netCallback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { discovery?.restart() }
+            override fun onAvailable(network: Network) { handler.post { discoveries.values.forEach { it.restart() } } }
         }.also { cm.registerDefaultNetworkCallback(it) }
     }
 
     override fun onDestroy() {
         running = false
-        discovery?.stop()
-        App.app.node.stop()
+        discoveries.values.forEach { it.stop() }
+        discoveries.clear()
+        App.app.nodes.values.forEach { it.stop() }
         try { multicast?.release() } catch (e: Exception) {}
         netCallback?.let { try { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } catch (e: Exception) {} }
         super.onDestroy()

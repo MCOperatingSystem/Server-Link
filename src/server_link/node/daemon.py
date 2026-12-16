@@ -467,7 +467,7 @@ def main(host="0.0.0.0", announce=None):
         print("Server Link's service is already running for this machine.", flush=True)
         return 0
     node = Node()
-    srv = bind(node, host)
+    srv = bind(node, host, protocol.PORT + (1 if paths.slot() else 0))  # (the first network keeps 47820)
     announcer = browser = None
     if announce:
         announcer = discovery.Announcer(state.identity()["device"], node.props(), node.port)
@@ -477,14 +477,17 @@ def main(host="0.0.0.0", announce=None):
             browser.start()
         except Exception as e:  # noqa: BLE001 - addresses typed in still work
             print(f"Can't use the local network's discovery: {e}", flush=True)
-    store.save(os.path.join(paths.state(), "service.json"), {"port": node.port, "pid": os.getpid(), "time": time.time(),
-                                                           "version": paths.version()})
-    print(f"Server Link: listening on port {node.port}", flush=True)
     try:
         local = channels.serve_local()
     except OSError as e:
         local = None
         print(f"Server Link: apps on this computer can't plug into channels ({e})", flush=True)
+    store.save(os.path.join(paths.state(), "service.json"), {
+        "port": node.port, "pid": os.getpid(), "time": time.time(), "version": paths.version(),
+        "channel_port": local.server_address[1] if local else None})
+    print(f"Server Link: listening on port {node.port}", flush=True)
+    from . import share
+    supervisor = share.Supervisor() if not paths.slot() and not os.environ.get("SERVER_LINK_VM") else None
     state.local_token()  # (made now, so apps can read it)
     builtins = channels.Builtins(notify)
     from ..media.runner import Runner
@@ -495,6 +498,8 @@ def main(host="0.0.0.0", announce=None):
 
     def bye(*_):
         stop.set()
+        if supervisor:
+            supervisor.stop()
         threading.Thread(target=srv.shutdown, daemon=True).start()
     signal.signal(signal.SIGTERM, bye)
     signal.signal(signal.SIGINT, bye)
@@ -517,8 +522,13 @@ def main(host="0.0.0.0", announce=None):
                     os._exit(0)
                 os.execv(argv[0], argv)
             try:
+                if share.left_behind():  # (this network was taken off this computer)
+                    bye()
+                    return
                 step(node, announcer, builtins, media)
                 vms.sync()
+                if supervisor and n % 3 == 0:
+                    supervisor.step()
                 if n % 5 == 0:
                     sync_plans()
                     keep_keys()

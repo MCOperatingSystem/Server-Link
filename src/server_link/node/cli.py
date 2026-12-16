@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The command line (for servers without a screen, and for scripts)."""
 
+import os
 import sys
 import time
 
-from .. import osdep, protocol
+from .. import osdep, paths, protocol, store
 from . import admin, peers, state
 
 
@@ -111,6 +112,28 @@ def _find_vm(machines, name):
 def main(args):
     cmd, rest = args[0], args[1:]
     try:
+        if cmd == "networks":
+            from . import share
+            for s in paths.slots():
+                there = bool(store.load(os.path.join(paths.slot_folder(s), "network.json"), {}).get("plan"))
+                print(f"{s or 'first'}\t{share.name_of(s) if there else '(not in a network yet)'}\t"
+                      + "  ".join(f"{k} {round(100 * share.fractions(k).get(s, 0))}%" for k in share.KINDS))
+            return 0
+        if cmd == "another":
+            from . import share
+            print(share.new_slot())
+            return 0
+        if cmd == "share":     # share NAME|ID cpu|net|nas PERCENT  /  share nas-total GB
+            from . import share
+            if rest[:1] == ["nas-total"]:
+                share.set_nas_total_gb(float(rest[1]))
+                return 0
+            slot = share.find_slot(rest[0])
+            if slot is None or rest[1] not in share.KINDS:
+                print("Usage: server-link share NETWORK cpu|net|nas PERCENT", file=sys.stderr)
+                return 2
+            share.set_weight(slot, rest[1], float(rest[2]))
+            return 0
         if cmd == "create":
             if state.network():
                 print("This computer is already in a network. Leave it (or delete it) first.", file=sys.stderr)

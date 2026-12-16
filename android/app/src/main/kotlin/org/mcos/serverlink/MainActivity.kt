@@ -46,7 +46,7 @@ class MainActivity : Activity() {
         app.listen(refresh)
         shownJoined = null
         show()
-        if (app.node.network() != null) LinkService.start(this)
+        if (app.anyNetwork()) LinkService.start(this)
     }
 
     override fun onPause() {
@@ -56,10 +56,13 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    private var shownSlot: String? = null
+
     private fun show() {
         val joined = app.node.network() != null
-        if (joined != shownJoined) {
+        if (joined != shownJoined || app.current != shownSlot) {
             shownJoined = joined
+            shownSlot = app.current
             if (joined) {
                 discovery?.stop()
                 discovery = null
@@ -95,7 +98,9 @@ class MainActivity : Activity() {
 
     private fun buildJoin() {
         val col = column()
-        col.add(text("Server Link", 26f, bold = true))
+        val another = app.current.isNotEmpty()
+        col.add(text(if (another) "Another network for this phone" else "Server Link", 26f, bold = true))
+        if (another) col.add(button("← Back (don't add another network)") { app.forget(app.current); show() })
         app.leftWhy?.let { col.add(text(it, muted = true)); app.leftWhy = null }
         col.add(text("Join your home network. The network's admin finds its code in Server Link on their computer or phone."))
         val name = EditText(this).apply {
@@ -125,7 +130,14 @@ class MainActivity : Activity() {
         fun join(targets: List<Pair<String, Int>>) {
             message.text = "Joining…"
             app.node.name = name.text.toString()
-            app.background({ app.node.joinAny(targets, code.text.toString()) }) { error ->
+            val slot = app.current
+            app.background({
+                app.node.joinAny(targets, code.text.toString())
+                app.alreadyIn(slot)?.let { other ->
+                    try { app.nodeOf(slot).leave() } catch (e: Exception) {}
+                    throw Exception("This phone is already in \"$other\".")
+                }
+            }) { error ->
                 if (error != null) {
                     message.text = error
                 } else {
@@ -188,6 +200,7 @@ class MainActivity : Activity() {
 
     private fun buildNetwork() {
         val col = column()
+        if (app.slots().size > 1) col.add(button("Network: ${app.networkName(app.current)}  ▾") { pickNetwork() })
         col.add(text(app.node.plan()["network"].asMap()["name"].asStr("Your network"), 24f, bold = true))
         status = text("", muted = true)
         col.add(status!!)
@@ -243,7 +256,19 @@ class MainActivity : Activity() {
         }
     }
 
+    /** A phone can be in several networks: which one the screens show, or one more. */
+    private fun pickNetwork() {
+        val slots = app.slots()
+        val names = slots.map { app.networkName(it) } + "+ Join or make another network…"
+        AlertDialog.Builder(this).setTitle("Networks on this phone")
+            .setItems(names.toTypedArray()) { _, i ->
+                if (i < slots.size) app.switchTo(slots[i]) else app.addNetwork()
+                show()
+            }.show()
+    }
+
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(0, 3, 0, if (app.slots().size > 1) "Networks on this phone…" else "Join or make another network")
         if (app.node.network() != null) menu.add(0, 1, 0, if (app.node.isCreator()) "Delete the network" else "Leave the network")
         menu.add(0, 2, 0, "About")
         return true
@@ -254,15 +279,19 @@ class MainActivity : Activity() {
             1 -> if (app.node.isCreator()) AlertDialog.Builder(this)
                 .setMessage("Delete the network? Every machine leaves it, and its channels are gone. This can't be undone.")
                 .setPositiveButton("Delete") { _, _ ->
+                    val slot = app.current
                     app.background({ app.node.deleteNetwork() }) { error ->
                         if (error != null) AlertDialog.Builder(this).setMessage(error).setPositiveButton("OK", null).show()
+                        else app.forget(slot)
                         LinkService.restart(this); show()
                     }
                 }.setNegativeButton("Cancel", null).show()
             else AlertDialog.Builder(this).setMessage("Leave the network? To come back you need its code again.")
                 .setPositiveButton("Leave") { _, _ ->
-                    app.background({ app.node.leave() }) { LinkService.restart(this); show() }
+                    val slot = app.current
+                    app.background({ app.node.leave() }) { app.forget(slot); LinkService.restart(this); show() }
                 }.setNegativeButton("Cancel", null).show()
+            3 -> if (app.slots().size > 1) pickNetwork() else { app.addNetwork(); show() }
             2 -> AlertDialog.Builder(this).setTitle("Server Link")
                 .setMessage("Connects this phone to your home network: MCOS Messenger, text and files, end-to-end encrypted.\nVersion ${packageManager.getPackageInfo(packageName, 0).versionName}")
                 .setPositiveButton("OK", null).show()

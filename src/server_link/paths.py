@@ -25,8 +25,42 @@ def config():
     return os.path.join(_xdg("XDG_CONFIG_HOME", "~/.config", "config"), "server-link")
 
 
-def state():
+def state_root():
+    """This computer's first network, and what all its networks share."""
     return os.path.join(_xdg("XDG_STATE_HOME", "~/.local/state", "state"), "server-link")
+
+
+def slot():
+    """Which of this computer's networks this program works for: "" is the first one, the
+    others each have a folder in networks/ (a computer can be in several networks)."""
+    return os.environ.get("SERVER_LINK_SLOT", "")
+
+
+def set_slot(name):
+    if name:
+        os.environ["SERVER_LINK_SLOT"] = name
+    else:
+        os.environ.pop("SERVER_LINK_SLOT", None)
+
+
+def slot_folder(name):
+    return os.path.join(state_root(), "networks", name) if name else state_root()
+
+
+def state():
+    return slot_folder(slot())
+
+
+def slots():
+    """Every network folder of this computer: "" first, then the others (not ones being taken away)."""
+    out = [""]
+    top = os.path.join(state_root(), "networks")
+    if os.path.isdir(top):
+        for name in sorted(os.listdir(top)):
+            f = os.path.join(top, name)
+            if os.path.isdir(f) and not os.path.exists(os.path.join(f, "removed")):
+                out.append(name)
+    return out
 
 
 def data():

@@ -22,8 +22,8 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileD
                              QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
                              QScrollArea, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import discovery, paths, protocol
-from ..node import admin, peers, state
+from .. import discovery, paths, protocol, store
+from ..node import admin, peers, share, state
 from ..qt import STYLE, background
 from ..node import channels as chans, setup as setups
 from . import system
@@ -164,7 +164,13 @@ class Welcome(QWidget):
         self.window = window
         page, lay = scroll_page()
         QVBoxLayout(self).addWidget(page)
-        lay.addWidget(label("Server Link", "title"))
+        lay.addWidget(label("Server Link", "title") if not paths.slot() else
+                      label("Another network for this computer", "title"))
+        if paths.slot():
+            back = QPushButton("← Back (don't add another network)")
+            back.setFlat(True)
+            back.clicked.connect(window.cancel_new_network)
+            lay.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)
         lay.addWidget(label("Connect your computers, servers and phones on this local network. One person "
                             "makes the network and decides who may use what; everyone else joins with a code.",
                             "muted"))
@@ -196,9 +202,10 @@ class Welcome(QWidget):
         self.refresh()
 
     def networks(self):
+        mine = state.other_networks()  # (this computer is in those already)
         nets = {}
         for did, f in {**peers.found(max_age=300), **self.window.found}.items():
-            if f.get("admin") == "1" and f.get("net") and f.get("addresses"):
+            if f.get("admin") == "1" and f.get("net") and f.get("addresses") and f["net"] not in mine:
                 nets[f["net"]] = f
         return nets
 
@@ -254,7 +261,10 @@ def lan_address():
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("192.168.255.255", 9))  # (sends nothing: only picks the way out)
             ip = s.getsockname()[0]
-        return "" if ip.startswith("127.") else ip
+        if ip.startswith("127."):
+            return ""
+        port = store.load(os.path.join(paths.state(), "service.json"), {}).get("port")
+        return f"{ip}:{port}" if port and port != protocol.PORT else ip  # (another network: its own port)
     except OSError:
         return ""
 
@@ -866,6 +876,8 @@ class NetworkPage(QWidget):
             self.menu.addAction("New network code", self.new_code)
             self.menu.addAction("Rename the network…", self.rename)
             self.menu.addSeparator()
+        self.menu.addAction("Join or make another network…", self.window.add_network)
+        self.menu.addSeparator()
         if state.is_creator():
             self.menu.addAction("Delete the network", self.leave)
         else:
@@ -914,7 +926,20 @@ class Window(QWidget):
         self.setWindowIcon(QIcon.fromTheme("network-server"))
         self.resize(1180, 760)
         self.stack = QStackedWidget()
-        QVBoxLayout(self).addWidget(self.stack)
+        outer = QVBoxLayout(self)
+        # (a computer can be in several networks: this picks which one the window shows)
+        self.bar = QWidget()
+        bar = QHBoxLayout(self.bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.addWidget(QLabel("Network:"))
+        self.picker = QComboBox()
+        self.picker.setMinimumWidth(260)
+        self.picker.activated.connect(self.picked_network)
+        bar.addWidget(self.picker)
+        bar.addStretch()
+        outer.addWidget(self.bar)
+        outer.addWidget(self.stack)
+        self.picker_items = None
         self.found = {}
         self.page = None
         self.browser = discovery.Browser(self.got_found)
@@ -923,17 +948,66 @@ class Window(QWidget):
         except Exception:  # noqa: BLE001 - the service's list still works
             pass
         system.start()
+        if paths.slot() not in paths.slots():
+            paths.set_slot("")
+        self.fill_picker()
         if state.network():
             self.show_network()
         else:
             self.show_welcome()
         QTimer(self, interval=3000, timeout=self.welcome_refresh).start()
 
+    # ------------------------------------------------------------------ this computer's networks
+    def fill_picker(self):
+        slots = paths.slots()
+        items = [(s, share.name_of(s) if store.load(os.path.join(paths.slot_folder(s), "network.json"), {}).get("plan")
+                  else "Joining or making a network…") for s in slots]
+        if items == self.picker_items:
+            return
+        self.picker_items = items
+        self.picker.blockSignals(True)
+        self.picker.clear()
+        for s, name in items:
+            self.picker.addItem(name, s)
+        self.picker.addItem("+ Join or make another network…", None)
+        self.picker.setCurrentIndex(max(0, self.picker.findData(paths.slot())))
+        self.picker.blockSignals(False)
+        self.bar.setVisible(len(slots) > 1)
+
+    def picked_network(self, i):
+        slot = self.picker.itemData(i)
+        if slot is None:
+            self.add_network()
+        elif slot != paths.slot():
+            self.switch(slot)
+
+    def add_network(self):
+        """One more network on this computer: Join or make one, like the first time."""
+        self.switch(share.new_slot())
+
+    def switch(self, slot):
+        paths.set_slot(slot)
+        self.picker_items = None
+        self.fill_picker()
+        if state.network():
+            self.show_network()
+        else:
+            self.set_page(Welcome(self))
+
+    def cancel_new_network(self):
+        if paths.slot() and not state.network():
+            share.remove_slot(paths.slot())
+        self.switch("")
+
     def got_found(self, found):
         self.found = found
         peers.remember_found(found)
 
     def welcome_refresh(self):
+        if paths.slot() not in paths.slots():  # (that network was taken off this computer)
+            self.switch("")
+            return
+        self.fill_picker()
         if isinstance(self.page, Welcome):
             self.page.refresh()
             if state.network():
