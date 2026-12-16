@@ -130,7 +130,7 @@ def main(args):
                 rest = rest[:i] + rest[i + 2:]
             host = host or _admin_address()
             if not host:
-                print("No network's admin computer found on this local network. Is it switched on?", file=sys.stderr)
+                print("No network admin found on this local network. Is its computer switched on (or, on a phone, Server Link open)?", file=sys.stderr)
                 return 1
             name = peers.join(host[0], host[1], rest[0])
             print(f"Joined \"{name}\".")

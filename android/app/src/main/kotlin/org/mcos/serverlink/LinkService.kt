@@ -73,10 +73,15 @@ class LinkService : Service() {
         }
         Thread {
             var n = 0
+            var admin = node.hasCode()
             while (running) {
                 try {
                     if (node.network() == null) break
                     node.syncPlans()
+                    if (node.hasCode() != admin) {  // (became an admin, or not any more: tell the Wi-Fi)
+                        admin = !admin
+                        android.os.Handler(mainLooper).post { discovery?.restart() }
+                    }
                 } catch (e: Exception) {
                 }
                 n++

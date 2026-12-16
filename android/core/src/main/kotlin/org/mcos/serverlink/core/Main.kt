@@ -7,8 +7,10 @@ import kotlin.concurrent.thread
 /**
  * The phone's Server Link without the phone, for tests on a computer:
  *   java -jar core.jar DIR join CODE HOST:PORT [NAME]
+ *   java -jar core.jar DIR create NETWORK [NAME]      (this phone makes a network and is its admin)
  *   java -jar core.jar DIR run [PORT]     then lines on stdin:
  *       found DEVICE HOST PORT | send CHANNEL TEXT | sendfile CHANNEL PATH | sync | leave | status | quit
+ *       (admin) code | newcode | channel KIND A B [both] | admin DEVICE on|off | remove DEVICE | delete
  * Everything that happens is printed as one JSON line each.
  */
 fun main(args: Array<String>) {
@@ -24,6 +26,16 @@ fun main(args: Array<String>) {
             if (args.size > 4) node.name = args[4]
             try {
                 say("joined" to node.join(host, port, args[2]), "device" to node.device)
+            } catch (e: PeerError) {
+                say("error" to e.message)
+                kotlin.system.exitProcess(1)
+            }
+        }
+        "create" -> {
+            if (args.size > 3) node.name = args[3]
+            try {
+                node.create(args[2])
+                say("created" to args[2], "device" to node.device, "code" to node.code())
             } catch (e: PeerError) {
                 say("error" to e.message)
                 kotlin.system.exitProcess(1)
@@ -77,6 +89,15 @@ fun main(args: Array<String>) {
                             }
                             say("ok" to true)
                         }
+                        "code" -> say("ok" to true, "code" to node.code(), "admin" to node.isAdmin())
+                        "newcode" -> say("ok" to true, "code" to node.newCode())
+                        "channel" -> {
+                            val q = line.split(" ")
+                            say("ok" to true, "channel" to node.addChannel(q[1], q[2].replace("-", ""), q[3].replace("-", ""), q.getOrNull(4) == "both"))
+                        }
+                        "admin" -> { val q = line.split(" "); node.setAdmin(q[1], q[2] == "on"); say("ok" to true) }
+                        "remove" -> { node.removeMember(p[1]); say("ok" to true) }
+                        "delete" -> { node.deleteNetwork(); say("ok" to true) }
                         "quit" -> break
                     }
                 } catch (e: PeerError) {
@@ -88,7 +109,7 @@ fun main(args: Array<String>) {
         "tsremux" -> {  // tsremux IN.ts OUT.ts: through the phone's demuxer and muxer
             File(args[3]).outputStream().use { remux(File(args[2]).inputStream(), it, paced = false) }
         }
-        else -> println("Usage: DIR join CODE HOST:PORT [NAME] | DIR run [PORT] | DIR tsremux IN OUT")
+        else -> println("Usage: DIR join CODE HOST:PORT [NAME] | DIR create NETWORK [NAME] | DIR run [PORT] | DIR tsremux IN OUT")
     }
 }
 

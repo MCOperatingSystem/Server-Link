@@ -170,7 +170,7 @@ class Welcome(QWidget):
         frame, c = card("Join a network")
         self.found = QVBoxLayout()
         c.addLayout(self.found)
-        by_address = QPushButton("Join by the admin computer's address…")
+        by_address = QPushButton("Join by the admin's address…")
         by_address.setFlat(True)
         by_address.clicked.connect(self.join_by_address)
         c.addWidget(by_address, 0, Qt.AlignmentFlag.AlignLeft)
@@ -227,7 +227,7 @@ class Welcome(QWidget):
             self.window.show_network()
 
     def join_by_address(self):
-        text, ok = QInputDialog.getText(self, APP_NAME, "The admin computer's address on this network "
+        text, ok = QInputDialog.getText(self, APP_NAME, "The admin's address on this network "
                                         "(like 192.168.1.20):")
         if ok and text.strip():
             host, _, port = text.strip().partition(":")
@@ -352,11 +352,12 @@ class Side(QWidget):
                     rd.setToolTip("See its screen and use it with your mouse and keyboard (on the home network).")
                     rd.clicked.connect(lambda: self.page.change(remote.start, did, done=REMOTE_NOTE))
                     self.lay.addWidget(rd)
-            if state.is_creator() and did != plan["admin"] and (m.get("kind") != "phone" or did in state.admins(plan)):
+            if state.is_creator() and did != plan["admin"]:
                 is_adm = did in state.admins(plan)
                 adm = QPushButton("Not an admin any more" if is_adm else "Make it an admin too")
                 adm.setToolTip("Admins can change the network: channels, suggestions, names, the code. "
-                               "Only this computer (it made the network) chooses who is an admin.")
+                               "Only this computer (it made the network) chooses who is an admin. A phone admin "
+                               "lets machines join only while its Server Link app is open.")
                 adm.clicked.connect(lambda: self.page.change(admin.set_admin, did, not is_adm))
                 self.lay.addWidget(adm)
             if did != self.page.me and (state.is_creator() or did not in state.admins(plan)):

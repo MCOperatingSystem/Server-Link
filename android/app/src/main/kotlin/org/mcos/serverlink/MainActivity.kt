@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private var list: ListView? = null
     private var entries: List<Pair<String, () -> Unit>> = emptyList()
     private var status: TextView? = null
+    private var manage: android.widget.Button? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,7 +97,7 @@ class MainActivity : Activity() {
         val col = column()
         col.add(text("Server Link", 26f, bold = true))
         app.leftWhy?.let { col.add(text(it, muted = true)); app.leftWhy = null }
-        col.add(text("Join your home network. The network's admin finds its code in Server Link on their computer."))
+        col.add(text("Join your home network. The network's admin finds its code in Server Link on their computer or phone."))
         val name = EditText(this).apply {
             hint = "This phone's name (like \"Anna's phone\")"
             setText(app.node.name.takeIf { it != "Phone" }
@@ -116,7 +117,7 @@ class MainActivity : Activity() {
         val none = text("Looking… (the admin's computer has to be on, on the same Wi-Fi)", muted = true)
         nets.add(none)
         val address = EditText(this).apply {
-            hint = "Or the admin computer's address (like 192.168.1.20)"
+            hint = "Or the admin's address (like 192.168.1.20)"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
         val message = text("", muted = true)
@@ -158,6 +159,22 @@ class MainActivity : Activity() {
             else join(target.first, target.second)
         })
         col.add(message)
+        col.add(text("No network yet?", bold = true))
+        col.add(button("Make a new network on this phone") {
+            val e = EditText(this).apply { hint = "Network name, like \"Home\""; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS }
+            AlertDialog.Builder(this).setTitle("New network").setView(e)
+                .setMessage("This phone becomes its admin: it shows the code others type to join, and decides the channels. Only one person at home does this.")
+                .setPositiveButton("Make it") { _, _ ->
+                    app.node.name = name.text.toString()
+                    message.text = "Making the network…"
+                    app.background({ app.node.create(e.text.toString()) }) { error ->
+                        if (error != null) message.text = error else {
+                            LinkService.start(this)
+                            show()
+                        }
+                    }
+                }.setNegativeButton("Cancel", null).show()
+        })
         setContentView(ScrollView(this).apply { addView(col) })
     }
 
@@ -168,6 +185,8 @@ class MainActivity : Activity() {
         col.add(text(app.node.plan()["network"].asMap()["name"].asStr("Your network"), 24f, bold = true))
         status = text("", muted = true)
         col.add(status!!)
+        manage = button("Manage the network (code, machines, channels)") { startActivity(Intent(this, AdminActivity::class.java)) }
+        col.add(manage!!)
         val lv = ListView(this)
         lv.setOnItemClickListener { _, _, pos, _ -> entries.getOrNull(pos)?.second?.invoke() }
         list = lv
@@ -206,7 +225,11 @@ class MainActivity : Activity() {
         }
         entries = out
         list?.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, out.map { it.first })
+        manage?.visibility = if (node.isAdmin()) android.view.View.VISIBLE else android.view.View.GONE
+        val code = node.code()
         status?.text = when {
+            node.isAdmin() && node.plan()["members"].asMap().size < 2 ->
+                "Network code: ${code ?: "…"}\nOn the other computers and phones, install Server Link and join with this code. Keep this app open while they join."
             out.isEmpty() && !node.plan()["network"].asMap()["messenger"].let { it == true } ->
                 "Nothing here yet. The admin can turn on MCOS Messenger (in Server Link on their computer) or make channels to this phone."
             out.isEmpty() -> "Getting the contacts…"
@@ -215,14 +238,22 @@ class MainActivity : Activity() {
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        if (app.node.network() != null) menu.add(0, 1, 0, "Leave the network")
+        if (app.node.network() != null) menu.add(0, 1, 0, if (app.node.isCreator()) "Delete the network" else "Leave the network")
         menu.add(0, 2, 0, "About")
         return true
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
-            1 -> AlertDialog.Builder(this).setMessage("Leave the network? To come back you need its code again.")
+            1 -> if (app.node.isCreator()) AlertDialog.Builder(this)
+                .setMessage("Delete the network? Every machine leaves it, and its channels are gone. This can't be undone.")
+                .setPositiveButton("Delete") { _, _ ->
+                    app.background({ app.node.deleteNetwork() }) { error ->
+                        if (error != null) AlertDialog.Builder(this).setMessage(error).setPositiveButton("OK", null).show()
+                        LinkService.restart(this); show()
+                    }
+                }.setNegativeButton("Cancel", null).show()
+            else AlertDialog.Builder(this).setMessage("Leave the network? To come back you need its code again.")
                 .setPositiveButton("Leave") { _, _ ->
                     app.background({ app.node.leave() }) { LinkService.restart(this); show() }
                 }.setNegativeButton("Cancel", null).show()

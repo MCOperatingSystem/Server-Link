@@ -230,8 +230,6 @@ def set_admin(device, on):
     m = plan["members"].get(device)
     if not m:
         raise AdminError("That machine isn't in the network.")
-    if on and m.get("kind") == "phone":
-        raise AdminError("A phone can't be an admin (it can't change the network). Pick a computer.")
     if on and not m.get("key"):
         raise AdminError(f"{m.get('name', 'That machine')} needs to be switched on once with a newer "
                          "Server Link first. Try again in a minute.")

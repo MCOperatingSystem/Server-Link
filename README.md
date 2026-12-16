@@ -63,6 +63,10 @@ double-click empty space to add, Delete to remove, Ctrl+A picks all, Ctrl+L tidi
   sound: tap a live channel to watch or listen, or to send the phone's camera or microphone
   (only while that screen is open; hold the phone sideways for the camera). Make sure the
   phone is on the same Wi-Fi as the others.
+  A phone can also be the admin: **Make a new network on this phone**, or the network's
+  creator makes a phone an admin too. **Manage the network** shows the code, the machines
+  (rename, admin, AI contact, take out) and the channels (new, change, remove). Machines can
+  join through a phone admin only while its Server Link app is open.
 
 ## Packages
 
