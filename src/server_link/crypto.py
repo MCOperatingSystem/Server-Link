@@ -152,7 +152,7 @@ def server_context(folder, cert_text, key_text, ca_text=None):
     be the network's: the caller is then a member, known by its device id."""
     p = _files(folder, cert_text, key_text, ca_text)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(p["cert.pem"], p["key.pem"])
     if ca_text:
         ctx.load_verify_locations(p["ca.pem"])
@@ -164,7 +164,7 @@ def member_context(folder, cert_text, key_text, ca_text):
     """Talking to another member: both certificates must be the network's."""
     p = _files(folder, cert_text, key_text, ca_text)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(p["cert.pem"], p["key.pem"])
     ctx.load_verify_locations(p["ca.pem"])
     ctx.check_hostname = False  # (the device id is checked instead)
@@ -175,7 +175,7 @@ def member_context(folder, cert_text, key_text, ca_text):
 def open_context():
     """Before joining: any certificate (its fingerprint goes into the join proof)."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     return ctx
