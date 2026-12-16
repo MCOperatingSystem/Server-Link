@@ -2,9 +2,12 @@
 // computer against the real Python service); ":app" is the Android app around it.
 // Build only the core (no Android SDK needed): gradle -PcoreOnly :core:fatJar
 val coreOnly = providers.gradleProperty("coreOnly").isPresent
+// Google's copy of Maven Central comes first: Maven Central itself sometimes refuses CI
+// runners ("429 Too Many Requests").
 pluginManagement {
     repositories {
         if (!providers.gradleProperty("coreOnly").isPresent) google()
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         gradlePluginPortal()
     }
@@ -17,6 +20,7 @@ pluginManagement {
 dependencyResolutionManagement {
     repositories {
         if (!coreOnly) google()
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
     }
 }
