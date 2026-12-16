@@ -645,7 +645,12 @@ class MessengerNode(Node):
             return
         history = self.histories.setdefault(who, [])
         msg = {"role": "user", "content": text}
-        answer = ask_ai(self.props, history, msg)
+        try:
+            answer = ask_ai(self.props, history, msg)
+        except Exception as e:  # noqa: BLE001 - the one asking hears why, instead of nothing
+            why = str(e) if isinstance(e, RuntimeError) else "its AI program didn't answer. Is Local AI working there?"
+            channels.send_text(cid, f"(This AI can't answer right now: {why})")
+            return
         history += [msg, {"role": "assistant", "content": answer}]
         del history[:-20]
         if answer:
