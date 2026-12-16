@@ -202,7 +202,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         old = plan["members"].get(did, {})
         n = len(plan["members"])
         plan["members"][did] = {"name": str(data.get("name") or "A computer")[:60], "kind": kind,
-                                "x": old.get("x", 260 * (n % 4)), "y": old.get("y", 200 * (n // 4))}
+                                "x": old.get("x", 420 * (n % 3)), "y": old.get("y", 280 * (n // 3))}
         net = state.sign_plan(net, plan)
         cert_text = crypto.cert_pem(cert)
         return _send_json(self, 200, {"ca": net["ca"], "cert": cert_text, "plan": net["plan"],

@@ -749,8 +749,8 @@ class HerePage(QWidget):
         auto.setEnabled(not server)
         auto.toggled.connect(lambda on: state.save_settings({"auto_accept": on}))
         c.addWidget(auto)
-        c.addWidget(label("Off: every new or changed wire to this computer waits for your Allow. Either way you "
-                          "can stop anything here at any time.", "muted"))
+        c.addWidget(label("When this is off, every new or changed wire to this computer waits for your Allow. "
+                          "Either way you can stop anything here at any time.", "muted"))
         for svc in shown_services(state.kind()):
             box = QCheckBox(f"Share {protocol.SERVICES[svc]['label']} at all")
             box.setChecked(s["allow"].get(svc, True))

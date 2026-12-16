@@ -199,23 +199,7 @@ class RuleNode(QGraphicsItem):
             self.editor.change(admin.set_rule, self.rule["id"], None, self.pos().x(), self.pos().y())
 
 
-def rule_summary(rule):
-    o = rule.get("options") or {}
-    t = rule["type"]
-    if t == "time":
-        days = o.get("days") or list(range(7))
-        names = "MTWTFSS"
-        d = "every day" if len(days) == 7 else "".join(names[i] if i in days else "·" for i in range(7))
-        return f"{d} {o.get('start', '00:00')}–{o.get('end', '24:00')}"
-    if t == "size":
-        return f"at most {float(o.get('gb') or 0):g} GB"
-    if t == "expires":
-        return f"until {o.get('date') or '(pick a day)'}"
-    if t == "ask":
-        return "needs a yes each change"
-    if t == "readonly":
-        return "no changes, no sending"
-    return ""
+rule_summary = admin.rule_summary
 
 
 class Wire(QGraphicsPathItem):
@@ -225,6 +209,7 @@ class Wire(QGraphicsPathItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.setZValue(1)
         self.label_pos = QPointF()
+        self.lane = 0
 
     def points(self):
         e = self.editor
@@ -246,10 +231,16 @@ class Wire(QGraphicsPathItem):
             path.moveTo(pts[0])
             for a, b in zip(pts[::2], pts[1::2]):
                 path.moveTo(a)
-                dx = max(60.0, abs(b.x() - a.x()) / 2)
-                path.cubicTo(a + QPointF(dx, 0), b - QPointF(dx, 0), b)
-            last = pts[-2], pts[-1]
-            self.label_pos = (last[0] + last[1]) / 2
+                if b.x() > a.x() + 40 or abs(b.y() - a.y()) > 120:
+                    dx = max(60.0, (b.x() - a.x()) / 2)
+                    path.cubicTo(a + QPointF(dx, 0), b - QPointF(dx, 0), b)
+                else:  # (going back left: loop under the machines instead of through them)
+                    drop = 150.0 + 45 * self.lane + abs(b.y() - a.y()) / 2
+                    path.cubicTo(a + QPointF(160, drop), b + QPointF(-160, drop), b)
+            a, b = pts[-2], pts[-1]
+            self.label_pos = (a + b) / 2 if b.x() - a.x() < 400 else b - QPointF(120, 0)
+            if not (b.x() > a.x() + 40 or abs(b.y() - a.y()) > 120):
+                self.label_pos += QPointF(0, 0.75 * (150.0 + 45 * self.lane + abs(b.y() - a.y()) / 2) + 12)
         self.setPath(path)
 
     def status(self):
@@ -336,6 +327,7 @@ class Editor(QGraphicsView):
                 item.update()
             return
         selected = self.selected()
+        first = not self.plan
         self.plan, self.me, self.admin = plan, me, is_admin
         self.scene_.blockSignals(True)
         self.scene_.clear()
@@ -353,7 +345,10 @@ class Editor(QGraphicsView):
                 if r.get("x") is None and pts_from and pts_to:
                     a, b = pts_from.port(link["service"], True), pts_to.port(link["service"], False)
                     t = (i + 1) / (len(rules) + 1)
-                    node.setPos(a + (b - a) * t - QPointF(RULE_W / 2, RULE_H / 2))
+                    at = a + (b - a) * t - QPointF(RULE_W / 2, RULE_H / 2)
+                    if b.x() < a.x() + 40:  # (going back left: rules sit just right of the sharer)
+                        at = a + QPointF(50 + i * (RULE_W + 30), 30)
+                    node.setPos(at)
                 else:
                     node.setPos(r.get("x") or 0, r.get("y") or 0)
                 self.scene_.addItem(node)
@@ -369,9 +364,34 @@ class Editor(QGraphicsView):
                 item.setSelected(True)
         rect = self.scene_.itemsBoundingRect().adjusted(-200, -200, 200, 200)
         self.setSceneRect(rect.united(QRectF(-400, -300, 1200, 800)))
+        if first and self.nodes:
+            self.fit()
+
+    def fit(self):
+        """Shows every machine, never zoomed in past 100%."""
+        box = QRectF()
+        for item in list(self.nodes.values()) + list(self.rules.values()) + list(self.wires.values()):
+            box = box.united(item.sceneBoundingRect())
+        box = box.adjusted(-40, -40, 40, 40)
+        self.resetTransform()
+        view = self.viewport().rect()
+        scale = min(1.0, view.width() / max(box.width(), 1), view.height() / max(box.height(), 1))
+        self.scale(scale, scale)
+        self.centerOn(box.center())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.nodes and getattr(self, "auto_fit", True):
+            self.fit()
 
     def relayout_wires(self):
+        """Wires going back left loop under the machines, each in its own lane so labels don't overlap."""
+        lane = 0
         for w in self.wires.values():
+            pts = w.points()
+            w.lane = lane
+            if pts and pts[-1].x() <= pts[-2].x() + 40:
+                lane += 1
             w.relayout()
 
     def selected(self):
@@ -428,6 +448,7 @@ class Editor(QGraphicsView):
             return
         if event.button() == Qt.MouseButton.MiddleButton:
             self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+            self.auto_fit = False
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -438,7 +459,7 @@ class Editor(QGraphicsView):
             if not output:
                 a, b = b, a
             path = QPainterPath(a)
-            dx = max(60.0, abs(b.x() - a.x()) / 2)
+            dx = max(60.0, (b.x() - a.x()) / 2)
             path.cubicTo(a + QPointF(dx, 0), b - QPointF(dx, 0), b)
             temp.setPath(path)
             return
@@ -463,6 +484,7 @@ class Editor(QGraphicsView):
         super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event):
+        self.auto_fit = False
         factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
         self.scale(factor, factor)
 

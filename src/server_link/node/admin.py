@@ -179,6 +179,25 @@ def delete_network():
     _change(lambda plan: plan.update(deleted=True, links={}))
 
 
+def rule_summary(rule):
+    o = rule.get("options") or {}
+    t = rule["type"]
+    if t == "time":
+        days = o.get("days") or list(range(7))
+        names = "MTWTFSS"
+        d = "every day" if len(days) == 7 else "".join(names[i] if i in days else "·" for i in range(7))
+        return f"{d} {o.get('start', '00:00')}–{o.get('end', '24:00')}"
+    if t == "size":
+        return f"at most {float(o.get('gb') or 0):g} GB"
+    if t == "expires":
+        return f"until {o.get('date') or '(pick a day)'}"
+    if t == "ask":
+        return "needs a yes each change"
+    if t == "readonly":
+        return "no changes, no sending"
+    return ""
+
+
 def link_label(link):
     svc = protocol.SERVICES[link["service"]]
     o = state.effective_options(link)
@@ -193,5 +212,5 @@ def link_label(link):
         text = svc["label"] + ("" if o.get("control", True) else " (only look)")
     else:
         text = svc["label"]
-    rules = [protocol.RULES[r["type"]]["label"] for r in link.get("rules") or []]
+    rules = [f'{protocol.RULES[r["type"]]["label"]} {rule_summary(r)}'.strip() for r in link.get("rules") or []]
     return text + (f"  [{', '.join(rules)}]" if rules else "")
