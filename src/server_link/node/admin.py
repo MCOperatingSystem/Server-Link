@@ -4,6 +4,7 @@ these). Each change is a new version of the plan, signed; the service passes it 
 
 import json
 import secrets
+import time
 
 from .. import protocol
 from . import setup, state
@@ -36,14 +37,14 @@ def catch_up(net=None):
 
     def ask(did):
         try:
-            got[did] = peers.call(did, "GET", "/net/state", timeout=2)
+            got[did] = peers.call(did, "GET", "/net/state", timeout=1.5)
         except peers.PeerError:
             pass
     threads = [threading.Thread(target=ask, args=(d,), daemon=True) for d in others]
     for t in threads:
         t.start()
     for t in threads:
-        t.join(3)
+        t.join(2)
     mine = state.plan_order(net["plan"], net.get("signature", ""))
     for did, st in sorted(got.items(), key=lambda kv: state.order_of(kv[1]), reverse=True):
         if state.order_of(st) > mine:
@@ -56,10 +57,14 @@ def catch_up(net=None):
     return state.network() or net
 
 
-def _change(fn):
+_caught = [0.0]
+
+
+def _change(fn, catch=True):
     net = _net()
-    if net["plan"].get("admins_grant"):
+    if catch and net["plan"].get("admins_grant") and time.time() - _caught[0] > 3:
         net = catch_up(net)
+        _caught[0] = time.time()
         if not state.is_admin(net):
             raise AdminError("Only the network's admins can change that.")
     plan = json.loads(json.dumps(net["plan"]))
@@ -159,7 +164,7 @@ def move(device, x, y):
     def fn(plan):
         if device in plan["members"]:
             plan["members"][device]["x"], plan["members"][device]["y"] = int(x), int(y)
-    _change(fn)
+    _change(fn, catch=False)
 
 
 def move_many(moves):
@@ -168,7 +173,7 @@ def move_many(moves):
         for device, x, y in moves:
             if device in plan["members"]:
                 plan["members"][device]["x"], plan["members"][device]["y"] = int(x), int(y)
-    _change(fn)
+    _change(fn, catch=False)  # (where boxes sit: not worth waiting for)
 
 
 def rename(device, name):
