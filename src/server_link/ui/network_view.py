@@ -4,10 +4,12 @@
 A machine's box has a row per channel it's on: a dot on the right when it sends into the
 channel, on the left when it receives (both for a two-way channel). The admin drags from
 a machine's "New channel" dot onto another machine to make one, then picks its kind and
-way. What a channel is plugged into inside a machine is that machine's own setup."""
+way; or clicks the dot, double-clicks the empty space or right-clicks anywhere for the
+"New channel" window. What a channel is plugged into inside a machine is that machine's own setup."""
 
 from PyQt6.QtGui import QCursor
-from PyQt6.QtWidgets import QMenu
+from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMenu,
+                             QPushButton, QVBoxLayout)
 
 from .. import protocol
 from ..node import admin
@@ -21,6 +23,81 @@ def channel_text(ch):
     return f"{ch['name']} ({t})" if ch.get("name") else t
 
 
+class NewChannel(QDialog):
+    """Pick the kind, from where, to where and which way. With only one machine in the
+    network it says how to get a second one."""
+
+    def __init__(self, parent, plan, a=None, b=None, kind=None):
+        super().__init__(parent)
+        self.setWindowTitle("New channel")
+        self.setMinimumWidth(380)
+        self.wants_vm = False
+        members = plan.get("members", {})
+        lay = QVBoxLayout(self)
+        if len(members) < 2:
+            msg = QLabel("A channel goes between two machines, and only this computer is in the network so far.\n\n"
+                         "Add another one: on that computer, open Server Link and join with the network code "
+                         "(at the top right). Or make a virtual machine here and put it in the network.")
+            msg.setWordWrap(True)
+            lay.addWidget(msg)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+            vm = QPushButton("Make a virtual machine…")
+            vm.clicked.connect(self.go_vm)
+            buttons.addButton(vm, QDialogButtonBox.ButtonRole.ActionRole)
+            buttons.rejected.connect(self.reject)
+            lay.addWidget(buttons)
+            self.ok = None
+            return
+        form = QFormLayout()
+        lay.addLayout(form)
+        self.kind = QComboBox()
+        for k, spec in protocol.CHANNEL_TYPES.items():
+            self.kind.addItem(spec["label"], k)
+        if kind:
+            self.kind.setCurrentIndex(max(0, self.kind.findData(kind)))
+        self.a, self.b = QComboBox(), QComboBox()
+        for did, m in members.items():
+            self.a.addItem(m.get("name", "?"), did)
+            self.b.addItem(m.get("name", "?"), did)
+        self.a.setCurrentIndex(max(0, self.a.findData(a)) if a else 0)
+        self.b.setCurrentIndex(self.b.findData(b) if b and b != a else (1 if self.a.currentIndex() == 0 else 0))
+        self.way = QComboBox()
+        self.way.addItem("One way (from → to)", False)
+        self.way.addItem("Both ways", True)
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Optional, like \"Sister's webcam\"")
+        form.addRow("Kind", self.kind)
+        form.addRow("From", self.a)
+        form.addRow("To", self.b)
+        form.addRow("Way", self.way)
+        form.addRow("Name", self.name)
+        self.error = QLabel("")
+        self.error.setStyleSheet("color:#d9534f")
+        lay.addWidget(self.error)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.ok.setText("Make it")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        for c in (self.a, self.b):
+            c.currentIndexChanged.connect(self.check)
+        self.check()
+
+    def check(self):
+        same = self.a.currentData() == self.b.currentData()
+        self.error.setText("Pick two different machines." if same else "")
+        self.ok.setEnabled(not same)
+
+    def go_vm(self):
+        self.wants_vm = True
+        self.reject()
+
+    def values(self):
+        return (self.kind.currentData(), self.a.currentData(), self.b.currentData(), self.way.currentData(),
+                self.name.text())
+
+
 class NetworkView(Canvas):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -29,6 +106,7 @@ class NetworkView(Canvas):
         self.moved.connect(self.box_moved)
         self.menu.connect(self.context)
         self.failed = None  # (set by the page: shows an error)
+        self.show_vms = None  # (set by the page: goes to the Virtual machines tab)
 
     def load(self, plan, info, me, is_admin):
         if (plan, info, is_admin) == (self.plan, self.info, self.editable):
@@ -50,7 +128,7 @@ class NetworkView(Canvas):
                 ports.append(Port(cid, f"{channel_text(ch)} {way} {other}",
                                   protocol.CHANNEL_TYPES[ch["type"]]["color"], left=gets, right=sends))
             if is_admin:
-                ports.append(Port(NEW, "New channel: drag to a machine", "#8c8c8c", right=True))
+                ports.append(Port(NEW, "New channel: click, or drag to a machine", "#8c8c8c", right=True))
             info = self.info.get(did) or {}
             tags = [protocol.KINDS.get(m.get("kind"), "?")]
             if did == plan.get("admin"):
@@ -92,12 +170,42 @@ class NetworkView(Canvas):
     def add(self, kind, a, b, both):
         self.run(admin.add_channel, kind, a, b, both)
 
+    def new_channel(self, a=None, b=None):
+        if not self.editable:
+            if self.failed:
+                self.failed("Only the network's admin makes channels.")
+            return
+        d = NewChannel(self, self.plan, a or self.me, b)
+        if d.exec() and d.ok is not None:
+            kind, a, b, both, name = d.values()
+            self.run(admin.add_channel, kind, a, b, both, name)
+        elif d.wants_vm and self.show_vms:
+            self.show_vms()
+
+    def mouseDoubleClickEvent(self, event):
+        item = self.itemAt(event.position().toPoint())
+        while item is not None and not isinstance(item, Box):
+            item = item.parentItem()
+        if item is None:
+            self.new_channel()
+            return
+        super().mouseDoubleClickEvent(event)
+
     def box_moved(self, did, x, y):
         m = self.plan.get("members", {}).get(did)
         if self.editable and m and (int(x), int(y)) != (m.get("x"), m.get("y")):
             self.run(admin.move, did, x, y)
 
     def context(self, kind, key, scene_pos, global_pos):
+        if kind == "port":
+            if key[1] == NEW:
+                self.new_channel(key[0])
+            return
+        if kind in ("", "box") and global_pos is not None:
+            m = QMenu(self)
+            m.addAction("New channel…", lambda: self.new_channel(key if kind == "box" else None))
+            m.exec(global_pos)
+            return
         if not self.editable:
             return
         if kind in ("delete:wire",):

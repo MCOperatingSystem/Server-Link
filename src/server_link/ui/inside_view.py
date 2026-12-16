@@ -202,7 +202,7 @@ class InsideView(Canvas):
             return self.delete_box(key)
         if kind == "delete:wire":
             return self.delete_wire(key)
-        if global_pos is None:
+        if global_pos is None or kind == "port":
             return
         m = QMenu(self)
         if kind == "box":

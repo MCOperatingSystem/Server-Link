@@ -6,6 +6,7 @@ and mouse & keyboard are nodes there). Its window is like sitting at it."""
 import os
 import subprocess
 import sys
+import time
 
 from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
                              QInputDialog, QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
@@ -102,16 +103,27 @@ class VmsPage(QWidget):
         on = d.get("on")
         bits = [f"{d.get('ram_gb')} GB memory, {d.get('cpus')} processors, {d.get('disk_gb')} GB disk",
                 "ISO: " + self.html(os.path.basename(d.get("iso") or "") or "none")]
+        stuck = False
         if d["running"]:
             bits.insert(0, "<b style='color:#5cb85c'>On</b>")
         elif on:
+            stuck = time.time() - float(d.get("on_since") or 0) > 20
             bits.insert(0, "Starting…")
         else:
             bits.insert(0, "Off")
         bits.append("In the network as its own machine" if d.get("network") else "Not in the network yet")
         lay.addWidget(self.label(" · ".join(bits)))
         last = d.get("last") or {}
-        if last.get("problem") and not on:
+        if d["running"]:
+            lay.addWidget(self.label("Its screen is in its window. It shows up in the network while it's on." +
+                                     ("" if d.get("iso") else " It has no ISO, so it has nothing to start from: "
+                                      "switch it off and pick one with Change ISO…"), "muted"))
+        elif stuck:
+            lay.addWidget(self.label(self.red("It hasn't started. Server Link's background service starts it, "
+                                              "and it doesn't seem to be doing that.")))
+        elif on:
+            lay.addWidget(self.label("Server Link's background service is starting it.", "muted"))
+        elif last.get("problem"):
             lay.addWidget(self.label(self.red("It stopped: " + last["problem"])))
         row = QHBoxLayout()
 
@@ -126,10 +138,17 @@ class VmsPage(QWidget):
         if not d.get("network"):
             button("Put it in the network", lambda: self.join(vid), bool(state.network()))
         button("Change ISO…", lambda: self.change_iso(vid), not on)
+        if stuck:
+            button("Restart the background service", self.restart_service)
         row.addStretch(1)
         button("Delete", lambda: self.delete(vid, d["name"]))
         lay.addLayout(row)
         return frame
+
+    def restart_service(self):
+        from . import system
+        self.say("Restarting Server Link's background service…")
+        background(system.restart, lambda *_: self.say("Restarted. The VM should start in a few seconds."))
 
     def say(self, text):
         self.page.status.setText(text)

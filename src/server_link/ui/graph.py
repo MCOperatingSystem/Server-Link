@@ -343,6 +343,10 @@ class Canvas(QGraphicsView):
             self.dragging = None
             self.scene_.removeItem(temp)
             hit = self.port_under(self.mapToScene(event.position().toPoint()))
+            if hit and hit[0] is box and hit[1] == key:  # (a click on a dot, no drag)
+                self.menu.emit("port", (box.key, key), self.mapToScene(event.position().toPoint()),
+                               event.globalPosition().toPoint())
+                return
             if hit and hit[0] is not box and hit[2] != output:
                 src = (box.key, key) if output else (hit[0].key, hit[1])
                 dst = (hit[0].key, hit[1]) if output else (box.key, key)
