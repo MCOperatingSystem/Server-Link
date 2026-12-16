@@ -112,6 +112,9 @@ def main(args):
     cmd, rest = args[0], args[1:]
     try:
         if cmd == "create":
+            if state.network():
+                print("This computer is already in a network. Leave it (or delete it) first.", file=sys.stderr)
+                return 1
             net = state.create(" ".join(rest) or f"{state.nice_hostname()}'s network")
             print(f"Network \"{net['plan']['network']['name']}\" made. Its code: {protocol.format_code(net['code'])}")
             return 0

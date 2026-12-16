@@ -196,6 +196,8 @@ def _signer_ok(cur, new):
 
 def create(name):
     """A new network with this machine as its admin."""
+    if network():
+        raise RuntimeError("This computer is already in a network. Leave it (or delete it) first.")
     ident = identity()
     ca_key, ca_cert = crypto.new_ca(name)
     did, cert = crypto.issue(ca_key, ca_cert, crypto.public_pem(crypto.load_key(ident["key"])))
