@@ -27,7 +27,7 @@ import socket
 from .. import crypto, paths, protocol, store
 from . import setup as setups
 
-DEFAULT_SETTINGS = {"auto_accept": True}
+DEFAULT_SETTINGS = {"auto_accept": True, "messenger": True}
 
 
 def _p(name):

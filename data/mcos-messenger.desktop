@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MCOS Messenger
+GenericName=Message the computers at home
+Comment=Message and send files to anyone in your Server Link network
+Exec=server-link --messenger
+Icon=internet-chat
+Terminal=false
+Categories=Network;InstantMessaging;
+Keywords=chat;message;messenger;files;home;lan;ai;

@@ -342,6 +342,10 @@ def step(node, announcer, builtins, media=None):
             announcer.update(node.props())
     if state.network():
         state.auto_apply()
+        from . import messenger
+        messenger.admin_sync()
+    from . import messenger
+    messenger.keep_setup()
     builtins.sync()
     if media:
         from . import flow

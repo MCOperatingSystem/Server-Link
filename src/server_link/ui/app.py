@@ -665,6 +665,9 @@ class NetworkPage(QWidget):
         self.tabs.addTab(self.here, "This computer")
         self.messages = MessagesPage(self)
         self.tabs.addTab(self.messages, "Messages")
+        from .messenger import Messenger
+        self.messenger = Messenger()
+        self.tabs.addTab(self.messenger, "Messenger")
         self.vms = None
         if not os.environ.get("SERVER_LINK_VM"):  # (a VM's own window doesn't make VMs)
             from .vms import VmsPage

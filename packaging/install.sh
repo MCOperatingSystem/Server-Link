@@ -23,6 +23,7 @@ case $which in
         install -Dm644 "$src/data/server-link.firewalld.xml" "$dest/usr/lib/firewalld/services/server-link.xml"
         install -Dm644 "$src/data/org.mcos.server-link.policy" "$dest/usr/share/polkit-1/actions/org.mcos.server-link.policy"
         install -Dm644 "$src/data/server-link.desktop" "$dest/usr/share/applications/server-link.desktop"
+        install -Dm644 "$src/data/mcos-messenger.desktop" "$dest/usr/share/applications/mcos-messenger.desktop"
         install -dm755 "$dest/usr/share/server-link"
         echo "$version" > "$dest/usr/share/server-link/version"
         ;;

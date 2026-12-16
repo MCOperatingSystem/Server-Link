@@ -247,7 +247,7 @@ class InsideView(Canvas):
             for group in catalog.GROUPS:
                 sub = m.addMenu(group)
                 for t, spec in catalog.NODES.items():
-                    if spec["group"] == group:
+                    if spec["group"] == group and not spec.get("hidden"):
                         sub.addAction(spec["title"], lambda t=t, spec=spec: self.add_node(
                             t, {o.key: o.default for o in spec["opts"] if o.default != ""}, scene_pos))
         if not m.isEmpty():
