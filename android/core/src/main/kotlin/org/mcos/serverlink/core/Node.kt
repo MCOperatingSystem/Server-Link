@@ -136,6 +136,7 @@ class Node(val dir: File, val events: Events = Events()) {
             s.soTimeout = 20000
             Crypto.tls13Only(s)
             s.startHandshake()
+            Crypto.checkAes256(s)
             val fp = Crypto.peerFingerprint(s)
             val body = Json.dumps(linkedMapOf("name" to name, "kind" to KIND, "public_key" to pub, "nonce" to nonce,
                 "proof" to Crypto.joinProof(code, fp, nonce, pub)))
@@ -959,6 +960,7 @@ class Node(val dir: File, val events: Events = Events()) {
             s.soTimeout = timeout
             Crypto.tls13Only(s)
             s.startHandshake()
+            Crypto.checkAes256(s)
             if (Crypto.peerDevice(s) != device) throw PeerError("Another machine of the network answered at that address.")
             return s
         } catch (e: Exception) {
@@ -1016,7 +1018,7 @@ class Node(val dir: File, val events: Events = Events()) {
                 val ctx = network()?.let { Crypto.answerContext(it["cert"].asStr(), identity()["key"].asStr(), it["ca"].asStr()) }
                 val ss = if (ctx != null) (ctx.serverSocketFactory.createServerSocket() as SSLServerSocket).apply {
                     wantClientAuth = true
-                    if (supportedProtocols.contains("TLSv1.3")) enabledProtocols = arrayOf("TLSv1.3")
+                    Crypto.tls13Only(this)
                 } else ServerSocket()
                 ss.reuseAddress = true
                 ss.bind(InetSocketAddress(p))
@@ -1054,6 +1056,10 @@ class Node(val dir: File, val events: Events = Events()) {
     private fun handle(sock: Socket) {
         try {
             sock.soTimeout = 30000
+            if (sock is SSLSocket) {
+                sock.startHandshake()
+                Crypto.checkAes256(sock)
+            }
             val inp = BufferedInputStream(sock.getInputStream())
             val out = sock.getOutputStream()
             val head = Http.readHead(inp)

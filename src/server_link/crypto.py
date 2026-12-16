@@ -193,6 +193,19 @@ def open_context():
     return ctx
 
 
+# Every connection is TLS 1.3 with AES-256-GCM, even on the home network. Python can't limit
+# TLS 1.3's ciphers, but OpenSSL answers with its own first choice (AES-256-GCM), the phones
+# offer only that one, and both sides check it after the handshake and hang up otherwise.
+AES256 = "TLS_AES_256_GCM_SHA384"
+
+
+def is_aes256(sslsock):
+    try:
+        return (sslsock.cipher() or ("",))[0] == AES256
+    except (ValueError, OSError):
+        return False
+
+
 def peer_device(sslsock):
     """The device id in a verified peer certificate, or None."""
     try:

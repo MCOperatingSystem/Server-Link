@@ -20,7 +20,8 @@ admins.
   "never change what sends live video" for the webcam.
 - **Encrypted end to end**: every network has its own key (on the admins' machines). It
   signs a certificate for each machine that joins with the code; machines only talk to
-  each other over TLS 1.3 with those certificates, and an admin signs every change to the
+  each other over TLS 1.3 with those certificates, always with **AES-256** (GCM; a connection
+  that ends up with anything else is closed, on computers and phones), and an admin signs every change to the
   network (a machine checks that the creator made that admin). The code itself never crosses the network.
 - Video goes at up to **4K**, on the graphics card's encoder where there is one.
 - **Virtual machines** from any ISO, on computers and servers alike. Each VM is its own

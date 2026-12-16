@@ -907,8 +907,9 @@ class NetworkPage(QWidget):
 
 
 class Window(QWidget):
-    def __init__(self):
+    def __init__(self, start="network"):
         super().__init__()
+        self.start = start
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon.fromTheme("network-server"))
         self.resize(1180, 760)
@@ -953,18 +954,24 @@ class Window(QWidget):
             self.set_page(Welcome(self))
 
     def show_network(self):
-        self.set_page(NetworkPage(self))
+        page = NetworkPage(self)
+        self.set_page(page)
+        page.tabs.setCurrentWidget(page.messenger if self.start == "messenger" else page.net_tabs)
+        page.net_tabs.setCurrentIndex(0)
+        self.start = "network"
 
     def closeEvent(self, event):
         self.browser.stop()
         super().closeEvent(event)
 
 
-def main(argv=None):
+def main(argv=None, start="network"):
+    """The window, always on Network > Machines and channels (MCOS Messenger's launcher:
+    the same window on its Messenger tab)."""
     app = QApplication(argv or sys.argv)
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName("server-link")
     app.setStyleSheet(STYLE)
-    w = Window()
+    w = Window(start)
     w.show()
     return app.exec()
