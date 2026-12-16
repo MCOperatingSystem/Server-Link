@@ -340,6 +340,20 @@ class Canvas(QGraphicsView):
             p.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
             y += step
 
+    def drawForeground(self, p, rect):
+        super().drawForeground(p, rect)
+        text = getattr(self, "empty_text", "")
+        if text and not self.boxes:
+            p.save()
+            p.resetTransform()
+            area = QRectF(self.viewport().rect()).adjusted(60, 60, -60, -60)
+            p.setPen(QColor("#9a9a9a"))
+            f = p.font()
+            f.setPointSizeF(12)
+            p.setFont(f)
+            p.drawText(area, int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap), text)
+            p.restore()
+
     # ------------------------------------------------------------------ finding things
     def port_under(self, scene_pos):
         for box in sorted(self.boxes.values(), key=lambda b: -b.zValue()):

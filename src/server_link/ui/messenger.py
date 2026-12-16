@@ -63,6 +63,14 @@ class Messenger(QWidget):
         self.rename_button.clicked.connect(self.rename)
         head.addWidget(self.rename_button)
         right.addLayout(head)
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        self.info.setTextFormat(Qt.TextFormat.RichText)
+        self.info.setOpenExternalLinks(False)
+        self.info.linkActivated.connect(self.info_link)
+        self.info.setStyleSheet("QLabel { background: #fff4d6; color: #3a2f10; border: 1px solid #e8d49a;"
+                                " border-radius: 6px; padding: 12px; font-size: 11pt; }")
+        right.addWidget(self.info)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -71,12 +79,6 @@ class Messenger(QWidget):
         self.bubbles.setSpacing(6)
         self.scroll.setWidget(self.body)
         right.addWidget(self.scroll, 1)
-        self.info = QLabel("")
-        self.info.setWordWrap(True)
-        self.info.setTextFormat(Qt.TextFormat.RichText)
-        self.info.setOpenExternalLinks(False)
-        self.info.linkActivated.connect(self.info_link)
-        right.addWidget(self.info)
         row = QHBoxLayout()
         self.attach = QPushButton("📎")
         self.attach.setToolTip("Send files")
@@ -162,7 +164,8 @@ class Messenger(QWidget):
             text = ("Messenger works inside a Server Link network. <a href='open'>Open Server Link</a> "
                     "to make one or join one.")
         elif not messenger.on_for_network(net["plan"]):
-            text = ("<a href='network-on'>Turn on Messenger for everyone in the network</a>" if state.is_admin(net)
+            text = ("Messenger is off in this network. <a href='network-on'>Turn it on for everyone</a>"
+                    if state.is_admin(net)
                     else "Messenger is off in this network: the network's admin turns it on.")
         elif not messenger.here_on():
             text = "Messenger is off on this computer. <a href='here-on'>Turn it on</a>"

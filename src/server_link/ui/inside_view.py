@@ -74,12 +74,29 @@ class InsideView(Canvas):
         self.setup, self.channels, self.names = setup, channels, names
         self.editable, self.locks, self.can_lock = editable, list(locks), can_lock
         self.clear()
+        self.empty_text = self.empty_hint()
         for nid, n in setup["nodes"].items():
             self.add_box(self.box_for(nid, n), n["x"], n["y"])
         for i, (a, b, pa, pb) in enumerate(setup["links"]):
             color = self.port_color(a, "o", pa)
             self.add_wire(Wire(self, i, (a, f"o{pa}"), (b, f"i{pb}"), color))
         self.done(picked)
+
+    def empty_hint(self):
+        if not self.editable:
+            return "Nothing set up inside yet."
+        lines = []
+        for cid, ch in self.channels.items():
+            kind = protocol.CHANNEL_TYPES.get(ch.get("type"), {}).get("label", ch.get("type"))
+            name = f"{ch['name']} ({kind})" if ch.get("name") else kind
+            other = self.names.get(ch.get("other") or "", "nobody yet")
+            how = "both ways with" if ch.get("send") and ch.get("receive") else ("to" if ch.get("send") else "from")
+            lines.append(f"{name} {how} {other}")
+        head = "Nothing is set up here yet: nothing arrives or leaves."
+        if lines:
+            return (head + "\n\nChannels of this machine:\n" + "\n".join(lines[:8]) + ("\n…" if len(lines) > 8 else "")
+                    + "\n\nRight-click (or Shift+A) and pick Network input / Network output to use one.")
+        return head + "\n\nRight-click (or Shift+A) to add a box. The admin makes channels to other machines."
 
     # ------------------------------------------------------------------ boxes
     def kind_of(self, nid, side, index):
