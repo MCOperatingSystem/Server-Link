@@ -232,14 +232,24 @@ def send_text(cid, text, port=None, record=True):
 
 
 def send_files(cid, files, port=None, progress=None):
+    """files: paths, or {"file": path, "path": where it goes under a mirrored folder, "mtime": …}."""
     sock = open_local(cid, "send", port)
     try:
-        for path in files:
-            size = os.path.getsize(path)
-            sock.sendall(json.dumps({"file": os.path.basename(path), "size": size}).encode() + b"\n")
+        for item in files:
+            meta = item if isinstance(item, dict) else {"file": item}
+            path = meta["file"]
             with open(path, "rb") as f:
-                while block := f.read(BLOCK):
+                size = os.fstat(f.fileno()).st_size
+                head = {"file": os.path.basename(path), "size": size}
+                for k in ("path", "mtime"):
+                    if meta.get(k) is not None:
+                        head[k] = meta[k]
+                sock.sendall(json.dumps(head).encode() + b"\n")
+                left = size
+                while left > 0:  # (exactly as many bytes as it said, even if the file changes meanwhile)
+                    block = f.read(min(BLOCK, left)) or b"\0" * min(BLOCK, left)
                     sock.sendall(block)
+                    left -= len(block)
             if progress:
                 progress(path)
     finally:
@@ -353,7 +363,7 @@ class FolderNode:
                 self.head[who] = b""
                 self.start(who, line)
                 continue
-            f, left, tmp, final = cur
+            f, left, tmp, final = cur[:4]
             part, block = block[:left], block[left:]
             if f:
                 try:
@@ -378,7 +388,7 @@ class FolderNode:
             name = osdep.safe_name(os.path.basename(str(head.get("file") or "").replace("\\", "/")))
             size = int(head.get("size") or 0)
         except (ValueError, TypeError, AttributeError):
-            self.cur[who] = [None, 0, None, None]
+            self.cur[who] = [None, 0, None, None, {}]
             return
         folder = os.path.join(self.path, osdep.safe_name(peers.name_of(who), "machine"))
         f = tmp = final = None
@@ -394,12 +404,13 @@ class FolderNode:
         else:
             state_add_message(self.cid, who, f"{name} wasn't saved: this computer takes at most "
                                              f"{self.limit / 1024 ** 3:g} GB of received files.", sent=False)
-        self.cur[who] = [f, size, tmp, final]
+        meta = {k: head[k] for k in ("path", "mtime") if head.get(k) is not None}
+        self.cur[who] = [f, size, tmp, final, meta]
         if size == 0:
             self.finish(who)
 
     def finish(self, who):
-        f, _, tmp, final = self.cur.pop(who)
+        f, _, tmp, final, _ = self.cur.pop(who)
         if f:
             f.close()
             os.replace(tmp, final)

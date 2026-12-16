@@ -112,6 +112,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.join()
             net = state.network()
             who = crypto.peer_device(self.connection)
+            if net and who and path == "/net/plan" and method == "GET":
+                # (also to a machine taken out while it was off: the plan tells it so, and it leaves)
+                return _send_json(self, 200, {"plan": net["plan"], "signature": net["signature"]})
             if not net or not who or who not in net["plan"].get("members", {}):
                 return self.error(401, "This machine isn't (or isn't anymore) in this network.")
             port = self.headers.get("X-Server-Link-Port")
@@ -338,7 +341,17 @@ def sync_plans():
         if did == me or did not in peers.found(max_age=600):
             continue
         try:
-            got = peers.call(did, "GET", "/net/state", timeout=8)
+            try:
+                got = peers.call(did, "GET", "/net/state", timeout=8)
+            except peers.PeerError as e:
+                if "anymore" not in str(e):
+                    raise
+                # (it says this machine isn't in the network: was it taken out while it was off?)
+                data = peers.call(did, "GET", "/net/plan", timeout=8)
+                state.adopt(data.get("plan") or {}, data.get("signature") or "")
+                if not state.network():
+                    return
+                continue
             theirs = state.order_of(got)
             cur = state.network()
             mine = state.plan_order(cur["plan"], cur.get("signature", "")) if cur else (0, 0, "")

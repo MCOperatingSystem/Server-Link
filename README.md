@@ -83,7 +83,7 @@ first time it's used (or uses whisper.cpp when it's installed).
 AI & text: **AI** (a Local AI model: questions and files in, answers out, with your own
 instructions), speech to text, text to speech, notification, clipboard, text log, text
 filter / template, keyword trigger, run command (a command that came in the admin's
-suggestion only runs once the person here allows it). Files: watch folder, snapshot.
+suggestion only runs once the person here allows it). Files: watch folder, snapshot, **mirror folder (RAID backup)**: wire it to a two-way files channel on two or more machines and that folder stays the same on all of them (newest copy wins, a machine that was off catches up, a file deleted on one goes to the others' `.server-link-deleted` folder for 30 days).
 Detect: motion detector, voice detector (both give on/off). AI is a node *inside* a
 machine; between machines it's just text and files.
 

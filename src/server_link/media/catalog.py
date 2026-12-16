@@ -628,6 +628,8 @@ def _flow():
                               Opt("seconds", "Switches off by itself after", "number", "0", lo=0, hi=86400, unit="s, 0 = never")]),
         "watchfolder": dict(title="Watch folder", group="Files", outs=F,
                             opts=[Opt("folder", "Folder", "folder", "")]),
+        "mirror": dict(title="Mirror folder (RAID backup)", group="Files", ins=F, outs=F,
+                       opts=[Opt("folder", "Folder kept the same everywhere", "folder", "")]),
         "runcmd": dict(title="Run command", group="AI & text", ins=T, outs=[("Output", "text")],
                        opts=[Opt("command", "Command", "text", ""),
                              Opt("mode", "The text that arrives", "choice", "input", choices=lambda: [

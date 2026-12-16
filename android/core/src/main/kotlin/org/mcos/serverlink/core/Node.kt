@@ -269,7 +269,16 @@ class Node(val dir: File, val events: Events = Events()) {
             val seen = found[did].asMap()["seen"]
             if (seen !is Number || now - seen.toDouble() > 3600) continue
             try {
-                val got = call(did, "GET", "/net/state", null, 8000)
+                val got = try {
+                    call(did, "GET", "/net/state", null, 8000)
+                } catch (e: PeerError) {
+                    if (e.message?.contains("anymore") != true) throw e
+                    // (it says this phone isn't in the network: taken out while it was away?)
+                    val data = call(did, "GET", "/net/plan", null, 8000)
+                    adopt(data["plan"].asMap(), data["signature"].asStr())
+                    if (network() == null) return
+                    continue
+                }
                 val o = got["order"].asList()
                 val theirs = when (o.size) {
                     3 -> Triple(o[0].asLong(), o[1].asLong(), o[2].asStr())
@@ -623,6 +632,8 @@ class Node(val dir: File, val events: Events = Events()) {
             if (path == "/net/join") return Http.respond(out, 409, mapOf("error" to "This machine isn't a network's admin."))
             val net = network()
             val who = (sock as? SSLSocket)?.let { Crypto.peerDevice(it) }
+            if (net != null && who != null && head.method == "GET" && path == "/net/plan")  // (also to one taken out while away)
+                return Http.respond(out, 200, linkedMapOf("plan" to net["plan"], "signature" to net["signature"]))
             if (net == null || who == null || who !in net["plan"].asMap()["members"].asMap())
                 return Http.respond(out, 401, mapOf("error" to "This machine isn't (or isn't anymore) in this network."))
             when {
