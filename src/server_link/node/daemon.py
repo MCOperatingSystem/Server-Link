@@ -324,7 +324,7 @@ def bind(node, host="0.0.0.0", port=protocol.PORT):
     raise OSError(f"No free port for Server Link: {last}")
 
 
-def step(node, announcer, builtins):
+def step(node, announcer, builtins, media=None):
     """One round of the service's upkeep."""
     net = state.network()
     if net and net["plan"].get("deleted"):  # the admin deleted the network: tell everyone, then go
@@ -342,6 +342,8 @@ def step(node, announcer, builtins):
     if state.network():
         state.auto_apply()
     builtins.sync()
+    if media:
+        media.sync()
     notify_waiting(node)
 
 
@@ -369,6 +371,8 @@ def main(host="0.0.0.0", announce=None):
         print(f"Server Link: apps on this computer can't plug into channels ({e})", flush=True)
     state.local_token()  # (made now, so apps can read it)
     builtins = channels.Builtins(notify)
+    from ..media.runner import Runner
+    media = Runner()
     stop = threading.Event()
 
     def bye(*_):
@@ -381,7 +385,7 @@ def main(host="0.0.0.0", announce=None):
         n = 0
         while not stop.wait(tick):
             try:
-                step(node, announcer, builtins)
+                step(node, announcer, builtins, media)
                 if n % 5 == 0:
                     sync_plans()
                     if announcer:
@@ -393,6 +397,7 @@ def main(host="0.0.0.0", announce=None):
     try:
         srv.serve_forever()
     finally:
+        media.stop()
         if local:
             local.shutdown()
         for z in (announcer, browser):

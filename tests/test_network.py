@@ -41,7 +41,7 @@ class Machine:
                         XDG_DATA_HOME=os.path.join(self.home, ".local/share"),
                         SERVER_LINK_PORT=str(self.port), SERVER_LINK_NAME=name.title(),
                         SERVER_LINK_CHANNEL_PORT=str(self.chan_port), SERVER_LINK_NO_DISCOVERY="1",
-                        SERVER_LINK_TICK="0.3",
+                        SERVER_LINK_TICK="0.3", SERVER_LINK_SOFTWARE_VIDEO="1",
                         SERVER_LINK_SERVER_MARK=os.path.join(self.home, "server-mark" if server else "no-mark"),
                         PYTHONPATH=SRC)
         if server:
@@ -251,6 +251,44 @@ class NetworkTest(unittest.TestCase):
             heard += block
         self.assertEqual(heard, sound)
         ear.close()
+
+        # real sound and 4K video through channels (ffmpeg): her test picture to me, a tone to the server
+        sister.write("s.json", {"nodes": {
+            "pic": {"type": "picture", "x": 0, "y": 0, "props": {"size": "2160"}},
+            "o": {"type": "channel-out", "x": 0, "y": 0, "props": {"channel": cam}},
+            "tone": {"type": "tone", "x": 0, "y": 0, "props": {"freq": "440"}},
+            "co": {"type": "channel-out", "x": 0, "y": 0, "props": {"channel": call}}},
+            "links": [["pic", "o", 0, 0], ["tone", "co", 0, 0]]})
+        sister.cli("unlock", "send:video")
+        sister.cli("setup", os.path.join(sister.home, "s.json"))
+        rec = os.path.join(me.home, "Recordings")
+        me.write("m.json", {"nodes": {
+            "i": {"type": "channel-in", "x": 0, "y": 0, "props": {"channel": cam}},
+            "r": {"type": "recorder", "x": 0, "y": 0, "props": {"folder": rec}}}, "links": [["i", "r", 0, 0]]})
+        me.cli("setup", os.path.join(me.home, "m.json"))
+        heard = os.path.join(server.home, "Heard")
+        server.write("v.json", {"nodes": {
+            "i": {"type": "channel-in", "x": 0, "y": 0, "props": {"channel": call}},
+            "s": {"type": "save", "x": 0, "y": 0, "props": {"folder": heard, "format": "wav"}}}, "links": [["i", "s", 0, 0]]})
+        server.cli("setup", os.path.join(server.home, "v.json"))
+
+        def grown(folder, size):
+            files = [os.path.join(folder, f) for f in os.listdir(folder)] if os.path.isdir(folder) else []
+            return files and os.path.getsize(files[0]) > size and files[0]
+        video = wait(lambda: grown(rec, 300000), timeout=60) and grown(rec, 0)
+        try:
+            sound = wait(lambda: grown(heard, 100000), timeout=60) and grown(heard, 0)
+        except AssertionError:
+            for m in (sister, server):
+                print(m.name, m.py("from server_link.media import runner; print(runner.status())"),
+                      os.listdir(heard) if os.path.isdir(heard) else None)
+            raise
+        probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                                "-of", "csv=p=0", video], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(probe, "3840,2160")
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", sound],
+                               capture_output=True, text=True).stdout.strip()
+        self.assertEqual(probe, "audio")
 
         # removing her takes her out of the network
         me.py("from server_link.node import admin; admin.remove(%r)" % sister.device)
