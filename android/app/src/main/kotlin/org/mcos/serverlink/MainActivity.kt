@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package org.mcos.serverlink
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Menu
+import android.view.MenuItem
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ScrollView
+import android.widget.TextView
+import org.mcos.serverlink.core.Node
+import org.mcos.serverlink.core.asMap
+import org.mcos.serverlink.core.asStr
+
+/**
+ * Not in a network yet: join one (pick it from the networks found on the Wi-Fi, type the
+ * code). In a network: MCOS Messenger's contacts and the phone's other channels.
+ */
+class MainActivity : Activity() {
+    private val app get() = App.app
+    private var discovery: Discovery? = null
+    private val refresh: () -> Unit = { show() }
+    private var shownJoined: Boolean? = null
+    private var list: ListView? = null
+    private var entries: List<Pair<String, () -> Unit>> = emptyList()
+    private var status: TextView? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        app.listen(refresh)
+        shownJoined = null
+        show()
+        if (app.node.network() != null) LinkService.start(this)
+    }
+
+    override fun onPause() {
+        app.unlisten(refresh)
+        discovery?.stop()
+        discovery = null
+        super.onPause()
+    }
+
+    private fun show() {
+        val joined = app.node.network() != null
+        if (joined != shownJoined) {
+            shownJoined = joined
+            if (joined) {
+                discovery?.stop()
+                discovery = null
+                buildNetwork()
+            } else buildJoin()
+            invalidateOptionsMenu()
+        }
+        if (joined) fillNetwork()
+    }
+
+    // ------------------------------------------------------------------ joining
+
+    private fun buildJoin() {
+        val col = column()
+        col.add(text("Server Link", 26f, bold = true))
+        app.leftWhy?.let { col.add(text(it, muted = true)); app.leftWhy = null }
+        col.add(text("Join your home network. The network's admin finds its code in Server Link on their computer."))
+        val name = EditText(this).apply {
+            hint = "This phone's name (like \"Anna's phone\")"
+            setText(app.node.name.takeIf { it != "Phone" } ?: Build.MODEL ?: "")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        }
+        col.add(name)
+        val code = EditText(this).apply {
+            hint = "Network code, like K7QM2-XPA9D"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        col.add(code)
+        col.add(text("Networks on this Wi-Fi:", bold = true))
+        val nets = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.add(nets)
+        val none = text("Looking… (the admin's computer has to be on, on the same Wi-Fi)", muted = true)
+        nets.add(none)
+        val address = EditText(this).apply {
+            hint = "Or the admin computer's address (like 192.168.1.20)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val message = text("", muted = true)
+        var picked: Pair<String, Int>? = null
+        fun join(host: String, port: Int) {
+            message.text = "Joining…"
+            app.node.name = name.text.toString()
+            app.background({ app.node.join(host, port, code.text.toString()) }) { error ->
+                if (error != null) {
+                    message.text = error
+                } else {
+                    LinkService.start(this)
+                    show()
+                }
+            }
+        }
+        val d = Discovery(this, null)
+        d.onChange = {
+            runOnUiThread {
+                nets.removeAllViews()
+                val admins = d.seen.values.filter { it.third["admin"] == "1" }
+                if (admins.isEmpty()) nets.add(none)
+                for ((host, port, props) in admins) {
+                    nets.add(button("${props["netname"] ?: "A network"}  (on ${props["name"] ?: host})") {
+                        picked = host to port
+                        if (code.text.isBlank()) message.text = "Now type its code above, then Join." else join(host, port)
+                    })
+                }
+            }
+        }
+        d.start()
+        discovery = d
+        col.add(button("Join") {
+            val typed = address.text.toString().trim()
+            val target = if (typed.isNotEmpty()) typed.substringBefore(':') to (typed.substringAfter(':', "").toIntOrNull() ?: Node.PORT)
+                else picked ?: d.seen.values.firstOrNull { it.third["admin"] == "1" }?.let { it.first to it.second }
+            if (target == null) message.text = "No network found on this Wi-Fi yet. Is the admin's computer on? Or type its address."
+            else join(target.first, target.second)
+        })
+        col.add(message)
+        col.add(address)
+        setContentView(ScrollView(this).apply { addView(col) })
+    }
+
+    // ------------------------------------------------------------------ in a network
+
+    private fun buildNetwork() {
+        val col = column()
+        col.add(text(app.node.plan()["network"].asMap()["name"].asStr("Your network"), 24f, bold = true))
+        status = text("", muted = true)
+        col.add(status!!)
+        val lv = ListView(this)
+        lv.setOnItemClickListener { _, _, pos, _ -> entries.getOrNull(pos)?.second?.invoke() }
+        list = lv
+        col.add(lv, 1f)
+        setContentView(col)
+    }
+
+    private fun fillNetwork() {
+        val node = app.node
+        val contacts = node.contacts()
+        val chans = node.myChannels().filter { !it.value["messenger"].let { m -> m == true } }
+        val out = mutableListOf<Pair<String, () -> Unit>>()
+        val msgs = node.messages()
+        for ((device, c) in contacts.entries.sortedBy { it.value["name"].asStr().lowercase() }) {
+            val ids = setOf(c["text"], c["files"])
+            val last = msgs.lastOrNull { it["channel"] in ids }
+            val line = c["name"].asStr() + (if (c["ai"] == true) "  (AI)" else "") +
+                (last?.let { "\n" + (if (it["sent"] == true) "You: " else "") + it["text"].asStr().take(60) } ?: "")
+            out.add(line to { startActivity(Intent(this, ChatActivity::class.java).putExtra("device", device)) })
+        }
+        for ((cid, ch) in chans) {
+            val other = node.nameOf(ch["other"].asStr())
+            val kind = if (ch["type"] == "text") "Text" else if (ch["type"] == "files") "Files" else "Live ${ch["type"]} (not on phones yet)"
+            val label = (ch["name"] as? String)?.ifEmpty { null } ?: kind
+            out.add("$label · ${if (ch["other"].asStr().isEmpty()) "not connected yet" else other}" to {
+                startActivity(Intent(this, ChatActivity::class.java).putExtra("channel", cid))
+            })
+        }
+        entries = out
+        list?.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, out.map { it.first })
+        status?.text = when {
+            out.isEmpty() && !node.plan()["network"].asMap()["messenger"].let { it == true } ->
+                "Nothing here yet. The admin can turn on MCOS Messenger (in Server Link on their computer) or make channels to this phone."
+            out.isEmpty() -> "Getting the contacts…"
+            else -> "This phone is \"${node.plan()["members"].asMap()[node.device].asMap()["name"].asStr(node.name)}\" in the network."
+        }
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        if (app.node.network() != null) menu.add(0, 1, 0, "Leave the network")
+        menu.add(0, 2, 0, "About")
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        when (item.itemId) {
+            1 -> AlertDialog.Builder(this).setMessage("Leave the network? To come back you need its code again.")
+                .setPositiveButton("Leave") { _, _ ->
+                    app.background({ app.node.leave() }) { LinkService.restart(this); show() }
+                }.setNegativeButton("Cancel", null).show()
+            2 -> AlertDialog.Builder(this).setTitle("Server Link")
+                .setMessage("Connects this phone to your home network: MCOS Messenger, text and files, end-to-end encrypted.\nVersion ${packageManager.getPackageInfo(packageName, 0).versionName}")
+                .setPositiveButton("OK", null).show()
+        }
+        return true
+    }
+}

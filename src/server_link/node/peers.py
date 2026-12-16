@@ -32,6 +32,21 @@ def remember_found(found):
         pass
 
 
+def remember_address(device, address, port):
+    """A member that told us where it answers (a phone, whose mDNS may not reach us)."""
+    old = store.load(found_path(), {})
+    f = dict(old.get(device) or {})
+    addrs = [address] + [a for a in f.get("addresses") or [] if a != address]
+    if f.get("addresses", [None])[:1] == [address] and f.get("port") == port and time.time() - f.get("seen", 0) < 60:
+        return
+    f.update(addresses=addrs[:4], port=int(port), seen=time.time())
+    old[device] = f
+    try:
+        store.save(found_path(), old)
+    except OSError:
+        pass
+
+
 def found(max_age=None):
     data = store.load(found_path(), {})
     if max_age:

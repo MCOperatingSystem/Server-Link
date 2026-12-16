@@ -114,6 +114,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             who = crypto.peer_device(self.connection)
             if not net or not who or who not in net["plan"].get("members", {}):
                 return self.error(401, "This machine isn't (or isn't anymore) in this network.")
+            port = self.headers.get("X-Server-Link-Port")
+            if port and port.isdigit():  # (it answers there: a phone, which discovery may miss)
+                peers.remember_address(who, self.client_address[0], int(port))
             if path == "/net/plan" and method == "GET":
                 return _send_json(self, 200, {"plan": net["plan"], "signature": net["signature"]})
             if path == "/net/plan" and method == "POST":

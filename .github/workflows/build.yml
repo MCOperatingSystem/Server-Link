@@ -1,7 +1,8 @@
 # Tests Server Link and builds its two packages (server-link for every machine, and
 # server-link-server, which marks a machine as a server run by the network's admin),
 # each as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and Arch package, and the Windows
-# installer (server-link-VERSION-windows-setup.exe; a checkbox in it makes a server). Every merge to main publishes all six as a new release by itself: the newest
+# installer (server-link-VERSION-windows-setup.exe; a checkbox in it makes a server) and the
+# Android app (server-link-VERSION.apk: joins a network, MCOS Messenger, text and files). Every merge to main publishes all six as a new release by itself: the newest
 # release's version with its last number raised (v0.1.0 -> v0.1.1). To start a bigger
 # version, make that release on GitHub's Releases page (e.g. v0.2.0); the packages are
 # added to it. The MCOS Store lists both apps from these releases (see mcos-store.json).
@@ -53,10 +54,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-pyqt6 python3-zeroconf python3-cryptography ffmpeg libegl1 libxkbcommon0 qemu-system-x86 qemu-utils espeak-ng
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: Build the phone's Server Link core (for its test against the computers)
+        run: gradle -p android -PcoreOnly :core:jar
       - name: Test
         # three machines on this one computer: joining, channels, setups, suggestions, locks,
         # chat, files, and 4K video + sound through ffmpeg; every sound and video node runs;
-        # a VM (QEMU, no ISO) joins as its own machine and gets mouse & keyboard
+        # a VM (QEMU, no ISO) joins as its own machine and gets mouse & keyboard; the phone's
+        # Server Link (Kotlin) joins, takes the plan and sends and gets text and files
         run: python3 -m unittest discover -s tests -v
 
   rpm:
@@ -178,9 +189,45 @@ jobs:
           name: server-link-windows
           path: out/*.exe
 
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: Build the APK
+        # signed with android/release-key.jks unless the repository has its own key in the
+        # secrets ANDROID_KEYSTORE (base64 of a .jks, alias server-link) and ANDROID_KEYSTORE_PASSWORD
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/key.jks"
+            export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/key.jks" ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
+          else
+            export ANDROID_KEYSTORE_FILE="$PWD/android/release-key.jks" ANDROID_KEYSTORE_PASSWORD=server-link-public
+          fi
+          gradle -p android :app:assembleRelease
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk "out/server-link-$APP_VERSION.apk"
+          "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs "out/server-link-$APP_VERSION.apk" | head -3 || true
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-link-android
+          path: out/*.apk
+
   release:
     if: github.event_name == 'push'
-    needs: [version, test, rpm, arch, deb, windows]
+    needs: [version, test, rpm, arch, deb, windows, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -192,8 +239,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l out
-          # both Linux packages in all three kinds, and the Windows installer
-          test "$(ls out | wc -l)" -eq 7
+          # both Linux packages in all three kinds, the Windows installer and the Android APK
+          test "$(ls out | wc -l)" -eq 8
           tag=v${{ needs.version.outputs.version }}
           # a release made on GitHub's Releases page already exists: add the packages to it
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

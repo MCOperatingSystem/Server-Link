@@ -23,16 +23,23 @@ Get-ChildItem ffmpeg-x -Recurse -Include ffmpeg.exe, ffplay.exe, ffprobe.exe | C
 
 # whisper.cpp (speech to text; its model is downloaded the first time it's used)
 $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
-$rel = Invoke-RestMethod -Headers $headers "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest"
-$asset = $rel.assets | Where-Object { $_.name -match '^whisper-bin-x64\.zip$' } | Select-Object -First 1
-if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -match 'bin-x64' } | Select-Object -First 1 }
+$asset = $null
+$rels = Invoke-RestMethod -Headers $headers "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=15"
+foreach ($rel in $rels) {
+  Write-Host "whisper.cpp $($rel.tag_name): $(($rel.assets | ForEach-Object { $_.name }) -join ', ')"
+  $asset = $rel.assets | Where-Object { $_.name -match '^whisper-bin-x64\.zip$' } | Select-Object -First 1
+  if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -match 'bin-x64\.zip$' -and $_.name -notmatch 'cublas|cuda' } | Select-Object -First 1 }
+  if ($asset) { break }
+}
 if ($asset) {
+  Write-Host "Using $($asset.browser_download_url)"
   Invoke-WebRequest $asset.browser_download_url -OutFile whisper.zip
   Expand-Archive whisper.zip -DestinationPath whisper-x -Force
   $cli = Get-ChildItem whisper-x -Recurse -Filter whisper-cli.exe | Select-Object -First 1
-  if ($cli) { Copy-Item "$($cli.DirectoryName)\*" -Destination $tools -Include *.exe, *.dll -Force }
+  if (-not $cli) { Write-Warning "whisper-cli.exe is not in $($asset.name)" } else {
+  Copy-Item "$($cli.DirectoryName)\*" -Destination $tools -Include *.exe, *.dll -Force }
 } else {
-  Write-Warning "No whisper.cpp Windows build found: speech to text won't be in this installer."
+  Write-Warning "No whisper.cpp Windows build found: speech to text will not be in this installer."
 }
 
 # the programs start, and their command line answers
