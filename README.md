@@ -1,7 +1,9 @@
 # Server Link
 
-Connect the computers, servers and phones at home. One person makes the network (the
-**admin**); the others join it with its **network code**.
+Connect the computers, servers and phones at home. One person makes the network (its
+**creator**, the first admin); the others join it with its **network code**. The creator
+can make any other machine an admin too (and take it back); only the creator chooses
+admins.
 
 - **Channels** go between machines: **text**, **files**, **live video**, **live audio** and
   **mouse & keyboard**,
@@ -16,10 +18,10 @@ Connect the computers, servers and phones at home. One person makes the network 
   at once (and its person can change it after); otherwise the person looks at it and takes
   it or says no. **Locks** keep parts of a setup away from every suggestion, like
   "never change what sends live video" for the webcam.
-- **Encrypted end to end**: every network has its own key (on the admin's machine). It
+- **Encrypted end to end**: every network has its own key (on the admins' machines). It
   signs a certificate for each machine that joins with the code; machines only talk to
-  each other over TLS 1.3 with those certificates, and the admin signs every change to the
-  network. The code itself never crosses the network.
+  each other over TLS 1.3 with those certificates, and an admin signs every change to the
+  network (a machine checks that the creator made that admin). The code itself never crosses the network.
 - Video goes at up to **4K**, on the graphics card's encoder where there is one.
 - **Virtual machines** from any ISO, on computers and servers alike. Each VM is its own
   machine in the network, with its own channels and its own inside setup, where its
@@ -30,7 +32,33 @@ Connect the computers, servers and phones at home. One person makes the network 
   computer being controlled it only works where its person wired *Mouse & keyboard here*,
   and on Wayland the desktop also asks them once.
 
+- **MCOS Messenger** (in the app, or `server-link --messenger`): chats like a phone
+  messenger over the text and file channels. Contacts are the machines' names; rename
+  them for yourself only.
+- **Remote desktop to servers** on the home network: the admin's *Remote desktop* button.
+- **Servers can show up as several machines** (*Another machine on this computer*, in the virtual machines tab), each with its
+  own channels and setup, without a VM.
+
 download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the MCOS Store)
+
+## Using the editors
+
+Both the network view and the inside view work like Audio Nodes: click a box to pick it,
+Ctrl+click or drag a box around several, drag to move them together. Drag from an output
+to an input to wire them; grab a wire at its input end to move it, or drop it on empty
+space to unplug it (or to add a node right there). Right-click for the menu, Shift+A or
+double-click empty space to add, Delete to remove, Ctrl+A picks all, Ctrl+L tidies up
+(Ctrl+Z undoes it), middle-drag pans, the wheel zooms, Home shows everything.
+
+## Windows and Android
+
+- **Windows**: `server-link-VERSION-windows-setup.exe` from the release. It starts Server Link's
+  service when you sign in, lets it through the firewall on private networks, and brings
+  ffmpeg along. Virtual machines need QEMU for Windows installed; the virtual camera and
+  app sound aren't on Windows.
+- **Android**: `server-link-VERSION.apk` from the release. Join with the network code; the
+  phone gets text and file channels, MCOS Messenger and notifications (no live video or
+  sound yet). Make sure the phone is on the same Wi-Fi as the others.
 
 ## Packages
 
