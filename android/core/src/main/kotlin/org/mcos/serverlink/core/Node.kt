@@ -28,6 +28,8 @@ class Node(val dir: File, val events: Events = Events()) {
         open fun message(m: Map<String, Any?>) {}
         open fun changed() {}
         open fun left(why: String) {}
+        /** A machine asks to join without the code (this phone is an admin). */
+        open fun asked(name: String, check: String) {}
     }
 
     companion object {
@@ -49,6 +51,9 @@ class Node(val dir: File, val events: Events = Events()) {
     // ------------------------------------------------------------------ files
 
     private fun file(name: String) = File(dir, name)
+
+    internal fun loadFile(name: String) = load(name)
+    internal fun saveFile(name: String, data: Any?) = save(name, data)
 
     private fun load(name: String): MutableMap<String, Any?>? = try {
         Json.obj(file(name).readText())
@@ -149,7 +154,21 @@ class Node(val dir: File, val events: Events = Events()) {
         val id = identity()
         val pub = id["public"].asStr()
         val nonce = Crypto.nonce()
-        val (status, raw, fp) = try {
+        val (status, raw, fp) = openPost(host, port, "/net/join") { fp ->
+            Json.dumps(linkedMapOf("name" to name, "kind" to KIND, "public_key" to pub, "nonce" to nonce,
+                "proof" to Crypto.joinProof(code, fp, nonce, pub)))
+        }
+        if (status != 200) throw PeerError(errorText(raw, "The admin's computer said no. Try again."))
+        val answer = try { Json.obj(String(raw)) } catch (e: Exception) { throw PeerError("The answer was garbled. Try again.") }
+        val cert = answer["cert"].asStr()
+        if (cert.isEmpty() || answer["proof"].asStr() != Crypto.adminProof(code, fp, nonce, cert))
+            throw PeerError("The computer that answered isn't the network's admin. Nothing was joined.")
+        return joined(answer, cert, host, port)
+    }
+
+    /** A POST to a machine this phone isn't in a network with yet: (status, body, its certificate's fingerprint). */
+    private fun openPost(host: String, port: Int, path: String, body: (String) -> String): Triple<Int, ByteArray, String> =
+        try {
             val s = Crypto.openContext().socketFactory.createSocket() as SSLSocket
             s.connect(InetSocketAddress(host, port), 5000)
             s.soTimeout = 20000
@@ -157,10 +176,8 @@ class Node(val dir: File, val events: Events = Events()) {
             s.startHandshake()
             Crypto.checkAes256(s)
             val fp = Crypto.peerFingerprint(s)
-            val body = Json.dumps(linkedMapOf("name" to name, "kind" to KIND, "public_key" to pub, "nonce" to nonce,
-                "proof" to Crypto.joinProof(code, fp, nonce, pub)))
             s.use {
-                val r = Http.request(it, "POST", "/net/join", body.toByteArray())
+                val r = Http.request(it, "POST", path, body(fp).toByteArray())
                 Triple(r.status, r.body, fp)
             }
         } catch (e: java.io.IOException) {
@@ -173,11 +190,8 @@ class Node(val dir: File, val events: Events = Events()) {
             }
             throw Unreachable("$host:$port", why)
         }
-        if (status != 200) throw PeerError(errorText(raw, "The admin's computer said no. Try again."))
-        val answer = try { Json.obj(String(raw)) } catch (e: Exception) { throw PeerError("The answer was garbled. Try again.") }
-        val cert = answer["cert"].asStr()
-        if (cert.isEmpty() || answer["proof"].asStr() != Crypto.adminProof(code, fp, nonce, cert))
-            throw PeerError("The computer that answered isn't the network's admin. Nothing was joined.")
+
+    private fun joined(answer: Map<String, Any?>, cert: String, host: String, port: Int): String {
         val ca = answer["ca"].asStr()
         val plan = answer["plan"].asMap()
         val sig = answer["signature"].asStr()
@@ -191,6 +205,221 @@ class Node(val dir: File, val events: Events = Events()) {
         rememberFound(plan["admin"].asStr(), host, port)
         events.changed()
         return plan["network"].asMap()["name"].asStr("the network")
+    }
+
+    // ------------------------------------------------------------------ joining while no admin is on
+
+    /** Joins by taking a free place (see Spares) from any member at host:port. The network's name. */
+    fun takeSpare(host: String, port: Int, codeTyped: String, nameTyped: String? = null): String {
+        val code = codeTyped.uppercase().filter { it.isLetterOrDigit() }
+        if (code.length != 10) throw PeerError("The network code is 10 letters and numbers, like K7QM2-XPA9D. The admin finds it in Server Link.")
+        if (network() != null) throw PeerError("This phone is already in a network. Leave it first.")
+        if (nameTyped != null) name = nameTyped
+        val (status, raw, _) = openPost(host, port, "/net/spare") { "{}" }
+        if (status == 401 || status == 404 || status == 405)
+            throw PeerError("That machine's Server Link is older and can't let others in. The admin's computer has to be on, or update Server Link there.")
+        if (status != 200) throw PeerError(errorText(raw, "That machine can't let others in right now."))
+        val a = try { Json.obj(String(raw)) } catch (e: Exception) { throw PeerError("The answer was garbled. Try again.") }
+        val ca = a["ca"].asStr()
+        val spares = a["spares"].asList()
+        if (spares.isEmpty()) throw PeerError("The network has no free places right now (its admin's computer makes them when it's on). Try again when the admin's computer is on.")
+        val got = spares.firstNotNullOfOrNull { Spares.unlock(code, it.asMap()) }
+            ?: throw PeerError("That network code isn't right. Check it with the network's admin.")
+        val certPem = got["cert"].asStr()
+        val keyPem = got["key"].asStr()
+        val pub = got["public"].asStr()
+        val did = Crypto.deviceId(pub)
+        try {
+            Crypto.cert(certPem).verify(Crypto.cert(ca).publicKey)
+            if (Crypto.commonName(Crypto.cert(certPem)) != did) throw Exception()
+        } catch (e: Exception) {
+            throw PeerError("That free place wasn't signed by the network. Nothing was joined.")
+        }
+        val (plan, sig, by) = try {
+            val s = Crypto.memberContext(certPem, keyPem, ca).socketFactory.createSocket() as SSLSocket
+            s.connect(InetSocketAddress(host, port), 5000)
+            s.soTimeout = 20000
+            Crypto.tls13Only(s)
+            s.startHandshake()
+            Crypto.checkAes256(s)
+            val by = Crypto.peerDevice(s) ?: ""
+            s.use {
+                val r = Http.request(it, "GET", "/net/plan", null)
+                val d = Json.obj(String(r.body))
+                Triple(d["plan"].asMap(), d["signature"].asStr(), by)
+            }
+        } catch (e: Exception) {
+            throw PeerError("Couldn't get the network's plan from that machine. Nothing was joined.")
+        }
+        if (!Crypto.verify(Crypto.cert(ca).publicKey, plan, sig) || did !in plan["members"].asMap())
+            throw PeerError("The network's plan wasn't signed right. Nothing was joined.")
+        synchronized(lock) {
+            save("identity.json", linkedMapOf("key" to keyPem, "public" to pub, "device" to did))
+            save("my-claim.json", linkedMapOf("name" to name))
+            save("network.json", linkedMapOf("ca" to ca, "cert" to certPem, "plan" to plan, "signature" to sig))
+        }
+        if (by.isNotEmpty()) rememberFound(by, host, port)
+        events.changed()
+        return plan["network"].asMap()["name"].asStr("the network")
+    }
+
+    /** Joins with the code: through an admin when one answers, else through any member (a free place).
+     * targets: (host, port, is it an admin). */
+    fun joinOrTake(targets: List<Triple<String, Int, Boolean>>, codeTyped: String): String {
+        val tried = mutableListOf<String>()
+        for ((host, port, admin) in targets.distinct().sortedBy { !it.third }) {
+            try {
+                return if (admin) joinAt(host, port, codeTyped) else takeSpare(host, port, codeTyped)
+            } catch (e: Unreachable) {
+                tried.add("${e.where} (${e.message})")
+            } catch (e: PeerError) {
+                if (e.message?.contains("older") != true) throw e
+                tried.add("$host:$port (older Server Link)")
+            }
+        }
+        throw PeerError("Nobody in the network answered. One of its computers has to be on and on the same Wi-Fi as this phone. " +
+            "If it is, its firewall may block Server Link: on that computer open Server Link, ☰ → Let Server Link through the firewall. " +
+            "Tried: ${tried.joinToString("; ").ifEmpty { "no address" }}")
+    }
+
+    // ------------------------------------------------------------------ asking to join (no code)
+
+    /** Asks the first admin address that answers to let this phone in, without the code. The ask:
+     * host, port, rid, nonce, check (the number both screens show), netname, admin. */
+    fun askAny(targets: List<Pair<String, Int>>, nameTyped: String? = null): Map<String, String> {
+        if (network() != null) throw PeerError("This phone is already in a network. Leave it first.")
+        if (nameTyped != null) name = nameTyped
+        val pub = identity()["public"].asStr()
+        val tried = mutableListOf<String>()
+        for ((host, port) in targets.distinct()) {
+            val nonce = Crypto.nonce()
+            val (status, raw, fp) = try {
+                openPost(host, port, "/net/ask") {
+                    Json.dumps(linkedMapOf("name" to name, "kind" to KIND, "public_key" to pub, "nonce" to nonce))
+                }
+            } catch (e: Unreachable) {
+                tried.add("${e.where} (${e.message})")
+                continue
+            }
+            if (status == 401 || status == 404 || status == 405)
+                throw PeerError("The admin's Server Link is older and can't be asked. Join with the network code, or update Server Link on the admin's computer.")
+            if (status != 202) throw PeerError(errorText(raw, "The admin's computer said no. Try again."))
+            val a = try { Json.obj(String(raw)) } catch (e: Exception) { throw PeerError("The answer was garbled. Try again.") }
+            val check = Crypto.askCheck(fp, nonce, pub)
+            if (a["check"].asStr() != check)
+                throw PeerError("Something between this phone and the admin's computer changed the connection. Nothing was joined. Try again, or join with the network code.")
+            return linkedMapOf("host" to host, "port" to port.toString(), "rid" to a["rid"].asStr(), "nonce" to nonce,
+                "check" to check, "netname" to a["netname"].asStr(), "admin" to a["admin"].asStr())
+        }
+        throw PeerError("The network's admin didn't answer. Its computer has to be switched on and on the same Wi-Fi as this phone. Tried: ${tried.joinToString("; ").ifEmpty { "no address" }}")
+    }
+
+    /** null while the admin hasn't answered; the network's name once let in. PeerError when not. */
+    fun askResult(ask: Map<String, String>): String? {
+        val host = ask["host"]!!
+        val port = ask["port"]!!.toInt()
+        val (status, raw, _) = try {
+            openPost(host, port, "/net/ask/answer") { Json.dumps(linkedMapOf("rid" to ask["rid"], "nonce" to ask["nonce"])) }
+        } catch (e: Unreachable) {
+            return null  // (the Wi-Fi blinked: ask again in a moment)
+        }
+        if (status == 202) return null
+        if (status != 200) throw PeerError(errorText(raw, "The network's admin said no."))
+        if (network() != null) throw PeerError("This phone is already in a network.")
+        val answer = try { Json.obj(String(raw)) } catch (e: Exception) { throw PeerError("The answer was garbled. Ask again.") }
+        val cert = answer["cert"].asStr()
+        if (cert.isEmpty()) throw PeerError("The answer was garbled. Ask again.")
+        return joined(answer, cert, host, port)
+    }
+
+    private val asksLock = Any()
+
+    private fun loadAsks(): MutableMap<String, Any?> {
+        val now = System.currentTimeMillis() / 1000.0
+        return (load("join-asks.json") ?: linkedMapOf()).filterValues { now - it.asMap()["t"].asDouble() < 15 * 60 }.toMutableMap()
+    }
+
+    /** {rid: ask} waiting for this admin's answer, oldest first. */
+    fun waitingAsks(): Map<String, Map<String, Any?>> = synchronized(asksLock) {
+        loadAsks().mapValues { it.value.asMap() }.filterValues { it["state"] == "waiting" }
+            .entries.sortedBy { it.value["t"].asDouble() }.associate { it.key to it.value }
+    }
+
+    /** The admin's answer to a machine asking to join. Allowed: it's signed into the network now. */
+    fun answerAsk(rid: String, yes: Boolean) {
+        synchronized(asksLock) {
+            val all = loadAsks()
+            val a = all[rid].asMap().toMutableMap()
+            if (a["state"] != "waiting") throw PeerError("That machine stopped asking (asks end after 15 minutes).")
+            if (yes) {
+                val (cert, net) = admit(a["public_key"].asStr(), a["name"].asStr(), a["kind"].asStr())
+                    ?: throw PeerError("This phone isn't the network's admin.")
+                a["answer"] = linkedMapOf("ca" to net["ca"], "cert" to cert, "plan" to net["plan"], "signature" to net["signature"])
+            }
+            a["state"] = if (yes) "allowed" else "denied"
+            a["t"] = System.currentTimeMillis() / 1000.0
+            all[rid] = a
+            save("join-asks.json", all)
+        }
+        events.changed()
+    }
+
+    private fun answerAskRequest(inp: InputStream, out: OutputStream, head: Http.Head, fp: String, from: String) {
+        val net = network()
+        if (!isAdmin(net)) return Http.respond(out, 409, mapOf("error" to "This machine isn't a network's admin."))
+        val data = try { Json.obj(String(Http.readBody(inp, head, 262144))) } catch (e: Exception) { linkedMapOf() }
+        val pub = data["public_key"].asStr()
+        val nonce = data["nonce"].asStr()
+        if (nonce.length < 16 || !pub.startsWith("-----BEGIN PUBLIC KEY-----") || pub.length > 4000)
+            return Http.respond(out, 400, mapOf("error" to "That ask isn't complete."))
+        val name = data["name"].asStr("A machine").take(60)
+        val kind = data["kind"].asStr().takeIf { it in listOf("pc", "server", "phone") } ?: "pc"
+        val rid = Crypto.nonce()
+        val check = Crypto.askCheck(fp, nonce, pub)
+        synchronized(asksLock) {
+            val all = loadAsks()
+            all.entries.removeAll { it.value.asMap()["public_key"] == pub && it.value.asMap()["state"] == "waiting" }
+            if (all.values.count { it.asMap()["state"] == "waiting" } >= 12)
+                return Http.respond(out, 429, mapOf("error" to "Too many machines are asking to join right now. Try again in a few minutes."))
+            all[rid] = linkedMapOf("name" to name, "kind" to kind, "public_key" to pub, "nonce" to nonce, "check" to check,
+                "address" to from, "t" to System.currentTimeMillis() / 1000.0, "state" to "waiting")
+            save("join-asks.json", all)
+        }
+        events.asked(name, check)
+        events.changed()
+        val me = members(net!!["plan"].asMap())[device].asMap()["name"].asStr()
+        Http.respond(out, 202, linkedMapOf("rid" to rid, "check" to check, "netname" to net["plan"].asMap()["network"].asMap()["name"].asStr(), "admin" to me))
+    }
+
+    private fun askAnswerRequest(inp: InputStream, out: OutputStream, head: Http.Head) {
+        val data = try { Json.obj(String(Http.readBody(inp, head, 65536))) } catch (e: Exception) { linkedMapOf() }
+        val a = synchronized(asksLock) { loadAsks()[data["rid"].asStr()].asMap() }
+        if (a.isEmpty() || !java.security.MessageDigest.isEqual(a["nonce"].asStr().toByteArray(), data["nonce"].asStr().toByteArray()))
+            return Http.respond(out, 410, mapOf("error" to "The admin's phone forgot this ask (after 15 minutes, or it restarted). Ask again."))
+        when (a["state"]) {
+            "waiting" -> Http.respond(out, 202, linkedMapOf("waiting" to true, "check" to a["check"]))
+            "denied" -> Http.respond(out, 403, mapOf("error" to "The network's admin said no."))
+            else -> Http.respond(out, 200, a["answer"].asMap())
+        }
+    }
+
+    /** Signs a machine with this key into the network (with the code, or let in by this admin). */
+    private fun admit(pub: String, nameAsked: String, kindAsked: String): Pair<String, Map<String, Any?>>? {
+        val net = network() ?: return null
+        if (!isAdmin(net)) return null
+        val (did, cert) = Crypto.issue(net["ca_key"].asStr(), net["ca"].asStr(), pub)
+        val after = synchronized(lock) {
+            val cur = network() ?: return null
+            val plan = Json.obj(Json.dumps(cur["plan"]))
+            val kind = kindAsked.takeIf { it in listOf("pc", "server", "phone") } ?: "pc"
+            val old = members(plan)[did].asMap()
+            val n = members(plan).size
+            members(plan)[did] = linkedMapOf<String, Any?>("name" to (old["name"] as? String ?: uniqueName(plan, nameAsked, did)),
+                "kind" to kind, "x" to (old["x"] ?: (420L * (n % 3))), "y" to (old["y"] ?: (280L * (n / 3))), "key" to pub)
+            signPlan(cur, plan)
+        }
+        events.changed()
+        return cert to after
     }
 
     fun leave() {
@@ -326,6 +555,7 @@ class Node(val dir: File, val events: Events = Events()) {
                     if (network() == null) return
                     continue
                 }
+                Spares.seen(this, did, got["claim"])
                 val theirs = orderOf(got)
                 val net = network() ?: return
                 val mine = order(net["plan"].asMap(), net["signature"].asStr())
@@ -646,7 +876,9 @@ class Node(val dir: File, val events: Events = Events()) {
     fun nasOn(plan: Map<String, Any?> = plan()): Boolean = plan["network"].asMap()["nas"] != false
 
     private fun nasChanges(plan: Map<String, Any?>): Pair<List<Pair<String, String>>, List<String>> {
-        val pcs = members(plan).filter { it.value.asMap()["kind"] != "phone" }.keys.sorted()
+        val kept = members(plan).filter { it.value.asMap()["kind"] != "phone" }.keys.sorted()
+        // (free places, see Spares, get none; one an older admin made stays)
+        val pcs = kept.filter { !members(plan)[it].asMap()["spare"].asBool() }
         val have = HashSet<String>()
         val remove = mutableListOf<String>()
         for ((cid, v) in plan["channels"].asMap()) {
@@ -654,7 +886,7 @@ class Node(val dir: File, val events: Events = Events()) {
             if (!ch["nas"].asBool()) continue
             val pair = listOf(ch["a"].asStr(), ch["b"].asStr()).sorted()
             val key = pair.joinToString("|")
-            if (!nasOn(plan) || pair[0] !in pcs || pair[1] !in pcs || key in have) remove.add(cid) else have.add(key)
+            if (!nasOn(plan) || pair[0] !in kept || pair[1] !in kept || key in have) remove.add(cid) else have.add(key)
         }
         val add = mutableListOf<Pair<String, String>>()
         if (nasOn(plan)) for (i in pcs.indices) for (j in i + 1 until pcs.size)
@@ -695,8 +927,9 @@ class Node(val dir: File, val events: Events = Events()) {
             if (!messengerOn(plan) || ch["a"].asStr() !in ms || ch["b"].asStr() !in ms || key in have) remove.add(cid) else have.add(key)
         }
         val add = mutableListOf<Triple<String, String, String>>()
+        val spare = members(plan).filter { it.value.asMap()["spare"].asBool() }.keys
         if (messengerOn(plan)) for (i in ms.indices) for (j in i + 1 until ms.size) for (kind in listOf("text", "files"))
-            if ("${ms[i]}|${ms[j]}|$kind" !in have) add.add(Triple(kind, ms[i], ms[j]))
+            if ("${ms[i]}|${ms[j]}|$kind" !in have && !(ms[i] in spare && ms[j] in spare)) add.add(Triple(kind, ms[i], ms[j]))
         return add to remove
     }
 
@@ -754,20 +987,12 @@ class Node(val dir: File, val events: Events = Events()) {
             synchronized(joinFails) { joinFails.add(now) }
             return Http.respond(out, 403, mapOf("error" to "That network code isn't right. Check it with the network's admin."))
         }
-        val (did, cert) = try { Crypto.issue(net["ca_key"].asStr(), net["ca"].asStr(), pub) } catch (e: Exception) {
+        val (cert, after) = try {
+            admit(pub, data["name"].asStr(), data["kind"].asStr())
+                ?: return Http.respond(out, 409, mapOf("error" to "This machine isn't a network's admin."))
+        } catch (e: Exception) {
             return Http.respond(out, 400, mapOf("error" to "That machine's key can't be used."))
         }
-        val after = synchronized(lock) {
-            val cur = network() ?: return Http.respond(out, 409, mapOf("error" to "This machine isn't a network's admin."))
-            val plan = Json.obj(Json.dumps(cur["plan"]))
-            val kind = data["kind"].asStr().takeIf { it in listOf("pc", "server", "phone") } ?: "pc"
-            val old = members(plan)[did].asMap()
-            val n = members(plan).size
-            members(plan)[did] = linkedMapOf<String, Any?>("name" to (old["name"] as? String ?: uniqueName(plan, data["name"].asStr(), did)),
-                "kind" to kind, "x" to (old["x"] ?: (420L * (n % 3))), "y" to (old["y"] ?: (280L * (n / 3))), "key" to pub)
-            signPlan(cur, plan)
-        }
-        events.changed()
         Http.respond(out, 200, linkedMapOf("ca" to after["ca"], "cert" to cert, "plan" to after["plan"], "signature" to after["signature"],
             "proof" to Crypto.adminProof(code, fp, nonce, cert)))
     }
@@ -812,8 +1037,10 @@ class Node(val dir: File, val events: Events = Events()) {
             if (!ch["messenger"].asBool()) continue
             val other = ch["other"].asStr()
             if (other.isEmpty()) continue
+            val claimed = Spares.claimedName(this, other)
+            if (members[other].asMap()["spare"].asBool() && claimed == null) continue  // (a free place nobody took)
             val c = out.getOrPut(other) {
-                val net = members[other].asMap()["name"].asStr("?")
+                val net = claimed ?: members[other].asMap()["name"].asStr("?")
                 linkedMapOf("name" to renames[other].asStr(net), "network_name" to net,
                     "ai" to members[other].asMap()["ai_contact"].asBool())
             }
@@ -1097,6 +1324,16 @@ class Node(val dir: File, val events: Events = Events()) {
                 return Http.respond(out, 200, LinkedHashMap(props()).apply { put("app", "server-link"); put("device", device) })
             if (path == "/net/join") return if (head.method == "POST") answerJoin(inp, out, head)
                 else Http.respond(out, 405, mapOf("error" to "Joining is a POST."))
+            if (path == "/net/ask" && head.method == "POST") {
+                val fp = network()?.let { Crypto.fingerprintPem(it["cert"].asStr()) } ?: ""
+                return answerAskRequest(inp, out, head, fp, sock.inetAddress?.hostAddress ?: "")
+            }
+            if (path == "/net/ask/answer" && head.method == "POST") return askAnswerRequest(inp, out, head)
+            if (path == "/net/spare" && head.method == "POST") {
+                val cur = network() ?: return Http.respond(out, 409, mapOf("error" to "This machine isn't in a network."))
+                val free = Spares.of(cur["plan"].asMap()).filter { Spares.claimedName(this, it.asMap()["device"].asStr()) == null }
+                return Http.respond(out, 200, linkedMapOf("ca" to cur["ca"], "spares" to free))
+            }
             val net = network()
             val who = if (net == null) null else (sock as? SSLSocket)?.let { Crypto.memberOf(it, net["ca"].asStr()) }
             if (net != null && who != null && head.method == "GET" && path == "/net/plan")  // (also to one taken out while away)
@@ -1112,9 +1349,11 @@ class Node(val dir: File, val events: Events = Events()) {
                 }
                 head.method == "GET" && path == "/net/state" -> {
                     val o = order(net["plan"].asMap(), net["signature"].asStr())
-                    Http.respond(out, 200, linkedMapOf("device" to device, "version" to net["plan"].asMap()["version"],
+                    val st = linkedMapOf<String, Any?>("device" to device, "version" to net["plan"].asMap()["version"],
                         "order" to listOf(o.first, o.second, o.third), "app_version" to VERSION, "kind" to KIND,
-                        "suggestion" to "none", "auto_accept" to false, "nas" to false))
+                        "suggestion" to "none", "auto_accept" to false, "nas" to false)
+                    Spares.myClaim(this)?.let { st["claim"] = it }
+                    Http.respond(out, 200, st)
                 }
                 head.method == "POST" && path == "/net/leave" -> {
                     if (!isAdmin(net)) Http.respond(out, 403, mapOf("error" to "Only the network's admins can take a machine out."))

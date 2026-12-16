@@ -24,6 +24,7 @@ import hashlib
 import os
 import secrets
 import socket
+import threading
 
 from .. import crypto, paths, protocol, store
 from . import setup as setups
@@ -96,6 +97,31 @@ def network():
     """{"ca", "cert", "plan", "signature", ["ca_key", "code"]} or None when not in one."""
     net = store.load(_p("network.json"), {})
     return net if net.get("plan") and net.get("ca") and net.get("cert") else None
+
+
+_PLAN_RLOCK = threading.RLock()
+_plan_depth = threading.local()
+
+
+class plan_lock:
+    """Held while changing the plan (the service's threads and the window all change it): no
+    change is lost to another one made at the same moment."""
+
+    def __enter__(self):
+        _PLAN_RLOCK.acquire()
+        depth = getattr(_plan_depth, "n", 0)
+        if depth == 0:
+            from .. import osdep
+            _plan_depth.held = osdep.hold_lock(_p("plan.lock"), wait=15)
+        _plan_depth.n = depth + 1
+        return self
+
+    def __exit__(self, *exc):
+        _plan_depth.n -= 1
+        if _plan_depth.n == 0 and getattr(_plan_depth, "held", None):
+            _plan_depth.held.close()
+            _plan_depth.held = None
+        _PLAN_RLOCK.release()
 
 
 def other_networks():
@@ -275,6 +301,11 @@ def order_of(got):
 
 def adopt(plan, signature):
     """A newer plan from another member (signed by an admin). True when taken."""
+    with plan_lock():
+        return _adopt(plan, signature)
+
+
+def _adopt(plan, signature):
     net = network()
     if not net or plan.get("network", {}).get("id") != net["plan"]["network"]["id"]:
         return False

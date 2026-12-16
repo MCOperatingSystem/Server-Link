@@ -225,6 +225,7 @@ object Json {
 fun Any?.asMap(): MutableMap<String, Any?> = (this as? MutableMap<String, Any?>) ?: LinkedHashMap()
 fun Any?.asStr(default: String = ""): String = (this as? String) ?: default
 fun Any?.asLong(default: Long = 0): Long = when (this) { is Number -> this.toLong(); is String -> this.toLongOrNull() ?: default; else -> default }
+fun Any?.asDouble(default: Double = 0.0): Double = when (this) { is Number -> this.toDouble(); is String -> this.toDoubleOrNull() ?: default; else -> default }
 fun Any?.asBool(): Boolean = when (this) { is Boolean -> this; is Number -> this.toLong() != 0L; is String -> this.isNotEmpty(); else -> false }
 @Suppress("UNCHECKED_CAST")
 fun Any?.asList(): List<Any?> = (this as? List<Any?>) ?: emptyList()

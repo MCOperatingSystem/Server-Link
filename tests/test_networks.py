@@ -31,7 +31,7 @@ class NetworksTest(unittest.TestCase):
             self.assertNotEqual(info["channel_port"], a.chan_port)
             a.cli("--network", slot, "join", code, "--host", f"127.0.0.1:{b.port}")
             dev = json.load(open(os.path.join(folder, "network.json")))
-            a2 = [d for d, m in dev["plan"]["members"].items() if d != b.device][0]
+            a2 = [d for d, m in dev["plan"]["members"].items() if d != b.device and not m.get("spare")][0]
             self.assertNotEqual(a2, a.device)  # (its own identity in that network)
             with open(os.path.join(b.env["XDG_STATE_HOME"], "server-link", "found.json")) as f:
                 found = json.load(f)

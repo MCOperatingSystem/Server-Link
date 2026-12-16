@@ -141,6 +141,11 @@ def main(args):
             net = state.create(" ".join(rest) or f"{state.nice_hostname()}'s network")
             print(f"Network \"{net['plan']['network']['name']}\" made. Its code: {protocol.format_code(net['code'])}")
             return 0
+        if cmd == "join-member":  # join-member CODE HOST:PORT: through a member (a free place), no admin
+            h, _, p = rest[1].partition(":")
+            from . import spares
+            print(f"Joined \"{spares.take(h, int(p or protocol.PORT), rest[0])}\".")
+            return 0
         if cmd == "join":
             if not rest:
                 print("Usage: server-link join CODE [--host ADDRESS[:PORT]]", file=sys.stderr)
@@ -151,15 +156,56 @@ def main(args):
                 h, _, p = rest[i + 1].partition(":")
                 host = (h, int(p or protocol.PORT))
                 rest = rest[:i] + rest[i + 2:]
-            host = host or _admin_address()
-            if not host:
-                print("No network admin found on this local network. Is its computer switched on (or, on a phone, Server Link open)?", file=sys.stderr)
-                return 1
-            name = peers.join(host[0], host[1], rest[0])
+            if host:
+                name = peers.join(host[0], host[1], rest[0])
+            else:
+                admin_host = _admin_address()
+                nets = {f.get("net") for f in peers.found(max_age=300).values() if f.get("net")}
+                targets = [t for n in nets for t in peers.network_targets(n)]
+                if admin_host:
+                    targets.insert(0, (admin_host[0], admin_host[1], True))
+                if not targets:
+                    print("No network found on this local network. Is one of its computers switched on?", file=sys.stderr)
+                    return 1
+                name = peers.join_any(targets, rest[0])
             print(f"Joined \"{name}\".")
             if state.kind() == "server":
                 from ..ui import system
                 system.set_linger(True)
+            return 0
+        if cmd == "ask":       # ask [--host ADDRESS[:PORT]]: ask the admin to let this computer in (no code)
+            host = None
+            if "--host" in rest:
+                h, _, p = rest[rest.index("--host") + 1].partition(":")
+                host = (h, int(p or protocol.PORT))
+            host = host or _admin_address()
+            if not host:
+                print("No network admin found on this local network.", file=sys.stderr)
+                return 1
+            a = peers.ask(host[0], host[1])
+            print(f"Asked {a['admin'] or 'the admin'} to let this computer into \"{a['netname']}\". "
+                  f"Their screen should show the number {a['check']}.", flush=True)
+            end = time.time() + 15 * 60
+            while time.time() < end:
+                name = peers.ask_result(a)
+                if name:
+                    print(f"Joined \"{name}\".")
+                    return 0
+                time.sleep(2)
+            print("Nobody answered in 15 minutes. Ask again.", file=sys.stderr)
+            return 1
+        if cmd == "asks":      # (admin) who is asking to join
+            from . import asks
+            for rid, a in asks.waiting().items():
+                print(f"{rid}\t{a['name']}\t{protocol.KINDS.get(a['kind'], '?')}\tnumber {a['check']}\t{a['address']}")
+            return 0
+        if cmd in ("allow", "deny"):  # allow|deny ASK-ID or NAME
+            from . import asks
+            hits = [r for r, a in asks.waiting().items() if rest and (r == rest[0] or a["name"].lower() == rest[0].lower())]
+            if len(hits) != 1:
+                print("No single machine asking by that name (see: server-link asks).", file=sys.stderr)
+                return 1
+            asks.answer(hits[0], cmd == "allow")
             return 0
         if cmd == "code":
             if "--new" in rest:
@@ -182,6 +228,8 @@ def main(args):
             plan = net["plan"]
             me = state.identity()["device"]
             print(f"Network: {plan['network']['name']} (version {plan['version']})")
+            from . import spares
+            plan = spares.shown_plan(plan)
             for did, m in plan["members"].items():
                 tags = [protocol.KINDS.get(m.get("kind"), "?")] + \
                        (["made the network"] if did == plan["admin"] else ["admin"] if did in state.admins(plan) else []) + \
@@ -248,7 +296,8 @@ def main(args):
                 return 0
             admin.leave_network()
             return 0
-    except (admin.AdminError, peers.PeerError, IndexError, KeyError, OSError, ValueError) as e:
+    except (admin.AdminError, peers.PeerError, IndexError, KeyError, OSError, ValueError, LookupError,
+            PermissionError) as e:
         print(str(e) or "Missing something: see server-link --help", file=sys.stderr)
         return 1
     print(f"Unknown command {cmd}. See server-link --help", file=sys.stderr)

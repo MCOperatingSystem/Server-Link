@@ -61,19 +61,21 @@ def set_here(on, path=None, limit=None):
 
 # ---------------------------------------------------------------------- the admin's side
 
-def _computers(plan):
-    return sorted(d for d, m in plan.get("members", {}).items() if m.get("kind") != "phone")
+def _computers(plan, spares=False):
+    return sorted(d for d, m in plan.get("members", {}).items()
+                  if m.get("kind") != "phone" and (spares or not m.get("spare")))
 
 
 def wanted_changes(plan):
     """(pairs of computers that need a NAS channel, channel ids to remove)."""
     pcs = _computers(plan)
+    kept = _computers(plan, spares=True)  # (free places get none, but one an older admin made stays)
     have, remove = set(), []
     for cid, ch in plan.get("channels", {}).items():
         if not ch.get("nas"):
             continue
         pair = tuple(sorted((ch.get("a", ""), ch.get("b", ""))))
-        if not on_for_network(plan) or pair[0] not in pcs or pair[1] not in pcs or pair in have:
+        if not on_for_network(plan) or pair[0] not in kept or pair[1] not in kept or pair in have:
             remove.append(cid)
         else:
             have.add(pair)

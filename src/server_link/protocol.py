@@ -67,5 +67,13 @@ def admin_proof(code, fingerprint, nonce, cert_pem):
     return _mac(code, "admin", fingerprint, nonce, hashlib.sha256(cert_pem.encode()).hexdigest())
 
 
+def ask_check(fingerprint, nonce, public_key_pem):
+    """Asking to join without the code: a number both screens show. If the admin sees the same
+    number as the machine asking, nobody is in between (their connection is the real one)."""
+    raw = f"server-link-ask|{fingerprint}|{nonce}|{hashlib.sha256(public_key_pem.encode()).hexdigest()}"
+    n = int(hashlib.sha256(raw.encode()).hexdigest()[:8], 16) % 1000000
+    return f"{n // 1000:03d} {n % 1000:03d}"
+
+
 def same(a, b):
     return hmac.compare_digest(str(a), str(b))

@@ -116,7 +116,7 @@ class NasPage(QWidget):
         parts = nas.taking_part()
         lines = []
         for d, m in sorted(plan.get("members", {}).items(), key=lambda kv: kv[1].get("name", "").lower()):
-            if m.get("kind") == "phone":
+            if m.get("kind") == "phone" or m.get("spare"):
                 continue
             yes = nas.here_on() if d == me else parts.get(d)
             from .app import html

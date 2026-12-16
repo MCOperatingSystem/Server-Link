@@ -10,6 +10,8 @@ import kotlin.concurrent.thread
  *   java -jar core.jar DIR create NETWORK [NAME]      (this phone makes a network and is its admin)
  *   java -jar core.jar DIR run [PORT]     then lines on stdin:
  *       found DEVICE HOST PORT | send CHANNEL TEXT | sendfile CHANNEL PATH | sync | leave | status | quit
+ *       (admin) asks | allow NAME | deny NAME
+ *   java -jar core.jar DIR ask HOST:PORT [NAME]       (asks the admin to let it in, no code)
  *       (admin) code | newcode | channel KIND A B [both] | admin DEVICE on|off | remove DEVICE | delete
  * Everything that happens is printed as one JSON line each.
  */
@@ -26,6 +28,33 @@ fun main(args: Array<String>) {
             if (args.size > 4) node.name = args[4]
             try {
                 say("joined" to node.join(host, port, args[2]), "device" to node.device)
+            } catch (e: PeerError) {
+                say("error" to e.message)
+                kotlin.system.exitProcess(1)
+            }
+        }
+        "join-member" -> {  // join-member CODE HOST:PORT [NAME]: a free place from a member, no admin needed
+            val (host, port) = args[3].split(":").let { it[0] to (it.getOrNull(1)?.toInt() ?: Node.PORT) }
+            try {
+                if (args.size > 4) node.name = args[4]
+                say("joined" to node.joinOrTake(listOf(Triple(host, port, false)), args[2]), "device" to node.device)
+            } catch (e: PeerError) {
+                say("error" to e.message)
+                kotlin.system.exitProcess(1)
+            }
+        }
+        "ask" -> {  // ask HOST:PORT [NAME]: asks the admin to let it in (no code), waits for the answer
+            val (host, port) = args[2].split(":").let { it[0] to (it.getOrNull(1)?.toInt() ?: Node.PORT) }
+            try {
+                val a = node.askAny(listOf(host to port), args.getOrNull(3))
+                say("asked" to a["netname"], "check" to a["check"])
+                val end = System.currentTimeMillis() + 120_000
+                while (System.currentTimeMillis() < end) {
+                    node.askResult(a)?.let { say("joined" to it, "device" to node.device); return }
+                    Thread.sleep(1000)
+                }
+                say("error" to "no answer")
+                kotlin.system.exitProcess(1)
             } catch (e: PeerError) {
                 say("error" to e.message)
                 kotlin.system.exitProcess(1)
@@ -59,6 +88,11 @@ fun main(args: Array<String>) {
                         "send" -> { val how = node.sendText(p[1], p[2]); say("ok" to true, "how" to how) }
                         "sendfile" -> { val f = File(p[2]); node.sendFiles(p[1], listOf(Triple(f.name, f.length()) { f.inputStream() })); say("ok" to true) }
                         "sync" -> { node.syncPlans(); say("ok" to true) }
+                        "asks" -> say("asks" to node.waitingAsks())
+                        "allow", "deny" -> {
+                            val rid = node.waitingAsks().entries.first { it.value["name"] == p[1] }.key
+                            node.answerAsk(rid, p[0] == "allow"); say("ok" to true)
+                        }
                         "leave" -> { node.leave(); say("ok" to true) }
                         "status" -> say("plan" to node.plan(), "channels" to node.myChannels(), "contacts" to node.contacts())
                         "live-recv" -> {  // live-recv CHANNEL FILE: keeps what arrives, counts what it holds

@@ -146,7 +146,7 @@ class NetworkTest(unittest.TestCase):
         sister.cli("join", code.lower(), "--host", f"127.0.0.1:{me.port}")
         server.cli("join", code, "--host", f"127.0.0.1:{me.port}")
         members = me.state("state.network()['plan']['members']")
-        self.assertEqual(sorted(m["name"] for m in members.values()), ["Me", "Server", "Sister"])
+        self.assertEqual(sorted(m["name"] for m in members.values() if not m.get("spare")), ["Me", "Server", "Sister"])
         self.assertEqual(members[server.device]["kind"], "server")
         r = sister.cli("channel", "text", "Sister", "Me", ok=False)
         self.assertIn("Only the network's admin", r.stderr)

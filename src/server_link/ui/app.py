@@ -112,14 +112,16 @@ def gather_info():
 # ---------------------------------------------------------------------------- not in a network
 
 class JoinDialog(QDialog):
-    def __init__(self, parent, netname, host, port):
+    def __init__(self, parent, netname, host, port, found=None):
         super().__init__(parent)
         self.host, self.port, self.joined = host, port, None
+        self.found = found or {"admin": "1"}  # (typed address: taken for the admin's)
         self.setWindowTitle(f"Join {netname}")
         self.setMinimumWidth(440)
         lay = QVBoxLayout(self)
         lay.addWidget(label(f"Type <b>{html(netname)}</b>'s network code. The network's admin finds it in "
-                            "Server Link, at the top right of its window."))
+                            "Server Link, at the top right of its window. No code? Ask the admin below: they "
+                            "get a question to let this computer in."))
         self.code = QLineEdit()
         self.code.setPlaceholderText("XXXXX-XXXXX")
         self.code.setStyleSheet("font-size: 18pt; font-family: monospace;")
@@ -134,12 +136,67 @@ class JoinDialog(QDialog):
         row.addStretch()
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
+        self.ask_button = QPushButton("No code? Ask the admin to let you in")
+        self.ask_button.clicked.connect(self.ask)
         self.ok = QPushButton("Join")
         self.ok.setDefault(True)
         self.ok.clicked.connect(self.go)
+        row.addWidget(self.ask_button)
+        row.addStretch()
         row.addWidget(cancel)
         row.addWidget(self.ok)
         lay.addLayout(row)
+        if self.found.get("admin") != "1":
+            self.ask_button.setEnabled(False)
+            self.ask_button.setToolTip("Asking needs an admin's computer to be on: join with the code instead.")
+        self.asked = None
+        self.poll = QTimer(self, interval=2000, timeout=self.check_answer)
+        self.polling = False
+
+    def ask(self):
+        """No code: the admin's screen asks them, with a number to compare."""
+        self.ask_button.setEnabled(False)
+        self.ok.setEnabled(False)
+        self.note.setText("Asking…")
+        name = self.name.text().strip() or None
+
+        def done(result, error):
+            if error:
+                self.ask_button.setEnabled(True)
+                self.ok.setEnabled(True)
+                self.note.setText(red(str(error)))
+                return
+            self.asked = result
+            self.note.setText(f"Asked {html(result['admin'] or 'the admin')}. Their screen shows a number: check it's "
+                              f"<b style='font-size:14pt'>{result['check']}</b>.<br>Waiting for their answer… "
+                              "(you can keep this open for up to 15 minutes)")
+            self.poll.start()
+        background(lambda: peers.ask(self.host, self.port, name), done)
+
+    def check_answer(self):
+        if self.polling or not self.asked:
+            return
+        self.polling = True
+
+        def done(result, error):
+            self.polling = False
+            if error:
+                self.poll.stop()
+                self.asked = None
+                self.ask_button.setEnabled(True)
+                self.ok.setEnabled(True)
+                self.note.setText(red(str(error)))
+            elif result:
+                self.poll.stop()
+                self.joined = result
+                if state.kind() == "server":
+                    system.set_linger(True)
+                self.accept()
+        background(lambda: peers.ask_result(self.asked), done)
+
+    def reject(self):
+        self.poll.stop()
+        super().reject()
 
     def go(self):
         self.ok.setEnabled(False)
@@ -155,7 +212,9 @@ class JoinDialog(QDialog):
             if state.kind() == "server":
                 system.set_linger(True)
             self.accept()
-        background(lambda: peers.join(self.host, self.port, code, name), done)
+        targets = peers.network_targets(self.found["net"]) if self.found.get("net") else []
+        targets = targets or [(self.host, self.port, self.found.get("admin") == "1")]
+        background(lambda: peers.join_any(targets, code, name), done)
 
 
 class Welcome(QWidget):
@@ -202,10 +261,14 @@ class Welcome(QWidget):
         self.refresh()
 
     def networks(self):
+        """{network id: how to reach it}: its admin when one is on, else any of its machines."""
         mine = state.other_networks()  # (this computer is in those already)
         nets = {}
         for did, f in {**peers.found(max_age=300), **self.window.found}.items():
-            if f.get("admin") == "1" and f.get("net") and f.get("addresses") and f["net"] not in mine:
+            if not f.get("net") or not f.get("addresses") or f["net"] in mine:
+                continue
+            cur = nets.get(f["net"])
+            if cur is None or (f.get("admin") == "1" and cur.get("admin") != "1"):
                 nets[f["net"]] = f
         return nets
 
@@ -214,23 +277,25 @@ class Welcome(QWidget):
         nets = self.networks()
         for f in nets.values():
             row = QHBoxLayout()
+            who = (f"admin: {html(f.get('name'))}" if f.get("admin") == "1" else
+                   f"the admin's computer is off; {html(f.get('name'))} can let you in with the code")
             row.addWidget(label(f"<b>{html(f.get('netname') or 'A network')}</b><br>"
-                                f"<span style='color:gray'>admin: {html(f.get('name'))}</span>"), 1)
+                                f"<span style='color:gray'>{who}</span>"), 1)
             join = QPushButton("Join")
             join.setObjectName("big")
             join.clicked.connect(lambda _=False, f=f: self.join(f.get("netname"), f["addresses"][0],
-                                                                 int(f.get("port") or protocol.PORT)))
+                                                                 int(f.get("port") or protocol.PORT), f))
             row.addWidget(join)
             self.found.addLayout(row)
         if not nets:
             wait = time.time() - self.started < 8
             self.found.addWidget(label("Looking for networks on this local network…" if wait else
-                                       "No network found here yet. The admin's computer has to be on, on the "
-                                       "same Wi-Fi or cable network. If it still doesn't show up, join by its "
-                                       "address: the admin sees it under the network code.", "muted"))
+                                       "No network found here yet. One of its computers has to be on, on the "
+                                       "same Wi-Fi or cable network. If it still doesn't show up, join by the "
+                                       "admin's address: the admin sees it under the network code.", "muted"))
 
-    def join(self, netname, host, port):
-        d = JoinDialog(self, netname or "the network", host, port)
+    def join(self, netname, host, port, found=None):
+        d = JoinDialog(self, netname or "the network", host, port, found)
         if d.exec() and d.joined:
             self.window.show_network()
 
@@ -730,6 +795,14 @@ class NetworkPage(QWidget):
         lay.addLayout(top)
         self.status = label("", "muted")
         lay.addWidget(self.status)
+        # machines asking to join without the code: the admin allows them or not
+        self.asks_frame = QFrame()
+        self.asks_frame.setStyleSheet("QFrame#asks { background: #3a3320; border: 1px solid #b08d2b; border-radius: 6px; }")
+        self.asks_frame.setObjectName("asks")
+        self.asks_lay = QVBoxLayout(self.asks_frame)
+        self.asks_frame.hide()
+        self.asks_shown = None
+        lay.addWidget(self.asks_frame)
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs, 1)
         split = QSplitter()
@@ -829,7 +902,9 @@ class NetworkPage(QWidget):
         stamp = state.stamps()
         if stamp != self.stamp:
             self.stamp = stamp
-            self.plan, self.admin = net["plan"], state.is_admin(net)
+            from ..node import spares  # (free places nobody took aren't shown)
+            self.plan = spares.shown_plan(net["plan"])
+            self.admin = state.is_admin(net)
             self.title.setText(html(self.plan["network"]["name"]))
             self.code.setText((f"Network code: <b style='font-family:monospace;font-size:13pt'>"
                                f"{protocol.format_code(net['code'])}</b>" if net.get("code") else
@@ -843,6 +918,7 @@ class NetworkPage(QWidget):
             self.view.load(self.plan, self.info, self.me, self.admin)
             self.side.show_pick(*(self.view.picked_now() or ("", None)))
             self.next_step()
+        self.show_asks()
         waiting = state.suggestion_state(net) == "waiting"
         self.net_tabs.setTabText(1, "This computer's setup (suggestion waiting)" if waiting else "This computer's setup")
         self.tabs.setTabText(0, "Network (suggestion waiting)" if waiting else "Network")
@@ -857,6 +933,38 @@ class NetworkPage(QWidget):
         self.slow += 1
         if self.slow % 4 == 0:
             self.ask()
+
+    def show_asks(self):
+        from ..node import asks
+        waiting = asks.waiting() if self.admin else {}
+        key = list(waiting)
+        if key == self.asks_shown:
+            return
+        self.asks_shown = key
+        clear(self.asks_lay)
+        self.asks_frame.setVisible(bool(waiting))
+        for rid, a in waiting.items():
+            row = QHBoxLayout()
+            row.addWidget(label(f"<b>{html(a['name'])}</b> ({html(protocol.KINDS.get(a['kind'], 'machine').lower())}"
+                                + (f", {html(a['address'])}" if a.get("address") else "") + ") asks to join the network. "
+                                f"Allow it only if its screen shows the number <b style='font-size:13pt'>{a['check']}</b>."), 1)
+            for text, yes in (("Allow", True), ("Say no", False)):
+                b = QPushButton(text)
+                if yes:
+                    b.setObjectName("big")
+                b.clicked.connect(lambda _=False, rid=rid, yes=yes: self.answer_ask(rid, yes))
+                row.addWidget(b)
+            self.asks_lay.addLayout(row)
+
+    def answer_ask(self, rid, yes):
+        from ..node import asks
+        try:
+            asks.answer(rid, yes)
+            self.status.setText("Let in: it shows up in a few seconds." if yes else "Said no.")
+        except (LookupError, PermissionError, ValueError, OSError) as e:
+            self.status.setText(red(str(e)))
+        self.asks_shown = None
+        self.tick()
 
     def ask(self):
         if self.asking:

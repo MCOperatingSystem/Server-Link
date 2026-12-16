@@ -185,9 +185,15 @@ def join(host, port, code, name=None):
     cert = answer.get("cert") or ""
     if not cert or not protocol.same(answer.get("proof", ""), protocol.admin_proof(code, fp, nonce, cert)):
         raise PeerError("The computer that answered isn't the network's admin. Nothing was joined.")
+    return _joined(answer, cert)
+
+
+def _joined(answer, cert):
     net = {"ca": answer["ca"], "cert": cert, "plan": answer["plan"], "signature": answer["signature"]}
     if not state.plan_ok(net, net["plan"], net["signature"]):
         raise PeerError("The network's plan wasn't signed right. Nothing was joined.")
+    if crypto.cert_device(cert) != state.identity()["device"]:
+        raise PeerError("The admin's computer signed the wrong key. Nothing was joined.")
     state.save_network(net)
     if net["plan"]["network"].get("id") in state.other_networks():
         from . import admin
@@ -227,3 +233,93 @@ def open_stream(device, cid, timeout=10):
             conn.close()
     raise PeerError(f"{name_of(device)} can't be reached right now. Check that it's switched on and on "
                     f"this network.") from last
+
+
+# ------------------------------------------------------------------ asking to join (no code)
+
+def _post_open(host, port, path, data):
+    """(status, answer, the admin's certificate fingerprint) over a not-yet-member connection."""
+    conn = Connection(host, port, crypto.open_context())
+    try:
+        conn.connect()
+        fp = conn.fingerprint
+        conn.request("POST", path, body=json.dumps(data), headers={"Content-Type": "application/json"})
+        r = conn.getresponse()
+        raw = r.read()
+    except OSError as e:
+        raise PeerError("The network's admin didn't answer. Its computer has to be switched on (or, on a "
+                        "phone, Server Link open).") from e
+    finally:
+        conn.close()
+    try:
+        answer = json.loads(raw) if raw else {}
+    except ValueError:
+        answer = {}
+    return r.status, answer if isinstance(answer, dict) else {}, fp
+
+
+def ask(host, port, name=None):
+    """Asks the admin at host:port to let this machine in, without the code. Returns the ask:
+    {"host", "port", "rid", "nonce", "check" (the number both screens show), "netname", "admin"}."""
+    if state.network():
+        raise PeerError("This computer is already in a network. Leave it first.")
+    ident = state.identity()
+    pub = crypto.public_pem(crypto.load_key(ident["key"]))
+    nonce = secrets.token_hex(16)
+    status, answer, fp = _post_open(host, port, "/net/ask", {"name": name or state.nice_hostname(),
+                                                              "kind": state.kind(), "public_key": pub, "nonce": nonce})
+    if status in (401, 404, 405):
+        raise PeerError("The admin's Server Link is older and can't be asked. Join with the network code, "
+                        "or update Server Link on the admin's computer.")
+    if status != 202:
+        raise PeerError(answer.get("error") or "The admin's computer said no. Try again.")
+    check = protocol.ask_check(fp, nonce, pub)
+    if not protocol.same(answer.get("check", ""), check):
+        raise PeerError("Something between this computer and the admin's changed the connection. Nothing was "
+                        "joined. Try again, or join with the network code.")
+    return {"host": host, "port": port, "rid": answer.get("rid", ""), "nonce": nonce, "check": check,
+            "netname": answer.get("netname", ""), "admin": answer.get("admin", "")}
+
+
+def ask_result(a):
+    """None while the admin hasn't answered; the network's name once allowed. PeerError if not."""
+    status, answer, fp = _post_open(a["host"], a["port"], "/net/ask/answer", {"rid": a["rid"], "nonce": a["nonce"]})
+    if status == 202:
+        return None
+    if status != 200:
+        raise PeerError(answer.get("error") or "The admin's computer said no.")
+    if state.network():
+        raise PeerError("This computer is already in a network.")
+    cert = answer.get("cert") or ""
+    if not cert:
+        raise PeerError("The answer was garbled. Ask again.")
+    return _joined(answer, cert)
+
+
+def join_any(targets, code, name=None):
+    """Joins with the code: through an admin when one answers, otherwise through any member
+    of the network (a free place the admin left, see spares.py). targets: [(host, port, admin?)]."""
+    from . import spares
+    tried = []
+    for host, port, is_admin in sorted(targets, key=lambda t: not t[2]):
+        try:
+            if is_admin:
+                return join(host, port, code, name)
+            return spares.take(host, port, code, name)
+        except PeerError as e:
+            if "didn't answer" not in str(e) and "older" not in str(e):
+                raise
+            tried.append(f"{host}:{port}")
+    raise PeerError("Nobody in the network answered (" + (", ".join(tried) or "no machine found") + "). One of its "
+                    "machines has to be on and on this network. If it is, its firewall may block Server Link: "
+                    "open Server Link there, ☰ → Let Server Link through the firewall.")
+
+
+def network_targets(net_id):
+    """[(host, port, admin?)] of the machines found here that are in that network."""
+    out = []
+    for f in found(max_age=300).values():
+        if f.get("net") == net_id and f.get("addresses"):
+            for a in f["addresses"]:
+                out.append((a, int(f.get("port") or protocol.PORT), f.get("admin") == "1"))
+    return out
