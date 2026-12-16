@@ -195,3 +195,55 @@ class DetectorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MessengerTest(unittest.TestCase):
+    """MCOS Messenger: the admin turns it on, everyone can message everyone, files arrive,
+    a server answers as an AI contact, renames stay on the machine that made them."""
+
+    def test_messenger(self):
+        ollama = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=ollama.serve_forever, daemon=True).start()
+        os.environ["MCOS_OLLAMA_HOST"] = f"127.0.0.1:{ollama.server_address[1]}"
+        me, sis, ai = Machine("mme"), Machine("msis"), Machine("mai", server=True)
+        everyone = [me, sis, ai]
+        try:
+            for m in everyone:
+                m.see(*[o for o in everyone if o is not m])
+            time.sleep(1)
+            code = me.cli("create", "Home").stdout.rsplit(" ", 1)[1].strip()
+            for m in (sis, ai):
+                m.cli("join", code, "--host", f"127.0.0.1:{me.port}")
+            me.py("from server_link.node import messenger; messenger.set_for_network(True)")
+            people = "messenger.contacts()"
+            q = "import json\nfrom server_link.node import messenger, state\nprint(json.dumps({}))"
+            look = lambda m, expr: json.loads(m.py(q.format(expr)))  # noqa: E731
+            for m in everyone:
+                wait(lambda m=m: len(look(m, people)) == 2 and
+                     all("text" in c and "files" in c for c in look(m, people).values()), 40)
+                wait(lambda m=m: "messenger" in look(m, "state.setup_state()['setup']['nodes']"), 20)
+            mine = look(me, people)
+            to_sis = mine[sis.device]
+            time.sleep(1.5)
+            me.py(f"from server_link.node import channels; channels.send_text({to_sis['text']!r}, 'hi sis')")
+            inbox = "[m['text'] for m in __import__('server_link.node.channels', fromlist=['x']).messages()]"
+            wait(lambda: "hi sis" in look(sis, inbox), 30)
+            # files
+            path = me.write("photo.txt", {"pretend": "photo"})
+            me.py(f"from server_link.node import channels; channels.send_files({to_sis['files']!r}, [{path!r}])")
+            got = os.path.join(sis.home, "Server Link", "Received", "Mme", "photo.txt")
+            wait(lambda: os.path.exists(got), 30)
+            self.assertIn("photo.txt", look(sis, inbox))
+            # the server becomes an AI contact
+            me.py(f"from server_link.node import messenger; messenger.set_ai_contact({ai.device!r}, True)")
+            wait(lambda: look(ai, "messenger.ai_settings()").get("ai") == "1", 30)
+            me.py(f"from server_link.node import channels; channels.send_text({mine[ai.device]['text']!r}, 'who are you')")
+            wait(lambda: "AI says: who are you" in look(me, inbox), 40)
+            # renames are only for the one who renames
+            me.py(f"from server_link.node import messenger; messenger.rename({sis.device!r}, 'Sis')")
+            self.assertEqual(look(me, people)[sis.device]["name"], "Sis")
+            self.assertEqual(look(ai, people)[sis.device]["name"], "Msis")
+        finally:
+            for m in everyone:
+                m.stop()
+            ollama.shutdown()

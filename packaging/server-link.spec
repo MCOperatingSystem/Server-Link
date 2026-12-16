@@ -53,6 +53,7 @@ packaging/install.sh %{buildroot} %{version} server
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/server-link.desktop
+desktop-file-validate %{buildroot}%{_datadir}/applications/mcos-messenger.desktop
 
 %post
 /usr/lib/server-link/open-firewall || :
@@ -67,6 +68,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/server-link.desktop
 %{_prefix}/lib/firewalld/services/server-link.xml
 %{_datadir}/polkit-1/actions/org.mcos.server-link.policy
 %{_datadir}/applications/server-link.desktop
+%{_datadir}/applications/mcos-messenger.desktop
 %dir %{_datadir}/server-link/
 %{_datadir}/server-link/version
 

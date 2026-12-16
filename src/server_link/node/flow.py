@@ -149,6 +149,23 @@ def words(s):
     return [w.strip().lower() for w in str(s or "").split(",") if w.strip()]
 
 
+def ask_ai(props, history, msg):
+    """The answer of Local AI's runner to msg ({"role": "user", "content", maybe "images"})."""
+    host = ai_host(start=True)
+    if not host:
+        raise RuntimeError("No AI here yet: install Local AI (MCOS Store) and pick a model in it once.")
+    model = props.get("model") or local_ai_model()
+    if not model:
+        models = ai_models()
+        if not models:
+            raise RuntimeError("Local AI has no model yet: open Local AI and pick one.")
+        model = models[0]
+    msgs = [{"role": "system", "content": props["instructions"]}] if props.get("instructions") else []
+    msgs += list(history) + [msg]
+    return _ollama(host, "/api/chat", {"model": model, "messages": msgs, "stream": False},
+                   timeout=900).get("message", {}).get("content", "").strip()
+
+
 class AiNode(Node):
     def __init__(self, *a):
         super().__init__(*a)
@@ -163,15 +180,6 @@ class AiNode(Node):
         question = text_of(item).strip()
         if not question:
             return
-        host = ai_host(start=True)
-        if not host:
-            raise RuntimeError("No AI here yet: install Local AI (MCOS Store) and pick a model in it once.")
-        model = self.props.get("model") or local_ai_model()
-        if not model:
-            models = ai_models()
-            if not models:
-                raise RuntimeError("Local AI has no model yet: open Local AI and pick one.")
-            model = models[0]
         images, extra = [], []
         for path in self.files:
             ext = os.path.splitext(path)[1].lower()
@@ -191,13 +199,7 @@ class AiNode(Node):
         if images:
             msg["images"] = images
         memory = catalog.on(self.props, "memory", True)
-        msgs = []
-        if self.props.get("instructions"):
-            msgs.append({"role": "system", "content": self.props["instructions"]})
-        msgs += (self.history if memory else []) + [msg]
-        self.flow.set_problem(self.nid, None)
-        answer = _ollama(host, "/api/chat", {"model": model, "messages": msgs, "stream": False},
-                         timeout=900).get("message", {}).get("content", "").strip()
+        answer = ask_ai(self.props, self.history if memory else [], msg)
         if memory:
             self.history = (self.history + [{"role": "user", "content": msg["content"]},
                                             {"role": "assistant", "content": answer}])[-20:]
@@ -625,17 +627,63 @@ class SubtitlesSink(Node):
         store.save_text(path, text_of(item)[-300:])
 
 
+class MessengerNode(Node):
+    """What arrives on Messenger's channels: kept for the Messenger window, shown as a
+    notification, and (as an AI contact) answered by the AI."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.histories = {}
+
+    def handle(self, port, item):
+        from . import messenger
+        cid, who = item.get("channel"), item.get("from")
+        name = messenger.contacts().get(who, {}).get("name") or peers.name_of(who)
+        if item.get("file"):
+            folder = os.path.join(paths.received(), name.replace("/", "-"))
+            os.makedirs(folder, exist_ok=True)
+            dest = channels._free_name(os.path.join(folder, os.path.basename(item["file"])))
+            shutil.move(item["file"], dest)
+            channels.state_add_message(cid, who, os.path.basename(dest), False, file=dest)
+            _notify(name, "sent you " + os.path.basename(dest))
+            return
+        text = text_of(item).strip()
+        if not text:
+            return
+        channels.state_add_message(cid, who, text[:20000], False)
+        if not catalog.on(self.props, "ai", False):
+            _notify(name, text)
+            return
+        history = self.histories.setdefault(who, [])
+        msg = {"role": "user", "content": text}
+        answer = ask_ai(self.props, history, msg)
+        history += [msg, {"role": "assistant", "content": answer}]
+        del history[:-20]
+        if answer:
+            channels.send_text(cid, answer)
+
+
+def _notify(title, text):
+    if shutil.which("notify-send"):
+        try:
+            subprocess.run(["notify-send", "-a", "MCOS Messenger", "-i", "internet-chat", title, text[:300]],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
 KINDS = {"ai": AiNode, "stt": SttNode, "tts": TtsNode, "notify": NotifyNode, "clipboard": ClipboardNode,
          "textlog": TextLogNode, "textfilter": TextFilterNode, "keyword": KeywordNode, "watchfolder": WatchFolderNode,
          "runcmd": RunCommandNode, "snapshot": SnapshotNode, "motion": MotionNode, "voice": VoiceNode}
-SINKS = {setups.CHANNEL_OUT: ChannelOutNode, "folder": FolderSink, "subtitles": SubtitlesSink}
+SINKS = {setups.CHANNEL_OUT: ChannelOutNode, "folder": FolderSink, "subtitles": SubtitlesSink,
+         "messenger": MessengerNode}
 
 
 # ---------------------------------------------------------------------- arriving from channels
 
 class TextIn:
-    def __init__(self, flow, nid):
-        self.flow, self.nid, self.lines = flow, nid, channels.Lines()
+    def __init__(self, flow, nid, cid):
+        self.flow, self.nid, self.cid, self.lines = flow, nid, cid, channels.Lines()
 
     def feed(self, block, who):
         for line in self.lines.take(block, who):
@@ -644,7 +692,7 @@ class TextIn:
             except (ValueError, AttributeError):
                 continue
             if text:
-                self.flow.route(self.nid, 0, {"text": text, "from": who})
+                self.flow.route(self.nid, 0, {"text": text, "from": who, "channel": self.cid})
 
     def done(self, who):
         self.lines.buf.pop(who, None)
@@ -659,7 +707,7 @@ class FilesIn(channels.FolderNode):
         _, _, _, final = self.cur[who]
         super().finish(who)
         if final:
-            self.flow.route(self.nid, 0, {"file": final, "from": who})
+            self.flow.route(self.nid, 0, {"file": final, "from": who, "channel": self.cid})
 
 
 # ---------------------------------------------------------------------- the whole thing
@@ -720,7 +768,7 @@ class Flow:
         for a, b, pa, pb, k in links:
             if nodes[a]["type"] == setups.CHANNEL_IN and (a, k) not in {(r[1], r[3]) for r in self.receivers}:
                 cid = nodes[a]["props"].get("channel")
-                r = TextIn(self, a) if k == "text" else FilesIn(self, a, cid)
+                r = TextIn(self, a, cid) if k == "text" else FilesIn(self, a, cid)
                 channels.HUB.add(cid, r)
                 self.receivers.append((cid, a, r, k))
 

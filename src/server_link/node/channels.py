@@ -253,10 +253,17 @@ def messages():
     return store.load(messages_path(), [])
 
 
-def state_add_message(cid, who, text, sent):
-    msgs = messages()
-    msgs.append({"channel": cid, "from": who, "text": text, "sent": sent, "time": time.time()})
-    store.save(messages_path(), msgs[-2000:])
+_msg_lock = threading.Lock()
+
+
+def state_add_message(cid, who, text, sent, file=None):
+    item = {"channel": cid, "from": who, "text": text, "sent": sent, "time": time.time()}
+    if file:
+        item["file"] = file
+    with _msg_lock:
+        msgs = messages()
+        msgs.append(item)
+        store.save(messages_path(), msgs[-5000:])
 
 
 class Lines:
