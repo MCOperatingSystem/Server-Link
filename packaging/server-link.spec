@@ -19,6 +19,8 @@ Recommends:     pulseaudio-utils
 Recommends:     pipewire-utils
 Recommends:     python3-dbus-next
 Recommends:     pipewire-gstreamer
+Suggests:       qemu-kvm
+Suggests:       xdotool
 
 %description
 Connects the computers, servers and phones at home. The network's admin makes

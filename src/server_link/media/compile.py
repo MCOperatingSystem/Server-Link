@@ -42,11 +42,13 @@ class Job:
         self.textfiles = {}    # path -> channel id whose text it shows
         self.nodes = []
         self.windows = False   # (shows a window: needs the person's screen)
+        self.controls = []     # (port, width, height, input channel or None, title): control windows
 
     def key(self):
         """Same key = the same run (ports aside)."""
         data = {"argv": [a if "127.0.0.1:" not in a else "tcp" for a in self.argv],
-                "feeds": [f[1] for f in self.feeds], "sends": [s[1] for s in self.sends]}
+                "feeds": [f[1] for f in self.feeds], "sends": [s[1] for s in self.sends],
+                "controls": [c[1:] for c in self.controls]}
         return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -94,6 +96,10 @@ def compile_setup(setup, channels, state_dir, memo=None, problems=None):
             media_links.append((a, b, pa, pb, ka))
         elif ka == "onoff" and kb == "onoff":
             nodes[b]["props"]["_on"] = catalog.onoff_value(nodes[a])
+        elif ka == "input" and kb == "input" and nodes[a]["type"] == "control" and nodes[b]["type"] == setups.CHANNEL_OUT:
+            ch = channels.get(nodes[b]["props"].get("channel")) or {}
+            if ch.get("send") and setups.channel_ends(setup).get(nodes[b]["props"].get("channel")):
+                nodes[a]["props"]["_input"] = nodes[b]["props"].get("channel")
         elif ka == "text" and kb == "text" and nodes[b]["type"] == "subtitles" and nodes[a]["type"] == setups.CHANNEL_IN:
             path = os.path.join(state_dir, "subtitles", f"{b}.txt")
             nodes[b]["props"]["_textfile"] = path
@@ -300,6 +306,16 @@ def _build(members, nodes, into, live, channels, memo, problems):
         if "needs" in sink and not sink["needs"]:
             problems[nid] = {"vcam": "No virtual camera here: install v4l2loopback (Server Link asks for it)."}.get(
                 sink.get("to"), "Something it needs is missing.")
+            continue
+        if sink.get("to") == "control":
+            h = int(props.get("size")) if str(props.get("size", "")).isdigit() else 1080
+            w = h * 16 // 9
+            port = free_port()
+            parts.append(f"{labels[0][1]}scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                         f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=rgb24[e{nid}]")
+            outputs.append(["-map", f"[e{nid}]", "-f", "rawvideo", f"tcp://127.0.0.1:{port}?listen=1"])
+            job.controls.append((port, w, h, props.get("_input"), props.get("#title") or "Server Link"))
+            job.windows = True
             continue
         maps = []
         for pb, lab in labels:

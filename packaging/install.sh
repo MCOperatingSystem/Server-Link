@@ -10,7 +10,7 @@ src=$(cd "$(dirname "$0")/.." && pwd)
 case $which in
     app)
         lib=$dest/usr/lib/server-link
-        for d in "" node media ui; do
+        for d in "" node media ui vm; do
             install -dm755 "$lib/server_link/$d"
             install -m644 "$src"/src/server_link/$d/*.py "$lib/server_link/$d/"
         done

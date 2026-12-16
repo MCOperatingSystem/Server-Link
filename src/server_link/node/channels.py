@@ -381,6 +381,63 @@ def _free_name(path):
     return path
 
 
+class VmInput:
+    """Mouse and keyboard that arrive, given to this VM (through its VNC screen)."""
+
+    def __init__(self, port):
+        self.port, self.screen, self.lines = port, None, Lines()
+
+    def feed(self, block, who):
+        from ..vm.rfb import RFBError, Screen
+        for line in self.lines.take(block, who):
+            try:
+                ev = json.loads(line)
+                if self.screen is None:
+                    self.screen = Screen("127.0.0.1", self.port)
+                if ev.get("t") == "move":
+                    x, y = float(ev.get("x", 0)), float(ev.get("y", 0))
+                    self.screen.pointer(x * (self.screen.w - 1), y * (self.screen.h - 1), int(ev.get("b", 0)))
+                elif ev.get("t") == "key":
+                    self.screen.key(int(ev["k"]), bool(ev.get("d")))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            except (OSError, RFBError):
+                if self.screen:
+                    self.screen.close()
+                self.screen = None
+
+    def done(self, who):
+        self.lines.buf.pop(who, None)
+
+
+class InputHere:
+    """Mouse and keyboard that arrive, given to this computer (`server-link --input-here`)."""
+
+    def __init__(self):
+        self.lines, self.proc = Lines(), None
+
+    def feed(self, block, who):
+        import subprocess
+        import sys
+        from ..media.runner import _entry
+        for line in self.lines.take(block, who):
+            if self.proc is None or self.proc.poll() is not None:
+                self.proc = subprocess.Popen([sys.executable, _entry(), "--input-here"],
+                                             stdin=subprocess.PIPE, start_new_session=True)
+            try:
+                self.proc.stdin.write(line.strip() + b"\n")
+                self.proc.stdin.flush()
+            except (OSError, ValueError):
+                self.proc = None
+
+    def done(self, who):
+        self.lines.buf.pop(who, None)
+
+    def close(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+
 class Builtins:
     """Keeps the chat and folder nodes of this machine's setup listening."""
 
@@ -402,12 +459,19 @@ class Builtins:
                 continue
             if dst["type"] == "chat":
                 want[(cid, b, "chat")] = lambda c=cid: ChatNode(c, self.notify)
+            elif dst["type"] == "vm-input" and os.environ.get("SERVER_LINK_VM_VNC"):
+                want[(cid, b, "vm-input")] = lambda: VmInput(int(os.environ["SERVER_LINK_VM_VNC"]))
+            elif dst["type"] == "input-here" and not os.environ.get("SERVER_LINK_VM"):
+                want[(cid, b, "input-here")] = InputHere
             elif dst["type"] == "folder":
                 sig = (dst["props"].get("path", ""), dst["props"].get("limit_gb", ""))
                 want[(cid, b, sig)] = lambda c=cid, s=sig: FolderNode(c, *s)
         for key in list(self.running):
             if key not in want:
-                HUB.remove(key[0], self.running.pop(key))
+                gone = self.running.pop(key)
+                HUB.remove(key[0], gone)
+                if hasattr(gone, "close"):
+                    gone.close()
         for key, make in want.items():
             if key not in self.running:
                 self.running[key] = make()

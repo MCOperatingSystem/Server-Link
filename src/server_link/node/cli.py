@@ -48,6 +48,61 @@ def _read_setup(path):
     return setup.clean(json.loads(text))
 
 
+def _vm(rest):
+    from ..vm import machines
+    sub, rest = (rest[0], rest[1:]) if rest else ("list", [])
+    try:
+        if sub == "list":
+            vms = machines.all_vms()
+            if not vms:
+                print("No virtual machines. Make one: server-link vm create NAME ISO")
+            for vid, cfg in vms.items():
+                d = machines.describe(vid)
+                print(f"{vid}  {cfg['name']}  {'on' if d['running'] else 'off'}  "
+                      f"{cfg.get('ram_gb')} GB RAM, {cfg.get('cpus')} CPUs, {cfg.get('disk_gb')} GB disk  "
+                      f"{'network: ' + d['network'] if d.get('network') else 'not in a network'}")
+            return 0
+        if sub == "create":    # create NAME ISO [disk=GB] [ram=GB] [cpus=N]
+            o = _opts(rest[2:])
+            vid = machines.create(rest[0], rest[1] if len(rest) > 1 and rest[1] != "-" else "",
+                                  o.get("disk", 40), o.get("ram", 4), o.get("cpus", 2))
+            print(f"Made it: {vid}. Switch it on: server-link vm start {vid}")
+            return 0
+        vid = _find_vm(machines, rest[0])
+        if sub in ("start", "stop"):
+            machines.set_on(vid, sub == "start")
+            print("The service switches it " + ("on." if sub == "start" else "off."))
+            return 0
+        if sub == "delete":
+            machines.delete(vid)
+            return 0
+        if sub == "join":       # join VM [CODE]
+            print(machines.join(vid, rest[1] if len(rest) > 1 else None))
+            return 0
+        if sub == "window":
+            import os
+            import subprocess
+            subprocess.Popen([sys.executable, machines._entry(), "--vm-window", vid], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ))
+            return 0
+    except RuntimeError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    print("Usage: server-link vm list | create NAME ISO [disk=GB ram=GB cpus=N] | start|stop|delete|window VM | join VM [CODE]",
+          file=sys.stderr)
+    return 2
+
+
+def _find_vm(machines, name):
+    vms = machines.all_vms()
+    if name in vms:
+        return name
+    hits = [v for v, c in vms.items() if c["name"].lower() == name.lower()]
+    if len(hits) != 1:
+        raise RuntimeError("No such virtual machine (see server-link vm list).")
+    return hits[0]
+
+
 def main(args):
     cmd, rest = args[0], args[1:]
     try:
@@ -138,6 +193,8 @@ def main(args):
             from . import channels
             channels.send_files(admin.find_channel(rest[0]), rest[1:])
             return 0
+        if cmd == "vm":
+            return _vm(rest)
         if cmd == "leave":
             net = state.network()
             if net and not state.is_admin(net):
