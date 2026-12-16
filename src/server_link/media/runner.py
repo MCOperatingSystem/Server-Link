@@ -7,6 +7,7 @@ import collections
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 
@@ -27,6 +28,12 @@ def _connect(port, alive, timeout=20):
         except OSError:
             time.sleep(0.1)
     return None
+
+
+def _entry():
+    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    p = os.path.join(here, "server-link")
+    return p if os.path.exists(p) else "/usr/bin/server-link"
 
 
 class Feed:
@@ -93,6 +100,12 @@ class Running:
             threading.Thread(target=self.feed, args=(port, what, arg), daemon=True).start()
         for port, cid in self.job.sends:
             threading.Thread(target=self.send, args=(port, cid), daemon=True).start()
+        for port, w, h, cid, title in self.job.controls:
+            try:
+                self.helpers.append(subprocess.Popen([sys.executable, _entry(), "--control-window", str(port), str(w), str(h),
+                                                      cid or "-", title], stdin=subprocess.DEVNULL))
+            except OSError as e:
+                self.log.append(f"Can't open the control window: {e}")
         for path, cid in self.job.textfiles.items():
             r = TextFile(path)
             channels.HUB.add(cid, r)

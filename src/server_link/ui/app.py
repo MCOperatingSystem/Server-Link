@@ -6,9 +6,11 @@ with its code. In a network:
   Network        the machines and the channels between them (the admin makes channels)
   This computer  what this computer's channels are plugged into: the person here decides;
                  the admin's suggestions wait here (or are taken by themselves)
-  Messages       the chat: text that arrives, and sending text and files"""
+  Messages       the chat: text that arrives, and sending text and files
+  Virtual machines  VMs from any ISO, each its own machine in the network"""
 
 import json
+import os
 import sys
 import threading
 import time
@@ -663,6 +665,11 @@ class NetworkPage(QWidget):
         self.tabs.addTab(self.here, "This computer")
         self.messages = MessagesPage(self)
         self.tabs.addTab(self.messages, "Messages")
+        self.vms = None
+        if not os.environ.get("SERVER_LINK_VM"):  # (a VM's own window doesn't make VMs)
+            from .vms import VmsPage
+            self.vms = VmsPage(self)
+            self.tabs.addTab(self.vms, "Virtual machines")
         self.stamp = None
         self.timer = QTimer(self, interval=1000, timeout=self.tick)
         self.timer.start()
@@ -707,6 +714,8 @@ class NetworkPage(QWidget):
         self.tabs.setTabText(1, "This computer (suggestion waiting)" if waiting else "This computer")
         self.here.refresh()
         self.messages.refresh()
+        if self.vms and self.tabs.currentWidget() is self.vms:
+            self.vms.refresh()
         self.slow += 1
         if self.slow % 4 == 0:
             self.ask()

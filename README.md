@@ -3,7 +3,8 @@
 Connect the computers, servers and phones at home. One person makes the network (the
 **admin**); the others join it with its **network code**.
 
-- **Channels** go between machines: **text**, **files**, **live video** and **live audio**,
+- **Channels** go between machines: **text**, **files**, **live video**, **live audio** and
+  **mouse & keyboard**,
   one way or both ways, as many as you like (several audio channels to one PC, for example).
   The admin makes them.
 - **Inside each machine** there's a node setup (like Audio Nodes) that decides what the
@@ -20,6 +21,14 @@ Connect the computers, servers and phones at home. One person makes the network 
   each other over TLS 1.3 with those certificates, and the admin signs every change to the
   network. The code itself never crosses the network.
 - Video goes at up to **4K**, on the graphics card's encoder where there is one.
+- **Virtual machines** from any ISO, on computers and servers alike. Each VM is its own
+  machine in the network, with its own channels and its own inside setup, where its
+  screen, sound, microphone and mouse & keyboard are nodes. "Open its window" is like
+  sitting at it.
+- **Mouse & keyboard** channels control a VM or a real computer from another one: a
+  *Control window* shows a picture that arrives and sends what you do in it. On the
+  computer being controlled it only works where its person wired *Mouse & keyboard here*,
+  and on Wayland the desktop also asks them once.
 
 download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the MCOS Store)
 
@@ -32,13 +41,15 @@ download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the M
 
 Each comes as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and an Arch package. Needs
 ffmpeg. Optional: `pactl` / PipeWire (microphones, speakers, app sound), python-dbus-next and
-GStreamer's PipeWire plugin (screen sharing on Wayland), v4l2loopback (virtual camera).
+GStreamer's PipeWire plugin (screen sharing and being controlled on Wayland), xdotool
+(being controlled on X11), v4l2loopback (virtual camera), QEMU (virtual machines).
 
 ## The nodes inside a machine
 
 Inputs: microphone, app audio, audio file, test tone, camera, screen, video file, picture.
 Outputs: speakers or Server Link's virtual microphone, virtual camera, preview window,
-recorder, save sound. Sound: volume, auto loudness, compressor, limiter, ducking, noise
+recorder, save sound, control window, mouse & keyboard here. In a VM: its screen, its
+sound, its microphone, its mouse & keyboard. Sound: volume, auto loudness, compressor, limiter, ducking, noise
 suppression, click removal, noise gate, filter, equalizer, pitch shift, stereo/pan, echo,
 reverb, chorus, distortion, bitcrusher, robot voice, mix, delay, switch, splitter. Video:
 crop, resize, picture-in-picture, multi-view, green screen, picture overlay, blur, flip &
@@ -54,6 +65,9 @@ the connection is the channel. Text is one `{"text": …}` per line; files are a
 `{"file": NAME, "size": BYTES}` line and then the bytes. It only flows when the channel's
 end is wired to something in this machine's setup. An AI on one machine can talk to an AI
 on another this way, over a text channel.
+
+A mouse & keyboard channel carries JSON lines: `{"t": "move", "x": 0..1, "y": 0..1, "b":
+buttons}` (1 left, 2 middle, 4 right, 8/16 wheel) and `{"t": "key", "k": X11 keysym, "d": 1|0}`.
 
 `server-link --help` lists the commands (create, join, channel, suggest, setup, lock,
 accept, send…), handy for servers without a screen.

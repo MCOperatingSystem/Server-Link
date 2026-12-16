@@ -32,6 +32,7 @@ CHANNEL_TYPES = {
     "files": {"label": "Files", "color": "#2f7fd6"},
     "video": {"label": "Live video", "color": "#c8508c"},
     "audio": {"label": "Live audio", "color": "#3aa845"},
+    "input": {"label": "Mouse & keyboard", "color": "#9a9aa8"},
 }
 
 KINDS = {"pc": "Computer", "server": "Server", "phone": "Phone"}

@@ -373,6 +373,8 @@ def main(host="0.0.0.0", announce=None):
     builtins = channels.Builtins(notify)
     from ..media.runner import Runner
     media = Runner()
+    from ..vm.machines import Keeper
+    vms = Keeper()
     stop = threading.Event()
 
     def bye(*_):
@@ -386,6 +388,7 @@ def main(host="0.0.0.0", announce=None):
         while not stop.wait(tick):
             try:
                 step(node, announcer, builtins, media)
+                vms.sync()
                 if n % 5 == 0:
                     sync_plans()
                     if announcer:
@@ -398,6 +401,7 @@ def main(host="0.0.0.0", announce=None):
         srv.serve_forever()
     finally:
         media.stop()
+        vms.stop()
         if local:
             local.shutdown()
         for z in (announcer, browser):

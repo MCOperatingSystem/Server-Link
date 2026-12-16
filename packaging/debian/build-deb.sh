@@ -18,6 +18,7 @@ Architecture: all
 Maintainer: MC OS <noreply@github.com>
 Depends: python3, python3-pyqt6, python3-zeroconf, python3-cryptography, ffmpeg, systemd, pkexec | policykit-1
 Recommends: pulseaudio-utils, pipewire-bin, python3-dbus-next, gstreamer1.0-pipewire, gstreamer1.0-tools
+Suggests: qemu-system-x86, qemu-utils, xdotool
 Section: net
 Priority: optional
 Homepage: https://github.com/MCOperatingSystem/Server-Link

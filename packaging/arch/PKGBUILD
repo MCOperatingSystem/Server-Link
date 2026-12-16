@@ -15,7 +15,9 @@ package_server-link() {
                 'pipewire: app sound'
                 'python-dbus-next: screen sharing on Wayland'
                 'gst-plugin-pipewire: screen sharing on Wayland'
-                'v4l2loopback-dkms: the virtual camera')
+                'v4l2loopback-dkms: the virtual camera'
+                'qemu-desktop: virtual machines'
+                'xdotool: being controlled on X11')
     install=server-link.install
     local src=${SERVER_LINK_SRC:-$startdir/../..}
     "$src/packaging/install.sh" "$pkgdir" "$pkgver" app

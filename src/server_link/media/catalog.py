@@ -464,6 +464,14 @@ def _sinks():
                         opts=[Opt("full", "Full screen", "toggle", "0"), Opt("#title", "Window name", "text", "Server Link")],
                         sink=lambda p: {"to": "window", "args": ["-pix_fmt", "yuv420p", "-f", "sdl2"] +
                                         (["-window_fullscreen", "1"] if on(p, "full") else []) + [p.get("#title") or "Server Link"]}),
+        "control": dict(title="Control window", group="Outputs", ins=V, outs=[("Mouse & keyboard", "input")],
+                        opts=[Opt("size", "Size", "choice", "1080", choices=lambda: SIZES[1:4]),
+                              Opt("#title", "Window name", "text", "Server Link")],
+                        sink=lambda p: {"to": "control"}),
+        **({} if os.environ.get("SERVER_LINK_VM") else {
+            "input-here": dict(title="Mouse & keyboard here", group="Outputs", ins=[("Mouse & keyboard", "input")], opts=[],
+                               help="Lets what arrives move this computer's mouse and press its keys. "
+                                    "On Wayland the desktop asks you once first.")}),
         "recorder": dict(title="Recorder", group="Outputs", ins=[("Picture", "video"), ("Sound", "audio")],
                          opts=[Opt("folder", "Folder", "folder", "")],
                          sink=lambda p: {"to": "file", "file": _record_path(p, "mkv"), "args": [
@@ -493,8 +501,29 @@ def _other():
     }
 
 
+def _vm():
+    """The nodes of a virtual machine's own Server Link: its screen, sound and microphone."""
+    if not os.environ.get("SERVER_LINK_VM"):
+        return {}
+    import sys as _sys
+    entry = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "server-link")
+    entry = entry if os.path.exists(entry) else "/usr/bin/server-link"
+    return {
+        "vm-screen": dict(title="This VM's screen", group="Inputs", outs=[("Picture", "video")],
+                          opts=[Opt("fps", "Frames", "choice", "30", choices=lambda: RATES)],
+                          src=lambda p: {"feed": [_sys.executable, entry, "--vm-screen", str(int(num(p, "fps", 30)))],
+                                         "args": ["-f", "nut"]}),
+        "vm-sound": dict(title="This VM's sound", group="Inputs", outs=[("Sound", "audio")], opts=[],
+                         src=lambda p: {"args": ["-f", "pulse", "-i", os.environ.get("SERVER_LINK_VM_SINK", "") + ".monitor"]}),
+        "vm-input": dict(title="This VM's mouse & keyboard", group="Outputs", ins=[("Mouse & keyboard", "input")], opts=[]),
+        "vm-mic": dict(title="This VM's microphone", group="Outputs", ins=[("Sound", "audio")], opts=[],
+                       sink=lambda p: {"to": "pulse", "args": ["-f", "pulse", "-device",
+                                                               os.environ.get("SERVER_LINK_VM_SOURCE", ""), "VM microphone"]}),
+    }
+
+
 NODES = {}
-for _make in (_sources, _filters, _sinks, _other):
+for _make in (_sources, _filters, _sinks, _other, _vm):
     for _k, _v in _make().items():
         _v.setdefault("ins", [])
         _v.setdefault("outs", [])

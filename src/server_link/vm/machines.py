@@ -1,0 +1,328 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Virtual machines from any ISO, on any machine of the network (servers and computers).
+Each VM is its own machine in the network: it gets its own key, joins with the network's
+code, has its own channels and its own inside setup, where its screen, its sound, its
+microphone and its mouse & keyboard are nodes.
+
+  ~/.local/share/server-link/vms/ID/
+      vm.json          {"name", "iso", "disk_gb", "ram_gb", "cpus", "on"}
+      disk.qcow2       its hard disk
+      state/, config/  its own Server Link (identity, network, setup…)
+
+The background service of the machine runs them: QEMU (KVM when the machine has it),
+the VM's screen on a local VNC port, its sound through two PipeWire/Pulse devices made
+for it, and a second Server Link service that is the VM in the network."""
+
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+from .. import protocol, store
+
+
+def root():
+    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "server-link", "vms")
+
+
+def folder(vid):
+    return os.path.join(root(), vid)
+
+
+def all_vms():
+    out = {}
+    if os.path.isdir(root()):
+        for vid in sorted(os.listdir(root())):
+            cfg = store.load(os.path.join(folder(vid), "vm.json"), {})
+            if cfg.get("name"):
+                out[vid] = cfg
+    return out
+
+
+def config(vid):
+    return store.load(os.path.join(folder(vid), "vm.json"), {})
+
+
+def save_config(vid, cfg):
+    store.save(os.path.join(folder(vid), "vm.json"), cfg)
+
+
+def can_run():
+    """None when VMs work here, else what's missing (one plain sentence)."""
+    if not shutil.which("qemu-system-x86_64"):
+        return "Virtual machines need QEMU: install the qemu package (MC OS: qemu-kvm)."
+    if not shutil.which("qemu-img"):
+        return "Virtual machines need qemu-img (part of QEMU)."
+    return None
+
+
+def kvm():
+    return os.access("/dev/kvm", os.R_OK | os.W_OK)
+
+
+def create(name, iso, disk_gb=40, ram_gb=4, cpus=2):
+    problem = can_run()
+    if problem:
+        raise RuntimeError(problem)
+    if iso and not os.path.isfile(iso):
+        raise RuntimeError("That ISO file isn't there.")
+    vid = secrets.token_hex(4)
+    os.makedirs(folder(vid))
+    r = subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", os.path.join(folder(vid), "disk.qcow2"),
+                        f"{int(disk_gb)}G"], capture_output=True, text=True)
+    if r.returncode != 0:
+        shutil.rmtree(folder(vid), ignore_errors=True)
+        raise RuntimeError(f"Couldn't make its disk: {r.stderr.strip()}")
+    save_config(vid, {"name": (name or "Virtual machine").strip()[:60], "iso": iso or "", "disk_gb": int(disk_gb),
+                      "ram_gb": float(ram_gb), "cpus": int(cpus), "on": False})
+    return vid
+
+
+def delete(vid):
+    cfg = config(vid)
+    cfg["on"] = False
+    save_config(vid, cfg)
+    for _ in range(50):
+        if not os.path.exists(os.path.join(folder(vid), "running.json")):
+            break
+        time.sleep(0.2)
+    shutil.rmtree(folder(vid), ignore_errors=True)
+
+
+def set_on(vid, on):
+    cfg = config(vid)
+    cfg["on"] = bool(on)
+    save_config(vid, cfg)
+
+
+def running(vid):
+    """{"vnc", "port", "channel_port", "pid", …} while it runs."""
+    return store.load(os.path.join(folder(vid), "running.json"), {})
+
+
+def env_for(vid):
+    """The environment of the VM's own Server Link (its service, its window, its commands)."""
+    base = folder(vid)
+    run = running(vid)
+    env = dict(os.environ, XDG_STATE_HOME=os.path.join(base, "state"), XDG_CONFIG_HOME=os.path.join(base, "config"),
+               SERVER_LINK_NAME=config(vid).get("name") or "Virtual machine", SERVER_LINK_VM=vid,
+               SERVER_LINK_SERVER_MARK=os.path.join(base, "no-server-mark"))
+    if run:
+        env.update(SERVER_LINK_PORT=str(run["port"]), SERVER_LINK_CHANNEL_PORT=str(run["channel_port"]),
+                   SERVER_LINK_VM_VNC=str(run["vnc"]), SERVER_LINK_VM_SINK=run["sink"],
+                   SERVER_LINK_VM_SOURCE=run["source"])
+    return env
+
+
+def _free_port(start):
+    for p in range(start, start + 200):
+        with socket.socket() as s:
+            try:
+                s.bind(("0.0.0.0" if start == protocol.PORT + 1 else "127.0.0.1", p))
+                return p
+            except OSError:
+                continue
+    raise OSError("No free port.")
+
+
+def _pactl(*args):
+    if not shutil.which("pactl"):
+        return ""
+    r = subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=10)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+class Running:
+    """One VM while it runs: QEMU + its own Server Link service."""
+
+    def __init__(self, vid):
+        self.vid = vid
+        self.qemu = self.node = None
+        self.modules = []
+        self.started = 0
+
+    def start(self):
+        cfg = config(self.vid)
+        base = folder(self.vid)
+        vnc = _free_port(5910)
+        port = _free_port(protocol.PORT + 1)
+        chan = _free_port(protocol.CHANNEL_PORT + 1)
+        sink, source = f"server_link_vm_{self.vid}", f"server_link_vm_{self.vid}_mic"
+        # its sound goes to a device of its own (so a node can take it), its microphone comes from one
+        for name, desc in ((sink, f"{cfg['name']} (VM sound)"), (source, f"{cfg['name']} (VM microphone)")):
+            mod = _pactl("load-module", "module-null-sink", f"sink_name={name}",
+                         f"sink_properties=device.description=\"{desc}\"")
+            if mod:
+                self.modules.append(mod)
+        argv = ["qemu-system-x86_64", "-name", cfg["name"], "-m", f"{int(float(cfg.get('ram_gb', 4)) * 1024)}",
+                "-smp", str(int(cfg.get("cpus", 2))), "-drive", f"file={os.path.join(base, 'disk.qcow2')},if=virtio",
+                "-device", "virtio-net-pci,netdev=n0", "-netdev", "user,id=n0",
+                "-vga", "virtio", "-usb", "-device", "usb-tablet",
+                "-audiodev", f"pa,id=snd0,out.name={sink},in.name={source}.monitor" if len(self.modules) == 2
+                else "none,id=snd0",  # (no PipeWire/Pulse: it runs without sound)
+                "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0",
+                "-vnc", f"127.0.0.1:{vnc - 5900}",
+                "-qmp", f"unix:{os.path.join(base, 'qmp.sock')},server=on,wait=off"]
+        if kvm():
+            argv += ["-enable-kvm", "-cpu", "host"]
+        if cfg.get("iso"):
+            argv += ["-cdrom", cfg["iso"], "-boot", "order=cd,once=d"]
+        argv += ["-display", "none"]  # (its window is `server-link --vm-window ID`: closing that keeps it on)
+        self.qemu = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=open(os.path.join(base, "qemu.log"), "w"))
+        store.save(os.path.join(base, "running.json"), {"vnc": vnc, "port": port, "channel_port": chan,
+                                                        "sink": sink, "source": source, "pid": self.qemu.pid})
+        self.node = subprocess.Popen([sys.executable, _entry(), "--daemon"], env=env_for(self.vid),
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=open(os.path.join(base, "service.log"), "w"))
+        self.started = time.time()
+
+    def alive(self):
+        return self.qemu is not None and self.qemu.poll() is None
+
+    def problem(self):
+        try:
+            with open(os.path.join(folder(self.vid), "qemu.log")) as f:
+                lines = [ln.strip() for ln in f if ln.strip()]
+            return lines[-1] if lines else None
+        except OSError:
+            return None
+
+    def stop(self):
+        for p in (self.qemu, self.node):
+            if p and p.poll() is None:
+                p.terminate()
+        for p in (self.qemu, self.node):
+            if p:
+                try:
+                    p.wait(10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+        for mod in self.modules:
+            _pactl("unload-module", mod)
+        self.modules = []
+        try:
+            os.remove(os.path.join(folder(self.vid), "running.json"))
+        except OSError:
+            pass
+
+
+def _entry():
+    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for p in (os.path.join(here, "server-link"), "/usr/bin/server-link"):
+        if os.path.exists(p):
+            return p
+    return "server-link"
+
+
+
+class Keeper:
+    """In the background service: runs the VMs that are switched on, stops the others."""
+
+    def __init__(self):
+        self.running = {}
+        self.failed = {}
+
+    def sync(self):
+        if os.environ.get("SERVER_LINK_VM"):
+            return  # (a VM's own service doesn't run VMs)
+        vms = all_vms()
+        for vid in list(self.running):
+            if vid not in vms or not vms[vid].get("on") or not self.running[vid].alive():
+                r = self.running.pop(vid)
+                if vid in vms and vms[vid].get("on") and not r.alive():
+                    self.failed[vid] = (time.time(), r.problem())
+                    cfg = vms[vid]
+                    cfg["on"] = False  # (it stopped by itself: shut down inside, or broke)
+                    save_config(vid, cfg)
+                    store.save(os.path.join(folder(vid), "last-stop.json"), {"time": time.time(), "problem": r.problem()})
+                r.stop()
+        for vid, cfg in vms.items():
+            if cfg.get("on") and vid not in self.running and not can_run():
+                r = Running(vid)
+                try:
+                    r.start()
+                except OSError as e:
+                    store.save(os.path.join(folder(vid), "last-stop.json"), {"time": time.time(), "problem": str(e)})
+                    cfg["on"] = False
+                    save_config(vid, cfg)
+                    continue
+                self.running[vid] = r
+        if self.running:
+            self.introduce()
+
+    def introduce(self):
+        """This computer and its VMs find each other at 127.0.0.1 (no need for the local
+        network's discovery, which may not reach them)."""
+        from ..node import peers, state
+        from .. import paths
+        me = state.identity()["device"]
+        port = store.load(os.path.join(paths.state(), "service.json"), {}).get("port")
+        vms = {}
+        for vid in self.running:
+            run = running(vid)
+            dev = store.load(os.path.join(folder(vid), "state", "server-link", "identity.json"), {}).get("device")
+            if dev and run:
+                vms[dev] = {"addresses": ["127.0.0.1"], "port": run["port"], "name": config(vid).get("name")}
+        if vms:
+            peers.remember_found(vms)
+        everyone = peers.found()
+        if port:
+            everyone[me] = {"addresses": ["127.0.0.1"], "port": port, "seen": time.time()}
+        for vid in self.running:
+            path = os.path.join(folder(vid), "state", "server-link", "found.json")
+            theirs = store.load(path, {})
+            theirs.update(everyone)
+            try:
+                store.save(path, theirs)
+            except OSError:
+                pass
+
+    def stop(self):
+        for r in self.running.values():
+            r.stop()
+        self.running = {}
+
+
+def describe(vid):
+    """For the window: its settings, if it runs, why it stopped, its network state."""
+    cfg = config(vid)
+    base = folder(vid)
+    net = store.load(os.path.join(base, "state", "server-link", "network.json"), {})
+    return dict(cfg, id=vid, running=bool(running(vid)),
+                last=store.load(os.path.join(base, "last-stop.json"), {}),
+                network=(net.get("plan") or {}).get("network", {}).get("name"))
+
+
+
+def join(vid, code=None):
+    """Puts the VM into this computer's network, as its own machine. The admin's computer
+    knows the code; others type it."""
+    from ..node import peers, state
+    from .. import paths
+    net = state.network()
+    if not net:
+        raise RuntimeError("This computer isn't in a network yet.")
+    if state.is_admin(net):
+        code = code or net["code"]
+        port = store.load(os.path.join(paths.state(), "service.json"), {}).get("port") or protocol.PORT
+        host = ("127.0.0.1", int(port))
+    else:
+        if not code:
+            raise RuntimeError("Type the network's code (the admin has it).")
+        found = peers.targets(net["plan"]["admin"])
+        if not found:
+            raise RuntimeError("The network's admin computer can't be found. Is it switched on?")
+        host = found[0]
+    vm_state = os.path.join(folder(vid), "state", "server-link")
+    os.makedirs(vm_state, exist_ok=True)
+    if os.path.exists(peers.found_path()):
+        shutil.copy(peers.found_path(), os.path.join(vm_state, os.path.basename(peers.found_path())))
+    r = subprocess.run([sys.executable, _entry(), "join", code, "--host", f"{host[0]}:{host[1]}"],
+                       env=env_for(vid), capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip() or "Couldn't join.")
+    return r.stdout.strip()
