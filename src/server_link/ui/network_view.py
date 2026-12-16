@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, 
                              QPushButton, QVBoxLayout)
 
 from .. import protocol
-from ..node import admin
+from ..node import admin, state
 from .graph import Box, Canvas, Port, Wire
 
 NEW = "+new"
@@ -105,7 +105,9 @@ class NetworkView(Canvas):
         super().__init__(parent)
         self.plan, self.info, self.me = {}, {}, None
         self.connect.connect(self.made)
-        self.moved.connect(self.box_moved)
+        self.moved_many.connect(self.boxes_moved)
+        self.rewired.connect(self.rewire)
+        self.dropped.connect(self.dropped_wire)
         self.menu.connect(self.context)
         self.failed = None  # (set by the page: shows an error)
         self.show_vms = None  # (set by the page: goes to the Virtual machines tab)
@@ -113,7 +115,7 @@ class NetworkView(Canvas):
     def load(self, plan, info, me, is_admin):
         if (plan, info, is_admin) == (self.plan, self.info, self.editable):
             return
-        picked = self.picked_now()
+        picked = self.picked_all()
         self.plan, self.info, self.me, self.editable = plan, info, me, is_admin
         self.clear()
         members = plan.get("members", {})
@@ -135,6 +137,8 @@ class NetworkView(Canvas):
             info = self.info.get(did) or {}
             tags = [protocol.KINDS.get(m.get("kind"), "?")]
             if did == plan.get("admin"):
+                tags.append("admin (made it)")
+            elif did in state.admins(plan):
                 tags.append("admin")
             if did == me:
                 tags.append("this one")
@@ -220,12 +224,29 @@ class NetworkView(Canvas):
             return
         super().mouseDoubleClickEvent(event)
 
-    def box_moved(self, did, x, y):
-        if did == OPEN:
+    def boxes_moved(self, moves):
+        moves = [(d, x, y) for d, x, y in moves if d in self.plan.get("members", {})]
+        if self.editable and moves:
+            self.run(admin.move_many, moves)
+
+    def rewire(self, cid, dst, scene_pos, global_pos):
+        """A channel's arriving end was taken to another machine (or let go: not connected yet)."""
+        if not self.editable or cid not in self.plan.get("channels", {}):
             return
-        m = self.plan.get("members", {}).get(did)
-        if self.editable and m and (int(x), int(y)) != (m.get("x"), m.get("y")):
-            self.run(admin.move, did, x, y)
+        target = dst[0] if dst and dst[0] in self.plan["members"] else ""
+        ch = self.plan["channels"][cid]
+        if target and target == ch["a"]:
+            if self.failed:
+                self.failed("A channel goes between two different machines.")
+            return
+        self.run(admin.set_channel, cid, b=target)
+
+    def dropped_wire(self, wire, scene_pos, global_pos):
+        box, port, output = wire
+        if not self.editable:
+            return
+        if port == NEW and box in self.plan.get("members", {}):
+            self.new_channel(box, "")
 
     def context(self, kind, key, scene_pos, global_pos):
         if kind == "port":
@@ -239,8 +260,10 @@ class NetworkView(Canvas):
             return
         if not self.editable:
             return
-        if kind in ("delete:wire",):
-            self.run(admin.remove_channel, key)
+        if kind == "delete:many":
+            for t, k in key:
+                if t == "wire" and k in self.plan.get("channels", {}):
+                    self.run(admin.remove_channel, k)
             return
         if kind == "wire" and global_pos is not None:
             m = QMenu(self)

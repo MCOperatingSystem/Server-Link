@@ -117,6 +117,18 @@ def sign(ca_key, data):
     return base64.b64encode(ca_key.sign(canonical(data), ec.ECDSA(hashes.SHA256()))).decode()
 
 
+def load_public(pem):
+    return serialization.load_pem_public_key(pem.encode() if isinstance(pem, str) else pem)
+
+
+def verify_key(public_key, data, signature):
+    try:
+        public_key.verify(base64.b64decode(signature), canonical(data), ec.ECDSA(hashes.SHA256()))
+        return True
+    except (InvalidSignature, ValueError, TypeError):
+        return False
+
+
 def verify(ca_cert, data, signature):
     try:
         ca_cert.public_key().verify(base64.b64decode(signature), canonical(data), ec.ECDSA(hashes.SHA256()))

@@ -1,13 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A small node editor canvas (dark, like Audio Nodes): boxes with input dots on the left
-and output dots on the right, wires dragged from an output to an input. The network view
-and the inside view of a machine are both built on it."""
+"""A small node editor canvas, dark and controlled like Audio Nodes: boxes with input dots on
+the left and output dots on the right, wires dragged from an output to an input. The network
+view and the inside view of a machine are both built on it.
+
+Mouse: left-drag on empty space draws a selection box (Shift/Ctrl adds to the selection),
+click picks a box, Ctrl+click adds/removes it, dragging a box moves every picked box, drag
+from a dot makes a wire (dropped on a box's body: the input that fits; dropped on empty
+space: a menu of what can take it), grabbing a wire's input end moves it somewhere else,
+middle-drag pans, the wheel zooms around the mouse, right-click opens a menu (on empty
+space: add a node). Keys: Delete removes the picked ones, Ctrl+A picks all, Shift+A adds a
+node at the mouse, Ctrl+L tidies (Ctrl+Z undoes it), Ctrl+0 back to 100 %, Home shows all,
+Esc lets go of a wire."""
 
 import math
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPainterPathStroker, QPen
-from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView
+from PyQt6.QtGui import QBrush, QColor, QCursor, QFont, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView
 
 BG = QColor(30, 30, 30)
 GRID = QColor(42, 42, 42)
@@ -35,8 +44,8 @@ class Box(QGraphicsItem):
         self.canvas, self.key, self.title, self.subtitle = canvas, key, title, subtitle
         self.ports, self.width, self.color, self.footer = list(ports), width, color, footer
         self.online, self.locked = online, locked
+        self.movable = movable  # (the canvas moves boxes itself, all the picked ones together)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, movable)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
         self.setZValue(2)
 
@@ -110,10 +119,6 @@ class Box(QGraphicsItem):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
             self.canvas.relayout()
         return super().itemChange(change, value)
-
-    def mouseReleaseEvent(self, event):
-        super().mouseReleaseEvent(event)
-        self.canvas.moved.emit(self.key, self.pos().x(), self.pos().y())
 
 
 class Wire(QGraphicsPathItem):
@@ -195,13 +200,21 @@ class Wire(QGraphicsPathItem):
 
 
 class Canvas(QGraphicsView):
-    """picked(kind, key): "box", "wire" or "" was clicked. connect(src, dst): a wire was
-    dragged from (box, port) output to (box, port) input. moved(box, x, y). menu(kind, key,
-    scene point, global point): right click."""
+    """picked(kind, key): "box", "wire" or "" was clicked (the first picked one).
+    connect(src, dst): a wire was dragged from (box, port) output to (box, port) input; a port
+    of None means "dropped on the box's body". moved_many([(box, x, y)]): boxes were moved.
+    rewired(wire, dst or None, scene point, global point): a wire's input end was taken off
+    and dropped somewhere else (None: on empty space). dropped((box, port, output), scene
+    point, global point): a new wire was dropped on empty space. menu(kind, key, scene point,
+    global point): right click ("box", "wire", "port", "" for empty space); "delete:many" with
+    [(kind, key)] for the Delete key; "disconnect" with (box, port) for an input's wires."""
     picked = pyqtSignal(str, object)
     connect = pyqtSignal(object, object)
-    moved = pyqtSignal(object, float, float)
+    moved_many = pyqtSignal(object)
+    rewired = pyqtSignal(object, object, QPointF, object)
+    dropped = pyqtSignal(object, QPointF, object)
     menu = pyqtSignal(str, object, QPointF, object)
+    MIN_ZOOM, MAX_ZOOM = 0.2, 3.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -209,16 +222,25 @@ class Canvas(QGraphicsView):
         self.setScene(self.scene_)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setBackgroundBrush(BG)
-        self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.boxes, self.wires = {}, {}
         self.editable = False
-        self.dragging = None
+        self.dragging = None   # a wire being dragged: (box, port, output, temp item, grabbed wire)
+        self.moving = None     # boxes being moved: {box: start pos}, mouse start
+        self.band = None       # the selection box: (item, start, kept selection)
+        self.panning = None
         self.auto_fit = True
+        self.last_tidy = None
+        self.mouse = QPointF()
         self.scene_.selectionChanged.connect(self.selection)
 
+    # ------------------------------------------------------------------ building
     def clear(self):
         self.scene_.blockSignals(True)
+        self.dragging = self.moving = self.band = None
         self.scene_.clear()
         self.boxes, self.wires = {}, {}
         self.scene_.blockSignals(False)
@@ -238,13 +260,15 @@ class Canvas(QGraphicsView):
         """After adding everything: lay out wires, pick again, fit the first time."""
         self.relayout()
         if picked:
-            item = (self.boxes if picked[0] == "box" else self.wires).get(picked[1])
-            if item:
-                self.scene_.blockSignals(True)
-                item.setSelected(True)
-                self.scene_.blockSignals(False)
-        rect = self.scene_.itemsBoundingRect().adjusted(-300, -300, 300, 300)
-        self.setSceneRect(rect.united(QRectF(-400, -300, 1200, 800)))
+            many = picked if isinstance(picked, list) else [picked]
+            self.scene_.blockSignals(True)
+            for kind, key in many:
+                item = (self.boxes if kind == "box" else self.wires).get(key)
+                if item:
+                    item.setSelected(True)
+            self.scene_.blockSignals(False)
+        rect = self.scene_.itemsBoundingRect().adjusted(-2000, -2000, 2000, 2000)
+        self.setSceneRect(rect.united(QRectF(-2000, -2000, 4000, 4000)))
         if self.auto_fit:
             self.fit()
 
@@ -274,6 +298,7 @@ class Canvas(QGraphicsView):
         if self.auto_fit:
             self.fit()
 
+    # ------------------------------------------------------------------ what's picked
     def picked_now(self):
         for item in self.scene_.selectedItems():
             if isinstance(item, Box):
@@ -282,10 +307,24 @@ class Canvas(QGraphicsView):
                 return "wire", item.key
         return None
 
+    def picked_all(self):
+        return [("box" if isinstance(i, Box) else "wire", i.key) for i in self.scene_.selectedItems()
+                if isinstance(i, (Box, Wire))]
+
     def selection(self):
         sel = self.picked_now()
         self.picked.emit(*(sel or ("", None)))
 
+    def pick(self, items, add=False):
+        self.scene_.blockSignals(True)
+        if not add:
+            self.scene_.clearSelection()
+        for item in items:
+            item.setSelected(True)
+        self.scene_.blockSignals(False)
+        self.selection()
+
+    # ------------------------------------------------------------------ drawing
     def drawBackground(self, p, rect):
         super().drawBackground(p, rect)
         p.setPen(QPen(GRID, 1))
@@ -299,87 +338,315 @@ class Canvas(QGraphicsView):
             p.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
             y += step
 
+    # ------------------------------------------------------------------ finding things
     def port_under(self, scene_pos):
-        for box in self.boxes.values():
+        for box in sorted(self.boxes.values(), key=lambda b: -b.zValue()):
             hit = box.port_at(scene_pos)
             if hit:
                 return box, hit[0], hit[1]
         return None
 
+    def item_under(self, view_pos):
+        item = self.itemAt(view_pos)
+        while item is not None and not isinstance(item, (Box, Wire)):
+            item = item.parentItem()
+        return item
+
+    def box_under(self, view_pos, skip=None):
+        for item in self.items(view_pos):
+            while item is not None and not isinstance(item, Box):
+                item = item.parentItem()
+            if isinstance(item, Box) and item is not skip and item.key in self.boxes:
+                return item
+        return None
+
+    def wires_into(self, box, port):
+        return [w for w in self.wires.values() if w.dst == (box.key, port)]
+
+    # ------------------------------------------------------------------ mouse
+    def _start_wire(self, box, key, output, grabbed=None):
+        color = next((p.color for p in box.ports if p.key == key), TEXT)
+        temp = QGraphicsPathItem()
+        temp.setPen(QPen(color, 2.5, Qt.PenStyle.DashLine))
+        temp.setZValue(5)
+        self.scene_.addItem(temp)
+        if grabbed:
+            grabbed.hide()
+        self.dragging = (box, key, output, temp, grabbed)
+
+    def _draw_wire(self, to):
+        box, key, output, temp, _ = self.dragging
+        a, b = box.port_pos(key, output), to
+        if not output:
+            a, b = b, a
+        dx = max(60.0, abs(b.x() - a.x()) / 2)
+        path = QPainterPath(a)
+        path.cubicTo(a + QPointF(dx, 0), b - QPointF(dx, 0), b)
+        temp.setPath(path)
+
+    def _end_wire(self):
+        if not self.dragging:
+            return None
+        drag = self.dragging
+        self.dragging = None
+        if drag[3].scene() is self.scene_:
+            self.scene_.removeItem(drag[3])
+        if drag[4] is not None and drag[4].scene() is self.scene_:
+            drag[4].show()
+        return drag
+
     def mousePressEvent(self, event):
-        pos = self.mapToScene(event.position().toPoint())
-        hit = self.port_under(pos) if self.editable and event.button() == Qt.MouseButton.LeftButton else None
+        self.setFocus()
+        vpos = event.position().toPoint()
+        pos = self.mapToScene(vpos)
+        self.mouse = pos
+        mods = event.modifiers()
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        add = ctrl or bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self.panning = event.position()
+            self.auto_fit = False
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        if event.button() == Qt.MouseButton.RightButton:
+            return  # (the menu opens from contextMenuEvent)
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        hit = self.port_under(pos) if self.editable else None
         if hit:
             box, key, output = hit
-            color = next((p.color for p in box.ports if p.key == key), TEXT)
-            temp = QGraphicsPathItem()
-            temp.setPen(QPen(color, 2.5, Qt.PenStyle.DashLine))
-            temp.setZValue(5)
-            self.scene_.addItem(temp)
-            self.dragging = (box, key, output, temp)
+            port = next((p for p in box.ports if p.key == key), None)
+            into = self.wires_into(box, key) if not output and port else []
+            if into:  # grab the wire off this input and take it somewhere else
+                w = into[-1]
+                src_box = self.boxes.get(w.src[0])
+                if src_box:
+                    self._start_wire(src_box, w.src[1], True, grabbed=w)
+                    self._draw_wire(pos)
+                    return
+            self._start_wire(box, key, output)
+            self._draw_wire(pos)
             return
-        if event.button() == Qt.MouseButton.MiddleButton:
-            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-            self.auto_fit = False
-        super().mousePressEvent(event)
+        item = self.item_under(vpos)
+        if isinstance(item, Box):
+            if ctrl:
+                item.setSelected(not item.isSelected())
+                return
+            if not item.isSelected():
+                self.pick([item], add=add)
+            item.setZValue(3)
+            for other in self.boxes.values():
+                if other is not item:
+                    other.setZValue(2)
+            if self.editable:
+                moving = {b: b.pos() for b in self.boxes.values() if b.isSelected() and b.movable}
+                if moving:
+                    self.moving = (moving, pos)
+            return
+        if isinstance(item, Wire):
+            if ctrl:
+                item.setSelected(not item.isSelected())
+            elif not item.isSelected():
+                self.pick([item], add=add)
+            return
+        # empty space: a selection box
+        kept = [i for i in self.scene_.selectedItems()] if add else []
+        if not add:
+            self.pick([])
+        rect = QGraphicsRectItem(QRectF(pos, pos))
+        rect.setPen(QPen(PICKED, 1, Qt.PenStyle.DashLine))
+        rect.setBrush(QBrush(QColor(90, 160, 255, 40)))
+        rect.setZValue(10)
+        self.scene_.addItem(rect)
+        self.band = (rect, pos, kept)
 
     def mouseMoveEvent(self, event):
+        pos = self.mapToScene(event.position().toPoint())
+        self.mouse = pos
+        if self.panning is not None:
+            d = event.position() - self.panning
+            self.panning = event.position()
+            self.horizontalScrollBar().setValue(int(self.horizontalScrollBar().value() - d.x()))
+            self.verticalScrollBar().setValue(int(self.verticalScrollBar().value() - d.y()))
+            return
         if self.dragging:
-            box, key, output, temp = self.dragging
-            a = box.port_pos(key, output)
-            b = self.mapToScene(event.position().toPoint())
-            if not output:
-                a, b = b, a
-            dx = max(60.0, abs(b.x() - a.x()) / 2)
-            path = QPainterPath(a)
-            path.cubicTo(a + QPointF(dx, 0), b - QPointF(dx, 0), b)
-            temp.setPath(path)
+            self._draw_wire(pos)
+            return
+        if self.moving:
+            start_pos, start = self.moving
+            d = pos - start
+            for box, p in start_pos.items():
+                box.setPos(p + d)
+            return
+        if self.band:
+            rect, start, kept = self.band
+            r = QRectF(start, pos).normalized()
+            rect.setRect(r)
+            self.scene_.blockSignals(True)
+            for item in list(self.boxes.values()) + list(self.wires.values()):
+                hit = r.intersects(item.sceneBoundingRect()) if isinstance(item, Box) else False
+                item.setSelected(hit or item in kept)
+            self.scene_.blockSignals(False)
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        pos = self.mapToScene(event.position().toPoint())
+        if self.panning is not None and event.button() == Qt.MouseButton.MiddleButton:
+            self.panning = None
+            self.viewport().unsetCursor()
+            return
         if self.dragging:
-            box, key, output, temp = self.dragging
-            self.dragging = None
-            self.scene_.removeItem(temp)
-            hit = self.port_under(self.mapToScene(event.position().toPoint()))
+            box, key, output, _, grabbed = self._end_wire()
+            gpos = event.globalPosition().toPoint()
+            hit = self.port_under(pos)
+            if grabbed is not None:
+                if hit and hit[2] is False and (hit[0].key, hit[1]) == grabbed.dst:
+                    return  # (put back where it was)
+                if hit and not hit[2]:
+                    self.rewired.emit(grabbed.key, (hit[0].key, hit[1]), pos, gpos)
+                else:
+                    target = self.box_under(event.position().toPoint(), skip=box)
+                    self.rewired.emit(grabbed.key, (target.key, None) if target else None, pos, gpos)
+                return
             if hit and hit[0] is box and hit[1] == key:  # (a click on a dot, no drag)
-                self.menu.emit("port", (box.key, key), self.mapToScene(event.position().toPoint()),
-                               event.globalPosition().toPoint())
+                self.menu.emit("port", (box.key, key), pos, gpos)
                 return
             if hit and hit[0] is not box and hit[2] != output:
                 src = (box.key, key) if output else (hit[0].key, hit[1])
                 dst = (hit[0].key, hit[1]) if output else (box.key, key)
                 self.connect.emit(src, dst)
+                return
+            target = self.box_under(event.position().toPoint(), skip=box)
+            if target is not None:  # dropped on a box's body: the input (or output) that fits
+                src = (box.key, key) if output else (target.key, None)
+                dst = (target.key, None) if output else (box.key, key)
+                self.connect.emit(src, dst)
             elif not hit:
-                # dropped on a box's body: the box itself (the network view makes a new channel)
-                item = self.itemAt(event.position().toPoint())
-                while item is not None and not isinstance(item, Box):
-                    item = item.parentItem()
-                if isinstance(item, Box) and item is not box:
-                    src = (box.key, key) if output else (item.key, None)
-                    dst = (item.key, None) if output else (box.key, key)
-                    self.connect.emit(src, dst)
+                self.dropped.emit((box.key, key, output), pos, gpos)
+            return
+        if self.moving:
+            start_pos, start = self.moving
+            self.moving = None
+            done = [(b.key, b.pos().x(), b.pos().y()) for b, p in start_pos.items() if b.pos() != p]
+            if done:
+                self.last_tidy = None
+                self.emit_moves(done)
+            return
+        if self.band:
+            rect, _, _ = self.band
+            self.band = None
+            self.scene_.removeItem(rect)
+            self.selection()
             return
         super().mouseReleaseEvent(event)
-        self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
+
+    def emit_moves(self, moves):
+        self.moved_many.emit(moves)
 
     def wheelEvent(self, event):
         self.auto_fit = False
-        factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+        steps = event.angleDelta().y() / 120.0
+        if not steps:
+            return
+        factor = 1.12 ** steps
+        now = self.transform().m11()
+        factor = max(self.MIN_ZOOM / now, min(self.MAX_ZOOM / now, factor))
+        before = self.mapToScene(event.position().toPoint())
         self.scale(factor, factor)
+        after = self.mapToScene(event.position().toPoint())
+        d = after - before
+        self.translate(d.x(), d.y())
 
     def contextMenuEvent(self, event):
-        item = self.itemAt(event.pos())
-        while item is not None and not isinstance(item, (Box, Wire)):
-            item = item.parentItem()
+        if self.dragging:
+            return
+        pos = self.mapToScene(event.pos())
+        hit = self.port_under(pos) if self.editable else None
+        if hit and not hit[2] and self.wires_into(hit[0], hit[1]):
+            self.menu.emit("disconnect", (hit[0].key, hit[1]), pos, event.globalPos())
+            return
+        item = self.item_under(event.pos())
+        if item is not None and not item.isSelected():
+            self.pick([item])
         kind = "box" if isinstance(item, Box) else "wire" if isinstance(item, Wire) else ""
-        self.menu.emit(kind, item.key if item else None, self.mapToScene(event.pos()), event.globalPos())
+        self.menu.emit(kind, item.key if item else None, pos, event.globalPos())
 
+    # ------------------------------------------------------------------ keys
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.editable:
-            sel = self.picked_now()
-            if sel:
-                self.menu.emit("delete:" + sel[0], sel[1], QPointF(), None)
-                return
+        key, mods = event.key(), event.modifiers()
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        if key == Qt.Key.Key_Escape and self.dragging:
+            self._end_wire()
+            return
+        if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.editable:
+            picked = self.picked_all()
+            if picked:
+                self.menu.emit("delete:many", picked, QPointF(), None)
+            return
+        if ctrl and key == Qt.Key.Key_A:
+            self.pick(list(self.boxes.values()))
+            return
+        if shift and key == Qt.Key.Key_A and self.editable:
+            self.menu.emit("", None, self.mouse, QCursor.pos())
+            return
+        if ctrl and key == Qt.Key.Key_L and self.editable:
+            self.tidy()
+            return
+        if ctrl and key == Qt.Key.Key_Z and self.last_tidy:
+            self.undo_tidy()
+            return
+        if ctrl and key == Qt.Key.Key_0:
+            center = self.mapToScene(self.viewport().rect().center())
+            self.resetTransform()
+            self.centerOn(center)
+            self.auto_fit = False
+            return
+        if key == Qt.Key.Key_Home:
+            self.auto_fit = True
+            self.fit()
+            return
         super().keyPressEvent(event)
+
+    # ------------------------------------------------------------------ tidy
+    def tidy(self):
+        """Columns by how far along the wires a box is; the picked boxes only, if more than one."""
+        picked = [b for b in self.boxes.values() if b.isSelected() and b.movable]
+        boxes = picked if len(picked) > 1 else [b for b in self.boxes.values() if b.movable]
+        if not boxes:
+            return
+        keys = {b.key for b in boxes}
+        edges = [(w.src[0], w.dst[0]) for w in self.wires.values()
+                 if w.src[0] in keys and w.dst[0] in keys and w.src[0] != w.dst[0]]
+        depth = {k: 0 for k in keys}
+        for _ in range(len(keys)):
+            changed = False
+            for a, b in edges:
+                if depth[b] < depth[a] + 1 and depth[a] + 1 < len(keys):
+                    depth[b] = depth[a] + 1
+                    changed = True
+            if not changed:
+                break
+        left = min(b.pos().x() for b in boxes)
+        top = min(b.pos().y() for b in boxes)
+        cols = {}
+        for b in sorted(boxes, key=lambda b: (b.pos().y(), b.pos().x())):
+            cols.setdefault(depth[b.key], []).append(b)
+        width = max(b.width for b in boxes) + 120
+        self.last_tidy = {b.key: (b.pos().x(), b.pos().y()) for b in boxes}
+        moves = []
+        for c, col in cols.items():
+            y = top
+            for b in col:
+                moves.append((b.key, left + c * width, y))
+                b.setPos(left + c * width, y)
+                y += b.height() + 40
+        self.emit_moves(moves)
+
+    def undo_tidy(self):
+        back, self.last_tidy = self.last_tidy, None
+        moves = [(k, x, y) for k, (x, y) in back.items() if k in self.boxes]
+        for k, x, y in moves:
+            self.boxes[k].setPos(x, y)
+        self.emit_moves(moves)

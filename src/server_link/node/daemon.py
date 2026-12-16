@@ -63,7 +63,7 @@ class Node:
         me = plan.get("members", {}).get(ident["device"], {})
         return {"name": me.get("name") or state.nice_hostname(), "kind": state.kind(),
                 "net": plan.get("network", {}).get("id", ""), "netname": plan.get("network", {}).get("name", ""),
-                "admin": "1" if state.is_admin(net) else "", "v": paths.version()}
+                "admin": "1" if state.has_code(net) else "", "v": paths.version()}
 
 
 def _send_json(h, code, data):
@@ -127,11 +127,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/net/leave" and method == "POST":
                 _drain(self)
                 if not state.is_admin(net):
-                    return self.error(403, "Only the network's admin can take a machine out.")
+                    return self.error(403, "Only the network's admins can take a machine out.")
                 remove_member(net, who)
                 return _send_json(self, 200, {"ok": True})
+            if path == "/net/keys" and method == "POST":
+                _drain(self)
+                if who not in state.admins(net["plan"]) or not state.is_admin(net):
+                    return self.error(403, "Only the network's admins get its keys.")
+                return _send_json(self, 200, {"ca_key": net["ca_key"], "code": net.get("code"),
+                                              "code_n": net.get("code_n", 0)})
+            if path == "/net/key" and method == "POST":
+                data = self.read_json()
+                if not state.is_admin(net):
+                    return self.error(403, "Only the network's admins add keys.")
+                try:
+                    pub = crypto.load_public(str(data.get("key") or ""))
+                except ValueError:
+                    return self.error(400, "That isn't a key.")
+                if crypto.device_id(pub) != who:
+                    return self.error(403, "That key isn't this machine's.")
+                if not net["plan"]["members"][who].get("key"):
+                    plan = json.loads(json.dumps(net["plan"]))
+                    plan["members"][who]["key"] = str(data["key"])
+                    state.sign_plan(net, plan)
+                return _send_json(self, 200, {"ok": True})
             if path == "/net/setup" and method == "GET":
-                if not state.is_admin(net) and who != net["plan"].get("admin"):
+                if not state.is_admin(net) and who not in state.admins(net["plan"]):
                     return self.error(403, "Only the network's admin may look at this machine's setup.")
                 return _send_json(self, 200, state.describe_setup())
             if path.startswith("/chan/") and method == "POST":
@@ -151,6 +172,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         net = state.network()
         if not state.is_admin(net):
             return self.error(409, "This machine isn't a network's admin.")
+        if not state.has_code(net):
+            return self.error(409, "This admin doesn't have the newest network code yet. Try again in a minute.")
         now = time.time()
         fails = [t for t in self.node.join_fails if now - t < protocol.LOCK_MINUTES * 60]
         self.node.join_fails = fails
@@ -173,7 +196,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         old = plan["members"].get(did, {})
         n = len(plan["members"])
         plan["members"][did] = {"name": str(data.get("name") or "A computer")[:60], "kind": kind,
-                                "x": old.get("x", 420 * (n % 3)), "y": old.get("y", 280 * (n // 3))}
+                                "x": old.get("x", 420 * (n % 3)), "y": old.get("y", 280 * (n // 3)), "key": pub}
         net = state.sign_plan(net, plan)
         cert_text = crypto.cert_pem(cert)
         return _send_json(self, 200, {"ca": net["ca"], "cert": cert_text, "plan": net["plan"],
@@ -214,6 +237,7 @@ def _drain(h):
 def describe(net):
     """This machine as the others see it."""
     return {"device": state.identity()["device"], "version": net["plan"].get("version", 0),
+            "order": list(state.plan_order(net["plan"], net.get("signature", ""))),
             "app_version": paths.version(), "kind": state.kind(), "suggestion": state.suggestion_state(net),
             "auto_accept": state.settings()["auto_accept"]}
 
@@ -264,6 +288,43 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 # ---------------------------------------------------------------------- keeping the plan the same everywhere
 
+def keep_keys():
+    """Admins have the network's keys and the newest code; every member's key is in the plan."""
+    net = state.network()
+    if not net:
+        return
+    plan, me = net["plan"], state.identity()["device"]
+    ident = state.identity()
+    if not (plan["members"].get(me) or {}).get("key"):
+        pub = crypto.public_pem(crypto.load_key(ident["key"]))
+        if state.is_admin(net):
+            p = json.loads(json.dumps(plan))
+            p["members"][me]["key"] = pub
+            state.sign_plan(net, p)
+            return
+        for did in state.admins(plan):
+            try:
+                peers.call(did, "POST", "/net/key", {"key": pub}, timeout=6)
+                break
+            except peers.PeerError:
+                continue
+    want_keys = me in state.admins(plan) and (not net.get("ca_key") or
+                                               int(net.get("code_n", 0)) < int(plan.get("code_n", 0)))
+    if want_keys:
+        for did in state.admins(plan):
+            if did == me:
+                continue
+            try:
+                got = peers.call(did, "POST", "/net/keys", {}, timeout=6)
+            except peers.PeerError:
+                continue
+            if int(got.get("code_n", 0)) >= int(plan.get("code_n", 0)) and got.get("ca_key"):
+                cur = state.network()
+                cur.update(ca_key=got["ca_key"], code=got.get("code"), code_n=int(got.get("code_n", 0)))
+                state.save_network(cur)
+                return
+
+
 def sync_plans():
     """Asks every member it can find for its plan version; takes a newer one, passes its own
     newer one on. The admin's changes reach everyone this way, even via other members."""
@@ -275,8 +336,10 @@ def sync_plans():
         if did == me or did not in peers.found(max_age=600):
             continue
         try:
-            theirs = peers.call(did, "GET", "/net/state", timeout=8).get("version", 0)
-            mine = state.network()["plan"]["version"] if state.network() else 0
+            got = peers.call(did, "GET", "/net/state", timeout=8)
+            theirs = tuple(got.get("order") or (got.get("version", 0), ""))
+            cur = state.network()
+            mine = state.plan_order(cur["plan"], cur.get("signature", "")) if cur else (0, "")
             if theirs > mine:
                 data = peers.call(did, "GET", "/net/plan", timeout=8)
                 state.adopt(data.get("plan") or {}, data.get("signature") or "")
@@ -412,6 +475,7 @@ def main(host="0.0.0.0", announce=None):
                 vms.sync()
                 if n % 5 == 0:
                     sync_plans()
+                    keep_keys()
                     if announcer:
                         announcer.update(node.props())
             except Exception as e:  # noqa: BLE001

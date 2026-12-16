@@ -18,7 +18,7 @@ def _net():
     if not net:
         raise AdminError("This computer isn't in a network.")
     if not state.is_admin(net):
-        raise AdminError("Only the network's admin can change that.")
+        raise AdminError("Only the network's admins can change that.")
     return net
 
 
@@ -124,6 +124,15 @@ def move(device, x, y):
     _change(fn)
 
 
+def move_many(moves):
+    """[(device, x, y)]: boxes moved in the network view, in one change."""
+    def fn(plan):
+        for device, x, y in moves:
+            if device in plan["members"]:
+                plan["members"][device]["x"], plan["members"][device]["y"] = int(x), int(y)
+    _change(fn)
+
+
 def rename(device, name):
     name = (name or "").strip()[:60]
     if not name:
@@ -142,19 +151,94 @@ def rename_network(name):
 
 
 def remove(device):
+    net = _net()
     if device == state.identity()["device"]:
-        raise AdminError("The admin can't remove their own computer. Delete the network instead.")
+        if state.is_creator(net):
+            raise AdminError("The computer that made the network can't remove itself. Delete the network instead.")
+        raise AdminError("To take this computer out, choose \"Leave the network\".")
+    if device in state.admins(net["plan"]) and not state.is_creator(net):
+        raise AdminError("Only the computer that made the network can take an admin out.")
+    if device in state.admins(net["plan"]):
+        set_admin(device, False)  # (so they aren't an admin again if they come back)
+        net = state.network()
     from .daemon import remove_member
-    remove_member(_net(), device)
+    remove_member(net, device)
 
 
 def new_code():
+    """A new network code (the other admins pick it up by themselves)."""
     net = _net()
-    net["code"] = protocol.new_code()
+    code = protocol.new_code()
+    n = int(net["plan"].get("code_n", 0)) + 1
+    net = state.sign_plan(net, dict(net["plan"], code_n=n))
+    net["code"], net["code_n"] = code, n
     state.save_network(net)
-    return net["code"]
+    return code
+
+
+def set_admin(device, on):
+    """(only the network's creator) Makes a machine an admin too, or not any more."""
+    net = _net()
+    if not state.is_creator(net):
+        raise AdminError("Only the computer that made the network can choose its admins.")
+    plan = net["plan"]
+    if device == plan["admin"]:
+        raise AdminError("The computer that made the network is always its admin.")
+    m = plan["members"].get(device)
+    if not m:
+        raise AdminError("That machine isn't in the network.")
+    if on and not m.get("key"):
+        raise AdminError(f"{m.get('name', 'That machine')} needs to be switched on once with a newer "
+                         "Server Link first. Try again in a minute.")
+    cur = set(state.admins(plan)) - {plan["admin"]}
+    want = cur | {device} if on else cur - {device}
+    if want == cur:
+        return
+    grant = state.make_grant(net, want)
+    me = state.identity()
+
+    def fn(p):
+        p.update(admins_grant=grant)
+        from .. import crypto
+        p["members"][p["admin"]].setdefault("key", crypto.public_pem(crypto.load_key(me["key"])))
+    _change(fn)
+    if not on:
+        new_code()  # (the old code goes with the admin who knew it)
 
 
 def delete_network():
-    """Everyone leaves (the signed "deleted" plan reaches the others)."""
+    """Everyone leaves (the signed "deleted" plan reaches the others). Only its creator."""
+    if not state.is_creator(_net()):
+        raise AdminError("Only the computer that made the network can delete it.")
     _change(lambda plan: plan.update(deleted=True, channels={}, suggestions={}))
+
+
+def leave_network():
+    """This computer leaves (not the network's creator: theirs is "delete"). An admin hears about
+    it; if no admin answers and this computer is an admin itself, it signs its own leaving."""
+    net = state.network()
+    if not net:
+        return
+    if state.is_creator(net):
+        raise AdminError("The computer that made the network can't leave it. Delete the network instead.")
+    from . import peers
+    me = state.identity()["device"]
+    told = False
+    for did in state.admins(net["plan"]):
+        if did == me:
+            continue
+        try:
+            peers.call(did, "POST", "/net/leave", timeout=6)
+            told = True
+            break
+        except peers.PeerError:
+            continue
+    if not told and state.is_admin(net):
+        from .daemon import remove_member
+        net = remove_member(net, me) or state.network()
+        for did in net["plan"]["members"]:
+            try:
+                peers.call(did, "POST", "/net/plan", {"plan": net["plan"], "signature": net["signature"]}, timeout=5)
+            except peers.PeerError:
+                continue
+    state.leave()

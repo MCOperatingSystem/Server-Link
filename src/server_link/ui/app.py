@@ -286,7 +286,8 @@ class Side(QWidget):
         info = self.page.info.get(did) or {}
         self.lay.addWidget(label(f"<b style='font-size:13pt'>{html(m['name'])}</b>"))
         kind = protocol.KINDS.get(m.get("kind"), "?")
-        self.lay.addWidget(label(f"{kind}{' · admin' if did == plan['admin'] else ''} · "
+        role = " · admin (made the network)" if did == plan["admin"] else " · admin" if did in state.admins(plan) else ""
+        self.lay.addWidget(label(f"{kind}{role} · "
                                  f"{'online' if info.get('online') else 'can’t be reached'}", "muted"))
         mine = state.channels_for(plan, did)
         self.lay.addWidget(label(f"On {len(mine)} channel{'s' if len(mine) != 1 else ''}."))
@@ -318,7 +319,14 @@ class Side(QWidget):
                     rd.setToolTip("See its screen and use it with your mouse and keyboard (on the home network).")
                     rd.clicked.connect(lambda: self.page.change(remote.start, did))
                     self.lay.addWidget(rd)
-            if did != self.page.me:
+            if state.is_creator() and did != plan["admin"]:
+                is_adm = did in state.admins(plan)
+                adm = QPushButton("Not an admin any more" if is_adm else "Make it an admin too")
+                adm.setToolTip("Admins can change the network: channels, suggestions, names, the code. "
+                               "Only this computer (it made the network) chooses who is an admin.")
+                adm.clicked.connect(lambda: self.page.change(admin.set_admin, did, not is_adm))
+                self.lay.addWidget(adm)
+            if did != self.page.me and (state.is_creator() or did not in state.admins(plan)):
                 remove = QPushButton("Take it out of the network")
                 remove.clicked.connect(lambda: self.remove(did, m["name"]))
                 self.lay.addWidget(remove)
@@ -735,8 +743,9 @@ class NetworkPage(QWidget):
             self.stamp = stamp
             self.plan, self.admin = net["plan"], state.is_admin(net)
             self.title.setText(html(self.plan["network"]["name"]))
-            self.code.setText(f"Network code: <b style='font-family:monospace;font-size:13pt'>"
-                              f"{protocol.format_code(net['code'])}</b>" if self.admin else "")
+            self.code.setText((f"Network code: <b style='font-family:monospace;font-size:13pt'>"
+                               f"{protocol.format_code(net['code'])}</b>" if net.get("code") else
+                               "Network code: <i>getting it from the other admins…</i>") if self.admin else "")
             self.build_menu()
             self.view.load(self.plan, self.info, self.me, self.admin)
             self.side.show_pick(*(self.view.picked_now() or ("", None)))
@@ -768,6 +777,7 @@ class NetworkPage(QWidget):
             self.menu.addAction("New network code", self.new_code)
             self.menu.addAction("Rename the network…", self.rename)
             self.menu.addSeparator()
+        if state.is_creator():
             self.menu.addAction("Delete the network", self.leave)
         else:
             self.menu.addAction("Leave the network", self.leave)
@@ -788,23 +798,22 @@ class NetworkPage(QWidget):
             self.change(admin.rename_network, name)
 
     def leave(self):
-        if self.admin:
+        creator = state.is_creator()
+        if creator:
             q = "Delete the network? Every machine leaves it, and all channels are gone."
         else:
             q = "Leave the network? To come back you need its code again."
         if QMessageBox.question(self, APP_NAME, q) != QMessageBox.StandardButton.Yes:
             return
-        if self.admin:
+        if creator:
             self.change(admin.delete_network)
             return
 
         def work():
-            net = state.network()
             try:
-                peers.call(net["plan"]["admin"], "POST", "/net/leave", timeout=6)
-            except peers.PeerError:
-                pass
-            state.leave()
+                admin.leave_network()
+            except (admin.AdminError, OSError):
+                state.leave()
         background(work, lambda *_: self.window.show_welcome())
 
 
