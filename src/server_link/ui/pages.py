@@ -1,0 +1,200 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The NAS and Settings tabs of the network window."""
+
+import os
+
+from PyQt6.QtCore import QUrl
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import QCheckBox, QFileDialog, QHBoxLayout, QPushButton, QWidget
+
+from .. import paths, protocol
+from ..node import messenger, nas, state
+from . import system
+
+
+def _set(box, on):
+    if box.isChecked() != bool(on):
+        box.blockSignals(True)
+        box.setChecked(bool(on))
+        box.blockSignals(False)
+
+
+class NasPage(QWidget):
+    """One shared folder, the same on every computer that takes part (RAID 1 style)."""
+
+    def __init__(self, page):
+        super().__init__()
+        from .app import card, label, scroll_page
+        self.page = page
+        outer, lay = scroll_page()
+        top = QHBoxLayout(self)
+        top.setContentsMargins(0, 0, 0, 0)
+        top.addWidget(outer)
+        lay.addWidget(label("<b style='font-size:14pt'>NAS</b>"))
+        lay.addWidget(label("A shared folder that's the same on every computer that takes part: put a file in it on "
+                            "one, and it's on all of them. If a computer breaks, the others still have everything. "
+                            "Files deleted on one go to the <i>.server-link-deleted</i> folder on the others for "
+                            "30 days.", "muted"))
+        self.net_state = label("")
+        lay.addWidget(self.net_state)
+        self.net_button = QPushButton("")
+        self.net_button.clicked.connect(self.toggle_network)
+        row = QHBoxLayout()
+        row.addWidget(self.net_button)
+        row.addStretch()
+        lay.addLayout(row)
+        frame, c = card("This computer")
+        self.here = QCheckBox("Take part: keep the shared folder on this computer")
+        self.here.toggled.connect(self.toggle_here)
+        c.addWidget(self.here)
+        self.where = label("", "muted")
+        c.addWidget(self.where)
+        row = QHBoxLayout()
+        self.change_button = QPushButton("Change folder…")
+        self.change_button.clicked.connect(self.change_folder)
+        row.addWidget(self.change_button)
+        self.open_button = QPushButton("Open the folder")
+        self.open_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(nas.folder())))
+        row.addWidget(self.open_button)
+        row.addStretch()
+        c.addLayout(row)
+        lay.addWidget(frame)
+        frame, c = card("Computers in the NAS")
+        self.who = label("")
+        c.addWidget(self.who)
+        lay.addWidget(frame)
+        lay.addStretch()
+
+    def refresh(self):
+        net = state.network()
+        if not net:
+            return
+        plan, is_admin = net["plan"], state.is_admin(net)
+        on = nas.on_for_network(plan)
+        self.net_state.setText("The NAS is on in this network: every computer can take part." if on else
+                               "The NAS is off in this network." + ("" if is_admin else " The network's admin turns it on."))
+        self.net_button.setVisible(is_admin)
+        self.net_button.setText("Turn the NAS off for everyone" if on else "Turn the NAS on for everyone")
+        _set(self.here, nas.here_on())
+        self.here.setEnabled(on)
+        self.where.setText(f"Folder: {nas.folder()}")
+        self.open_button.setEnabled(nas.here_on() and os.path.isdir(nas.folder()))
+        me = state.identity()["device"]
+        parts = nas.taking_part()
+        lines = []
+        for d, m in sorted(plan.get("members", {}).items(), key=lambda kv: kv[1].get("name", "").lower()):
+            if m.get("kind") == "phone":
+                continue
+            yes = nas.here_on() if d == me else parts.get(d)
+            from .app import html
+            name = html(m.get("name", "?")) + (" (this computer)" if d == me else "")
+            lines.append(f"{'✔' if yes else '—'} {name}: " + ("takes part" if yes else
+                                                               "not taking part" if yes is False else "not heard from yet"))
+        self.who.setText("<br>".join(lines) + "<br><span style='color:#888'>Each computer's person decides on that "
+                         "computer, in this tab. Phones aren't part of the NAS.</span>")
+
+    def toggle_network(self):
+        self.page.change(nas.set_for_network, not nas.on_for_network())
+
+    def toggle_here(self, on):
+        try:
+            nas.set_here(on)
+        except OSError as e:
+            self.page.status.setText(f"The NAS folder can't be made there: {e}")
+        self.refresh()
+
+    def change_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "The NAS folder on this computer", nas.folder())
+        if path:
+            nas.set_here(nas.here_on(), path)
+            self.refresh()
+
+
+class SettingsPage(QWidget):
+    def __init__(self, page):
+        super().__init__()
+        from .app import card, label, scroll_page
+        self.page = page
+        outer, lay = scroll_page()
+        top = QHBoxLayout(self)
+        top.setContentsMargins(0, 0, 0, 0)
+        top.addWidget(outer)
+        lay.addWidget(label("<b style='font-size:14pt'>Settings</b>"))
+        frame, c = card("This computer")
+        self.name = label("")
+        c.addWidget(self.name)
+        self.auto = QCheckBox("Take the admin's suggestions by themselves (you can still change everything after)")
+        self.auto.toggled.connect(lambda on: state.save_settings({"auto_accept": on}))
+        c.addWidget(self.auto)
+        self.messenger_here = QCheckBox("MCOS Messenger on this computer")
+        self.messenger_here.toggled.connect(lambda on: (messenger.set_here(on), self.refresh()))
+        c.addWidget(self.messenger_here)
+        self.ai = QCheckBox("Answer Messenger messages here with AI (this computer becomes an AI contact)")
+        self.ai.toggled.connect(lambda on: self.safe(messenger.set_ai, on))
+        c.addWidget(self.ai)
+        self.firewall = QPushButton("Let Server Link through the firewall")
+        self.firewall.clicked.connect(system.open_firewall)
+        c.addWidget(self.firewall)
+        lay.addWidget(frame)
+        frame, c = card("The network")
+        self.net = label("")
+        c.addWidget(self.net)
+        self.admin_box = QWidget()
+        a = QHBoxLayout(self.admin_box)
+        a.setContentsMargins(0, 0, 0, 0)
+        for text, fn in (("Rename the network…", page.rename), ("New network code", page.new_code)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            a.addWidget(b)
+        a.addStretch()
+        c.addWidget(self.admin_box)
+        self.messenger_all = QCheckBox("MCOS Messenger for everyone (chats between all machines)")
+        self.messenger_all.toggled.connect(lambda on: page.change(messenger.set_for_network, on))
+        c.addWidget(self.messenger_all)
+        self.nas_all = QCheckBox("NAS for everyone (each computer then chooses to take part in the NAS tab)")
+        self.nas_all.toggled.connect(lambda on: page.change(nas.set_for_network, on))
+        c.addWidget(self.nas_all)
+        self.leave = QPushButton("")
+        self.leave.clicked.connect(page.leave)
+        row = QHBoxLayout()
+        row.addWidget(self.leave)
+        row.addStretch()
+        c.addLayout(row)
+        lay.addWidget(frame)
+        self.version = label(f"Server Link {paths.version()}: text, files, live video and live audio between "
+                             "the machines at home, end-to-end encrypted.", "muted")
+        lay.addWidget(self.version)
+        lay.addStretch()
+
+    def safe(self, fn, *args):
+        try:
+            fn(*args)
+        except Exception as e:  # noqa: BLE001 - shown
+            self.page.status.setText(str(e))
+        self.refresh()
+
+    def refresh(self):
+        net = state.network()
+        if not net:
+            return
+        plan, is_admin = net["plan"], state.is_admin(net)
+        me = plan.get("members", {}).get(state.identity()["device"], {})
+        from .app import html
+        self.name.setText(f"In the network this computer is called <b>{html(me.get('name', '?'))}</b>"
+                          + ("." if is_admin else " (the admin can rename it)."))
+        settings = state.settings()
+        _set(self.auto, settings["auto_accept"])
+        self.auto.setVisible(state.kind() != "server")
+        _set(self.messenger_here, messenger.here_on())
+        self.messenger_here.setEnabled(messenger.on_for_network(plan))
+        _set(self.ai, messenger.ai_settings().get("ai") == "1")
+        self.ai.setVisible(messenger.on_for_network(plan) and messenger.here_on())
+        self.firewall.setVisible(system.firewall_blocks())
+        code = protocol.format_code(net["code"]) if is_admin and net.get("code") else ""
+        self.net.setText(f"<b>{html(plan['network']['name'])}</b>" + (f": code <b>{code}</b>" if code else "")
+                         + ("" if is_admin else "<br>The network's admin changes these."))
+        self.admin_box.setVisible(is_admin)
+        for box, on in ((self.messenger_all, messenger.on_for_network(plan)), (self.nas_all, nas.on_for_network(plan))):
+            _set(box, on)
+            box.setEnabled(is_admin)
+        self.leave.setText("Delete the network…" if state.is_creator(net) else "Leave the network…")

@@ -28,7 +28,7 @@ import socket
 from .. import crypto, paths, protocol, store
 from . import setup as setups
 
-DEFAULT_SETTINGS = {"auto_accept": True, "messenger": True}
+DEFAULT_SETTINGS = {"auto_accept": True, "messenger": True, "nas": False, "nas_folder": ""}
 
 
 def _p(name):
@@ -201,7 +201,8 @@ def create(name):
     ident = identity()
     ca_key, ca_cert = crypto.new_ca(name)
     did, cert = crypto.issue(ca_key, ca_cert, crypto.public_pem(crypto.load_key(ident["key"])))
-    plan = {"network": {"id": secrets.token_hex(8), "name": name[:60]}, "version": 1, "admin": did,
+    # (MCOS Messenger is on from the start: chats between everyone who joins)
+    plan = {"network": {"id": secrets.token_hex(8), "name": name[:60], "messenger": True}, "version": 1, "admin": did,
             "deleted": False, "members": {did: {"name": nice_hostname(), "kind": kind(), "x": 0, "y": 0,
                                                 "key": crypto.public_pem(crypto.load_key(ident["key"]))}},
             "channels": {}, "suggestions": {}}

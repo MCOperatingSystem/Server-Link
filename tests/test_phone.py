@@ -24,7 +24,8 @@ JAR = os.environ.get("SERVER_LINK_PHONE_JAR") or os.path.join(ROOT, "android", "
 
 
 class Phone:
-    def __init__(self, name="Phone"):
+    def __init__(self, name="Phone", jar=None):
+        self.jar = jar or JAR
         self.dir = os.path.join(TMP, "phone-" + name.lower())
         os.makedirs(self.dir, exist_ok=True)
         self.name, self.port, self.proc = name, free_port(), None
@@ -32,12 +33,12 @@ class Phone:
         self.seen = []
 
     def join(self, code, admin):
-        r = subprocess.run(["java", "-jar", JAR, self.dir, "join", code, f"127.0.0.1:{admin.port}", self.name],
+        r = subprocess.run(["java", "-jar", self.jar, self.dir, "join", code, f"127.0.0.1:{admin.port}", self.name],
                            capture_output=True, text=True, timeout=60)
         return json.loads(r.stdout.strip().splitlines()[-1])
 
     def run(self):
-        self.proc = subprocess.Popen(["java", "-jar", JAR, self.dir, "run", str(self.port)], stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen(["java", "-jar", self.jar, self.dir, "run", str(self.port)], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
         threading.Thread(target=self._read, daemon=True).start()
         ev = self.next(lambda e: e.get("event") == "listening", 30)

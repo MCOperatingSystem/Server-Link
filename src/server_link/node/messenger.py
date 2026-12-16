@@ -25,7 +25,7 @@ TEXT, FILES = "Messenger", "Messenger files"
 
 def on_for_network(plan=None):
     plan = plan if plan is not None else ((state.network() or {}).get("plan") or {})
-    return bool(plan.get("network", {}).get("messenger"))
+    return plan.get("network", {}).get("messenger", True) is not False  # (on unless the admin turned it off)
 
 
 def here_on():
@@ -68,11 +68,15 @@ def admin_sync():
     net = state.network()
     if not net or not state.is_admin(net):
         return False
+    import secrets
+    from . import admin
+    if "messenger" not in net["plan"].get("network", {}):
+        # (older versions read a plan without it as "off": written once, so every version agrees)
+        admin._change(lambda plan: plan.setdefault("network", {}).setdefault("messenger", True), catch=False)
+        net = state.network()
     add, remove = wanted_changes(net["plan"])
     if not add and not remove:
         return False
-    import secrets
-    from . import admin
 
     def fn(plan):
         for cid in remove:

@@ -100,6 +100,12 @@ class AdminActivity : Activity() {
             setOnCheckedChangeListener { _, on -> change { node.setMessenger(on) } }
         })
 
+        body.add(CheckBox(this).apply {
+            text = "NAS for everyone (a shared folder each computer can take part in, set on that computer)"
+            isChecked = node.nasOn(plan)
+            setOnCheckedChangeListener { _, on -> change { node.setNas(on) } }
+        })
+
         body.add(text("Machines", 18f, bold = true))
         for ((d, v) in members.entries.sortedBy { it.value.asMap()["name"].asStr().lowercase() }) {
             val m = v.asMap()
@@ -125,8 +131,8 @@ class AdminActivity : Activity() {
 
         body.add(text("Channels", 18f, bold = true))
         body.add(button("New channel…") { newChannel(members) })
-        val chans = plan["channels"].asMap().filter { !it.value.asMap()["messenger"].asBool() }
-        if (chans.isEmpty()) body.add(text("No channels yet (Messenger's own aren't listed).", muted = true))
+        val chans = plan["channels"].asMap().filter { !it.value.asMap()["messenger"].asBool() && !it.value.asMap()["nas"].asBool() }
+        if (chans.isEmpty()) body.add(text("No channels yet (Messenger's and the NAS's own aren't listed).", muted = true))
         for ((cid, v) in chans) {
             val ch = v.asMap()
             val kind = node.channelKinds[ch["type"].asStr()] ?: "?"

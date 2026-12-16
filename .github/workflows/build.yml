@@ -50,6 +50,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # (the release tags: test_compat runs earlier versions next to this one)
       - name: Tools
         run: |
           sudo apt-get update
@@ -68,6 +70,8 @@ jobs:
         # chat, files, and 4K video + sound through ffmpeg; every sound and video node runs;
         # a VM (QEMU, no ISO) joins as its own machine and gets mouse & keyboard; the phone's
         # Server Link (Kotlin) joins, takes the plan and sends and gets text and files
+        env:
+          SERVER_LINK_COMPAT_PHONE: "1"  # (test_compat also builds earlier releases' phone core)
         run: python3 -m unittest discover -s tests -v
 
   rpm:

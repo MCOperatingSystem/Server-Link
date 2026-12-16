@@ -30,8 +30,8 @@ def free_port():
 
 
 class Machine:
-    def __init__(self, name, server=False):
-        self.name = name
+    def __init__(self, name, server=False, src=SRC):
+        self.name, self.src = name, src
         self.home = os.path.join(TMP, name)
         os.makedirs(self.home)
         self.port = free_port()
@@ -43,18 +43,18 @@ class Machine:
                         SERVER_LINK_CHANNEL_PORT=str(self.chan_port), SERVER_LINK_NO_DISCOVERY="1",
                         SERVER_LINK_TICK="0.3", SERVER_LINK_SOFTWARE_VIDEO="1",
                         SERVER_LINK_SERVER_MARK=os.path.join(self.home, "server-mark" if server else "no-mark"),
-                        PYTHONPATH=SRC)
+                        PYTHONPATH=src)
         if server:
             open(os.path.join(self.home, "server-mark"), "w").close()
         self.device = self.py("from server_link.node import state; print(state.identity()['device'])").strip()
         self.start()
 
     def start(self):
-        self.proc = subprocess.Popen([sys.executable, os.path.join(SRC, "server-link"), "--daemon"], env=self.env,
+        self.proc = subprocess.Popen([sys.executable, os.path.join(self.src, "server-link"), "--daemon"], env=self.env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def cli(self, *args, ok=True):
-        r = subprocess.run([sys.executable, os.path.join(SRC, "server-link"), *args], env=self.env,
+        r = subprocess.run([sys.executable, os.path.join(self.src, "server-link"), *args], env=self.env,
                            capture_output=True, text=True, timeout=60)
         if ok and r.returncode != 0:
             raise AssertionError(f"{self.name} {args}: {r.stderr}")
