@@ -1,0 +1,780 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The inside nodes the background service runs itself: text, files and on/off.
+
+AI, speech to text, text to speech, notification, clipboard, text log, text filter,
+keyword trigger, watch folder, run command, snapshot, motion and voice detectors, plus the
+text/files ends of channels, folders and live subtitles. Items going along the wires:
+    {"text": str, "from": device or None}     {"file": path, "from": device or None}
+Sound and video come from ffmpeg (media.compile makes a "tap" for them); text to speech
+gives its sound to ffmpeg the same way."""
+
+import array
+import base64
+import json
+import math
+import os
+import queue
+import shutil
+import subprocess
+import threading
+import time
+import urllib.request
+
+from .. import paths, store
+from ..media import catalog
+from . import channels, peers, speech, state
+from . import setup as setups
+
+TEXTISH = ("text", "files")
+
+
+def _say(problems):
+    try:
+        store.save(os.path.join(paths.state(), "flow-status.json"), problems)
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------- Local AI
+
+def ai_hosts():
+    env = os.environ.get("MCOS_OLLAMA_HOST")
+    return [env] if env else ["127.0.0.1:11435", "127.0.0.1:11434"]
+
+
+def _ollama(host, path, data=None, timeout=10):
+    req = urllib.request.Request(f"http://{host}{path}", data=json.dumps(data).encode() if data is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def ai_host(start=False):
+    for h in ai_hosts():
+        try:
+            _ollama(h, "/api/tags", timeout=2)
+            return h
+        except (OSError, ValueError):
+            continue
+    if start and os.path.isdir("/usr/lib/mcos-local-ai"):
+        # Local AI's own runner (it installs and starts it like the app does)
+        subprocess.run(["python3", "-c", "import sys; sys.path.insert(0, '/usr/lib/mcos-local-ai'); "
+                        "from mcos_local_ai import ollama; ollama.start()"],
+                       capture_output=True, timeout=900)
+        return ai_host(False)
+    return None
+
+
+def ai_models():
+    h = ai_host()
+    if not h:
+        return []
+    return sorted(m["name"] for m in _ollama(h, "/api/tags", timeout=3).get("models", []))
+
+
+def local_ai_model():
+    """The model of Local AI's open profile (never a private one)."""
+    data = store.load(os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
+                                   "mcos-local-ai", "settings.json"), {})
+    ps = [p for p in data.get("profiles") or [] if p.get("use") != "support"]
+    act = next((p for p in ps if p.get("id") == data.get("active")), ps[0] if ps else None)
+    return (act or {}).get("ollama_name") or data.get("ollama_name")
+
+
+# ---------------------------------------------------------------------- nodes
+
+class Node:
+    """One inside node. Items arrive with put(); work happens on its own thread."""
+
+    def __init__(self, flow, nid, props):
+        self.flow, self.nid, self.props = flow, nid, dict(props)
+        self.q = queue.Queue(maxsize=500)
+        self.stopped = False
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def put(self, port, item):
+        try:
+            self.q.put_nowait((port, item))
+        except queue.Full:
+            self.problem("Too much is arriving; some was dropped.")
+
+    def _run(self):
+        while not self.stopped:
+            got = self.q.get()
+            if got is None or self.stopped:
+                return
+            try:
+                self.handle(*got)
+                self.problem(None)
+            except Exception as e:  # noqa: BLE001 - shown on the node
+                self.problem(str(e) or type(e).__name__)
+
+    def handle(self, port, item):
+        pass
+
+    def emit(self, port, item):
+        self.flow.route(self.nid, port, item)
+
+    def problem(self, text):
+        self.flow.set_problem(self.nid, text)
+
+    def stop(self):
+        self.stopped = True
+        try:
+            self.q.put_nowait(None)
+        except queue.Full:
+            pass
+
+    def tap(self, sock, alive):
+        sock.close()
+
+    def source(self, sock, alive):
+        sock.close()
+
+    def set_onoff(self, on):
+        if bool(catalog.FLOW_ONOFF.get(self.nid)) != bool(on):
+            catalog.FLOW_ONOFF[self.nid] = bool(on)
+
+
+def text_of(item):
+    if "text" in item:
+        return str(item["text"])
+    return ""
+
+
+def words(s):
+    return [w.strip().lower() for w in str(s or "").split(",") if w.strip()]
+
+
+class AiNode(Node):
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.history, self.files = [], []
+
+    def handle(self, port, item):
+        if port == 1:
+            if item.get("file"):
+                self.files.append(item["file"])
+                self.files = self.files[-10:]
+            return
+        question = text_of(item).strip()
+        if not question:
+            return
+        host = ai_host(start=True)
+        if not host:
+            raise RuntimeError("No AI here yet: install Local AI (MCOS Store) and pick a model in it once.")
+        model = self.props.get("model") or local_ai_model()
+        if not model:
+            models = ai_models()
+            if not models:
+                raise RuntimeError("Local AI has no model yet: open Local AI and pick one.")
+            model = models[0]
+        images, extra = [], []
+        for path in self.files:
+            ext = os.path.splitext(path)[1].lower()
+            try:
+                if ext in (".png", ".jpg", ".jpeg", ".webp"):
+                    with open(path, "rb") as f:
+                        images.append(base64.b64encode(f.read(20 * 1024 * 1024)).decode())
+                else:
+                    with open(path, "rb") as f:
+                        data = f.read(200_000)
+                    if b"\0" not in data[:4096]:
+                        extra.append(f"File {os.path.basename(path)}:\n{data.decode(errors='replace')}")
+            except OSError:
+                continue
+        self.files = []
+        msg = {"role": "user", "content": "\n\n".join(extra + [question])}
+        if images:
+            msg["images"] = images
+        memory = catalog.on(self.props, "memory", True)
+        msgs = []
+        if self.props.get("instructions"):
+            msgs.append({"role": "system", "content": self.props["instructions"]})
+        msgs += (self.history if memory else []) + [msg]
+        self.flow.set_problem(self.nid, None)
+        answer = _ollama(host, "/api/chat", {"model": model, "messages": msgs, "stream": False},
+                         timeout=900).get("message", {}).get("content", "").strip()
+        if memory:
+            self.history = (self.history + [{"role": "user", "content": msg["content"]},
+                                            {"role": "assistant", "content": answer}])[-20:]
+        if answer:
+            self.emit(0, {"text": answer, "from": None})
+
+
+def pcm_level(block):
+    a = array.array("h", block[:len(block) - len(block) % 2])
+    if not a:
+        return 0.0
+    return math.sqrt(sum(x * x for x in a) / len(a))
+
+
+SENSE = {"low": (4.0, 600), "medium": (2.5, 300), "high": (1.6, 150)}
+
+
+class Loudness:
+    """Speech or not, from a noise floor that follows the room."""
+
+    def __init__(self, sense):
+        self.mult, self.least = SENSE.get(sense, SENSE["medium"])
+        self.floor = None
+
+    def loud(self, level):
+        if self.floor is None:
+            self.floor = level
+        speaking = level > max(self.least, self.floor * self.mult)
+        if not speaking:
+            self.floor = self.floor * 0.98 + level * 0.02
+        return speaking
+
+
+class SttNode(Node):
+    FRAME = speech.STT_RATE * 2 * 30 // 1000  # 30 ms
+
+    def tap(self, sock, alive):
+        heard = Loudness("medium")
+        listen = speech.Transcriber(self.props.get("language") or "auto")
+        buf, said, quiet = b"", bytearray(), 0
+        try:
+            while alive() and not self.stopped:
+                block = sock.recv(65536)
+                if not block:
+                    break
+                buf += block
+                while len(buf) >= self.FRAME:
+                    frame, buf = buf[:self.FRAME], buf[self.FRAME:]
+                    if heard.loud(pcm_level(frame)):
+                        said += frame
+                        quiet = 0
+                    elif said:
+                        said += frame
+                        quiet += 1
+                    if said and (quiet > 27 or len(said) > speech.STT_RATE * 2 * 20):
+                        pcm, said, quiet = bytes(said), bytearray(), 0
+                        if len(pcm) > speech.STT_RATE * 2 // 3:
+                            threading.Thread(target=self.write, args=(listen, pcm), daemon=True).start()
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+    def write(self, listen, pcm):
+        try:
+            if speech.Transcriber.status:
+                self.problem(speech.Transcriber.status)
+            text = listen(pcm).strip()
+            self.problem(None)
+            if text:
+                self.emit(0, {"text": text, "from": None})
+        except Exception as e:  # noqa: BLE001
+            self.problem(str(e))
+
+
+class VoiceNode(Node):
+    def tap(self, sock, alive):
+        heard = Loudness(self.props.get("sense") or "medium")
+        hold = catalog.num(self.props, "hold", 2, 0.5, 600)
+        frame = speech.STT_RATE * 2 * 30 // 1000
+        buf, last = b"", 0
+        try:
+            while alive() and not self.stopped:
+                block = sock.recv(65536)
+                if not block:
+                    break
+                buf += block
+                while len(buf) >= frame:
+                    f, buf = buf[:frame], buf[frame:]
+                    if heard.loud(pcm_level(f)):
+                        last = time.time()
+                    self.set_onoff(time.time() - last < hold)
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+
+class MotionNode(Node):
+    W, H = 64, 36
+    SHARE = {"low": 0.08, "medium": 0.03, "high": 0.01}
+
+    def tap(self, sock, alive):
+        size = self.W * self.H
+        share = self.SHARE.get(self.props.get("sense"), 0.03)
+        hold = catalog.num(self.props, "hold", 10, 1, 3600)
+        buf, prev, last, seen = b"", None, 0, 0
+        try:
+            while alive() and not self.stopped:
+                block = sock.recv(65536)
+                if not block:
+                    break
+                buf += block
+                while len(buf) >= size:
+                    frame, buf = buf[:size], buf[size:]
+                    seen += 1
+                    if prev is not None and seen > 10:  # (the camera settles first)
+                        moved = sum(1 for a, b in zip(frame, prev) if abs(a - b) > 25)
+                        if moved > size * share:
+                            last = time.time()
+                    prev = frame
+                    self.set_onoff(time.time() - last < hold)
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+
+class SnapshotNode(Node):
+    def tap(self, sock, alive):
+        own = os.path.join(paths.state(), "snapshots", self.nid)
+        keep = os.path.expanduser(self.props.get("folder") or "")
+        buf = b""
+        try:
+            while alive() and not self.stopped:
+                block = sock.recv(1 << 20)
+                if not block:
+                    break
+                buf += block
+                while True:
+                    start = buf.find(b"\xff\xd8")
+                    end = buf.find(b"\xff\xd9", start + 2) if start >= 0 else -1
+                    if end < 0:
+                        buf = buf[start:] if start > 0 else buf
+                        break
+                    jpg, buf = buf[start:end + 2], buf[end + 2:]
+                    self.save(jpg, own, keep)
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+    def save(self, jpg, own, keep):
+        name = time.strftime("%Y-%m-%d %H.%M.%S") + ".jpg"
+        folder = keep if keep else own
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name)
+        with open(path, "wb") as f:
+            f.write(jpg)
+        if not keep:
+            old = sorted(os.listdir(own))
+            for n in old[:-100]:  # (only the last 100 stay in Server Link's own folder)
+                try:
+                    os.remove(os.path.join(own, n))
+                except OSError:
+                    pass
+        self.emit(0, {"file": path, "from": None})
+
+
+class TtsNode(Node):
+    CHUNK = speech.TTS_RATE * 2 // 20  # 50 ms
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.pending = bytearray()
+        self.plock = threading.Lock()
+
+    def handle(self, port, item):
+        text = text_of(item).strip()
+        if text:
+            pcm = speech.synthesize(text, self.props.get("voice") or "", catalog.num(self.props, "speed", 170, 80, 400))
+            with self.plock:
+                self.pending += pcm[:speech.TTS_RATE * 2 * 300]
+
+    def source(self, sock, alive):
+        silence = bytes(self.CHUNK)
+        start, sent = time.time(), 0
+        try:
+            while alive() and not self.stopped:
+                with self.plock:
+                    chunk = bytes(self.pending[:self.CHUNK])
+                    del self.pending[:self.CHUNK]
+                sock.sendall(chunk + silence[len(chunk):])
+                sent += 1
+                ahead = start + sent * 0.05 - time.time()
+                if ahead > 0.1:
+                    time.sleep(ahead - 0.1)
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+
+class NotifyNode(Node):
+    def handle(self, port, item):
+        text = text_of(item).strip() or (os.path.basename(item.get("file", "")) if item.get("file") else "")
+        if not text:
+            return
+        if not shutil.which("notify-send"):
+            raise RuntimeError("Notifications need notify-send (libnotify).")
+        who = peers.name_of(item["from"]) if item.get("from") else None
+        title = self.props.get("#title") or "Server Link"
+        subprocess.run(["notify-send", "-a", "Server Link", f"{title} ({who})" if who else title, text[:1000]],
+                       capture_output=True, timeout=10)
+
+
+def _clip_tools():
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+        return ["wl-copy"], ["wl-paste", "-n"]
+    if shutil.which("xclip"):
+        return ["xclip", "-selection", "clipboard"], ["xclip", "-o", "-selection", "clipboard"]
+    return None, None
+
+
+class ClipboardNode(Node):
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.last = None
+
+    def start(self):
+        super().start()
+        if self.flow.has_out(self.nid, 0):
+            threading.Thread(target=self.watch, daemon=True).start()
+
+    def handle(self, port, item):
+        text = text_of(item)
+        if not text:
+            return
+        copy, _ = _clip_tools()
+        if not copy:
+            raise RuntimeError("The clipboard needs wl-clipboard (Wayland) or xclip (X11).")
+        self.last = text
+        subprocess.run(copy, input=text.encode(), capture_output=True, timeout=10)
+
+    def watch(self):
+        _, paste = _clip_tools()
+        if not paste:
+            self.problem("The clipboard needs wl-clipboard (Wayland) or xclip (X11).")
+            return
+        first = True
+        while not self.stopped:
+            try:
+                r = subprocess.run(paste, capture_output=True, timeout=5)
+                text = r.stdout.decode(errors="replace") if r.returncode == 0 else None
+            except (OSError, subprocess.TimeoutExpired):
+                text = None
+            if text and text != self.last:
+                self.last = text
+                if not first:
+                    self.emit(0, {"text": text[:20000], "from": None})
+            first = False
+            time.sleep(1)
+
+
+class TextLogNode(Node):
+    def handle(self, port, item):
+        text = text_of(item)
+        if not text:
+            return
+        folder = os.path.expanduser(self.props.get("folder") or os.path.join("~", "Server Link"))
+        os.makedirs(folder, exist_ok=True)
+        name = os.path.basename(self.props.get("#name") or "Server Link log.txt") or "Server Link log.txt"
+        who = peers.name_of(item["from"]) if item.get("from") else "here"
+        with open(os.path.join(folder, name), "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {who}: {text}\n")
+
+
+class TextFilterNode(Node):
+    def handle(self, port, item):
+        text = text_of(item)
+        if not text:
+            return
+        low = text.lower()
+        want, skip = words(self.props.get("contains")), words(self.props.get("skip"))
+        if want and not any(w in low for w in want):
+            return
+        if any(w in low for w in skip):
+            return
+        who = peers.name_of(item["from"]) if item.get("from") else "this computer"
+        out = (self.props.get("template") or "{text}").replace("{text}", text).replace("{from}", who)
+        self.emit(0, {"text": out, "from": item.get("from")})
+
+
+class KeywordNode(Node):
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.timer = None
+
+    def handle(self, port, item):
+        low = text_of(item).lower()
+        on_w, off_w = words(self.props.get("on_words")), words(self.props.get("off_words"))
+        if any(w in low.split() or w == low.strip() for w in off_w):
+            self.set_onoff(False)
+        elif any(w in low.split() or w == low.strip() for w in on_w):
+            self.set_onoff(True)
+            secs = catalog.num(self.props, "seconds", 0, 0, 86400)
+            if secs:
+                if self.timer:
+                    self.timer.cancel()
+                self.timer = threading.Timer(secs, lambda: self.set_onoff(False))
+                self.timer.daemon = True
+                self.timer.start()
+
+    def stop(self):
+        if self.timer:
+            self.timer.cancel()
+        super().stop()
+
+
+class WatchFolderNode(Node):
+    def start(self):
+        super().start()
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def watch(self):
+        folder = os.path.expanduser(self.props.get("folder") or "")
+        if not folder:
+            self.problem("Pick the folder it watches.")
+            return
+        seen, sizes = None, {}
+        while not self.stopped:
+            try:
+                now = {n: os.path.getsize(os.path.join(folder, n)) for n in os.listdir(folder)
+                       if os.path.isfile(os.path.join(folder, n)) and not n.endswith((".part", ".crdownload", "~"))}
+                self.problem(None)
+            except OSError:
+                self.problem("That folder isn't there.")
+                time.sleep(5)
+                continue
+            if seen is None:
+                seen = set(now)
+            for n, size in now.items():
+                if n in seen:
+                    continue
+                if sizes.get(n) == size:  # (stopped growing: done)
+                    seen.add(n)
+                    self.emit(0, {"file": os.path.join(folder, n), "from": None})
+                sizes[n] = size
+            seen &= set(now) | seen
+            time.sleep(2)
+
+
+class RunCommandNode(Node):
+    def handle(self, port, item):
+        text = text_of(item)
+        cmd = (self.props.get("command") or "").strip()
+        if not cmd:
+            raise RuntimeError("Type the command it runs.")
+        if not state.command_allowed(cmd):
+            raise RuntimeError("This command came in a suggestion: allow it on This computer first.")
+        if self.props.get("mode") == "arg":
+            argv, stdin = ["sh", "-c", cmd + ' "$1"', "sh", text], None
+        else:
+            argv, stdin = ["sh", "-c", cmd], text
+        r = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=300)
+        out = (r.stdout or "").strip() or (r.stderr or "").strip()
+        if out:
+            self.emit(0, {"text": out[:20000], "from": None})
+
+
+class ChannelOutNode(Node):
+    """Text or files into a channel."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.sock = None
+
+    def handle(self, port, item):
+        cid = self.props.get("channel")
+        if item.get("file"):
+            channels.send_files(cid, [item["file"]])
+            return
+        text = text_of(item).strip()
+        if not text:
+            return
+        line = json.dumps({"text": text[:20000]}).encode() + b"\n"
+        for attempt in (0, 1):
+            try:
+                if self.sock is None:
+                    self.sock = channels.open_local(cid, "send")
+                self.sock.sendall(line)
+                channels.state_add_message(cid, None, text[:20000], sent=True)
+                return
+            except (OSError, peers.PeerError):
+                if self.sock:
+                    self.sock.close()
+                self.sock = None
+                if attempt:
+                    raise
+
+    def stop(self):
+        super().stop()
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+
+
+class FolderSink(Node):
+    def handle(self, port, item):
+        if not item.get("file"):
+            return
+        folder = os.path.expanduser(self.props.get("path") or paths.received())
+        os.makedirs(folder, exist_ok=True)
+        dest = channels._free_name(os.path.join(folder, os.path.basename(item["file"])))
+        shutil.copyfile(item["file"], dest)
+
+
+class SubtitlesSink(Node):
+    def handle(self, port, item):
+        from ..media.compile import subtitles_file
+        path = subtitles_file(paths.state(), self.nid)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        store.save_text(path, text_of(item)[-300:])
+
+
+KINDS = {"ai": AiNode, "stt": SttNode, "tts": TtsNode, "notify": NotifyNode, "clipboard": ClipboardNode,
+         "textlog": TextLogNode, "textfilter": TextFilterNode, "keyword": KeywordNode, "watchfolder": WatchFolderNode,
+         "runcmd": RunCommandNode, "snapshot": SnapshotNode, "motion": MotionNode, "voice": VoiceNode}
+SINKS = {setups.CHANNEL_OUT: ChannelOutNode, "folder": FolderSink, "subtitles": SubtitlesSink}
+
+
+# ---------------------------------------------------------------------- arriving from channels
+
+class TextIn:
+    def __init__(self, flow, nid):
+        self.flow, self.nid, self.lines = flow, nid, channels.Lines()
+
+    def feed(self, block, who):
+        for line in self.lines.take(block, who):
+            try:
+                text = str(json.loads(line).get("text") or "")
+            except (ValueError, AttributeError):
+                continue
+            if text:
+                self.flow.route(self.nid, 0, {"text": text, "from": who})
+
+    def done(self, who):
+        self.lines.buf.pop(who, None)
+
+
+class FilesIn(channels.FolderNode):
+    def __init__(self, flow, nid, cid):
+        super().__init__(cid, os.path.join(paths.state(), "inbox", nid), None)
+        self.flow, self.nid = flow, nid
+
+    def finish(self, who):
+        _, _, _, final = self.cur[who]
+        super().finish(who)
+        if final:
+            self.flow.route(self.nid, 0, {"file": final, "from": who})
+
+
+# ---------------------------------------------------------------------- the whole thing
+
+class Flow:
+    def __init__(self):
+        self.nodes = {}
+        self.out = {}
+        self.receivers = []
+        self.sig = None
+        self.problems = {}
+        self.plock = threading.Lock()
+
+    def sync(self):
+        from ..media.compile import kind_of_port
+        net = state.network()
+        mine = state.my_channels(net) if net else {}
+        setup = setups.clean(state.setup_state()["setup"])
+        nodes = setup["nodes"]
+        links = []
+        for a, b, pa, pb in setup["links"]:
+            ka = kind_of_port(nodes[a], "o", pa, mine)
+            kb = kind_of_port(nodes[b], "i", pb, mine)
+            if ka != kb or ka not in TEXTISH:
+                continue
+            ta, tb = nodes[a]["type"], nodes[b]["type"]
+            if ta == setups.CHANNEL_IN and tb not in KINDS and tb not in SINKS:
+                continue  # (chat, folder: the built-in receivers take those)
+            if ta == setups.CHANNEL_IN and tb == "folder":
+                continue
+            if ta not in KINDS and ta != setups.CHANNEL_IN:
+                continue
+            if tb not in KINDS and tb not in SINKS:
+                continue
+            if tb == setups.CHANNEL_OUT and not (mine.get(nodes[b]["props"].get("channel")) or {}).get("send"):
+                continue
+            if ta == setups.CHANNEL_IN and not (mine.get(nodes[a]["props"].get("channel")) or {}).get("receive"):
+                continue
+            links.append((a, b, pa, pb, ka))
+        used = {x for link in links for x in link[:2]}
+        used |= {nid for nid, n in nodes.items() if n["type"] in KINDS and
+                 any(nid in (lk[0], lk[1]) for lk in setup["links"])}
+        sig = json.dumps([sorted(links), {nid: nodes[nid] for nid in sorted(used)}, sorted(mine)], sort_keys=True)
+        if sig == self.sig:
+            return
+        self.stop()
+        self.sig = sig
+        self.out = {}
+        for a, b, pa, pb, _ in links:
+            self.out.setdefault((a, pa), []).append((b, pb))
+        for nid in used:
+            n = nodes[nid]
+            make = KINDS.get(n["type"]) or SINKS.get(n["type"])
+            if make:
+                self.nodes[nid] = make(self, nid, n["props"])
+        for node in self.nodes.values():
+            node.start()
+        for a, b, pa, pb, k in links:
+            if nodes[a]["type"] == setups.CHANNEL_IN and (a, k) not in {(r[1], r[3]) for r in self.receivers}:
+                cid = nodes[a]["props"].get("channel")
+                r = TextIn(self, a) if k == "text" else FilesIn(self, a, cid)
+                channels.HUB.add(cid, r)
+                self.receivers.append((cid, a, r, k))
+
+    def has_out(self, nid, port):
+        return bool(self.out.get((nid, port)))
+
+    def route(self, nid, port, item):
+        for b, pb in self.out.get((nid, port), []):
+            node = self.nodes.get(b)
+            if node:
+                node.put(pb, item)
+
+    def tap(self, nid, sock, alive):
+        node = self.nodes.get(nid) or KINDS.get(self._type(nid), Node)(self, nid, self._props(nid))
+        if nid not in self.nodes:
+            self.nodes[nid] = node
+        node.tap(sock, alive)
+
+    def source(self, nid, sock, alive):
+        node = self.nodes.get(nid)
+        if node is None:
+            node = self.nodes[nid] = KINDS.get(self._type(nid), Node)(self, nid, self._props(nid))
+            node.start()
+        node.source(sock, alive)
+
+    def _type(self, nid):
+        return state.setup_state()["setup"]["nodes"].get(nid, {}).get("type")
+
+    def _props(self, nid):
+        return state.setup_state()["setup"]["nodes"].get(nid, {}).get("props", {})
+
+    def set_problem(self, nid, text):
+        with self.plock:
+            if self.problems.get(nid) == text or (text is None and nid not in self.problems):
+                return
+            if text is None:
+                self.problems.pop(nid, None)
+            else:
+                self.problems[nid] = text[:300]
+            _say(dict(self.problems))
+
+    def stop(self):
+        for cid, _, r, _ in self.receivers:
+            channels.HUB.remove(cid, r)
+        self.receivers = []
+        for nid, node in self.nodes.items():
+            node.stop()
+            catalog.FLOW_ONOFF.pop(nid, None)
+        self.nodes = {}
+        with self.plock:
+            self.problems = {}
+            _say({})
+        self.sig = None
+
+
+FLOW = Flow()
+

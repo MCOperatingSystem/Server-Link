@@ -18,6 +18,9 @@ Requires:       polkit
 Requires:       qemu-system-x86-core
 Requires:       qemu-img
 Requires:       qemu-audio-pa
+Requires:       espeak-ng
+Recommends:     libnotify
+Recommends:     wl-clipboard
 Recommends:     pulseaudio-utils
 Recommends:     pipewire-utils
 Recommends:     python3-dbus-next

@@ -226,11 +226,32 @@ def save_setup_state(st):
     store.save(_p("setup.json"), st)
 
 
+def allowed_commands():
+    """Commands the person at this machine typed into Run command nodes themselves."""
+    return store.load(_p("allowed-commands.json"), [])
+
+
+def command_allowed(cmd):
+    return kind() == "server" or cmd in allowed_commands()
+
+
+def allow_command(cmd):
+    cmds = allowed_commands()
+    if cmd and cmd not in cmds:
+        store.save(_p("allowed-commands.json"), (cmds + [cmd])[-200:])
+
+
 def save_setup(setup=None, locks=None):
-    """The person changed their own setup (or locks)."""
+    """The person changed their own setup (or locks). Commands they typed into Run command
+    nodes count as allowed; ones that came in a suggestion wait for them."""
     st = setup_state()
     if setup is not None:
+        old = {nid: n["props"].get("command") for nid, n in st["setup"]["nodes"].items() if n["type"] == "runcmd"}
         st["setup"] = setups.clean(setup)
+        for nid, n in st["setup"]["nodes"].items():
+            cmd = (n["props"].get("command") or "").strip()
+            if n["type"] == "runcmd" and cmd and old.get(nid) != n["props"].get("command"):
+                allow_command(cmd)
     if locks is not None:
         st["locks"] = sorted(set(locks))
     save_setup_state(st)

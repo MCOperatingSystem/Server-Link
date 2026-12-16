@@ -344,6 +344,8 @@ def step(node, announcer, builtins, media=None):
         state.auto_apply()
     builtins.sync()
     if media:
+        from . import flow
+        flow.FLOW.sync()
         media.sync()
     notify_waiting(node)
 
@@ -410,6 +412,8 @@ def main(host="0.0.0.0", announce=None):
     try:
         srv.serve_forever()
     finally:
+        from . import flow
+        flow.FLOW.stop()
         media.stop()
         vms.stop()
         if local:
