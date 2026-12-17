@@ -104,3 +104,43 @@ class PhonePullTest(unittest.TestCase):
         finally:
             phone.stop()
             me.stop()
+
+
+@unittest.skipUnless(os.path.exists(JAR) and __import__("shutil").which("java"), "the phone's core isn't built")
+class PcToPhonePullTest(unittest.TestCase):
+    def test_pc_to_phone_one_way(self):
+        """The computer can't reach the phone (a firewall drops what goes to its port), the phone
+        reaches the computer: what the computer sends still arrives (needs root and iptables)."""
+        import shutil
+        import subprocess
+        if os.geteuid() != 0 or not shutil.which("iptables"):
+            self.skipTest("needs root and iptables")
+        me, phone = Machine("pt-me"), Phone("Pcphone")
+        rule = None
+        try:
+            time.sleep(1)
+            code = me.cli("create", "Home").stdout.rsplit(" ", 1)[1].strip()
+            self.assertEqual(phone.join(code, me).get("joined"), "Home")
+            phone.run()
+            phone.do(f"found {me.device} 127.0.0.1 {me.port}")
+            me.py("from server_link.node import messenger; messenger.set_for_network(True)")
+            wait(lambda: len(phone.do("status")["contacts"]) == 1, 40)
+            rule = ["INPUT", "-p", "tcp", "--dport", str(phone.port), "--syn", "-j", "DROP"]
+            if subprocess.run(["iptables", "-I", *rule], capture_output=True).returncode:
+                rule = None
+                self.skipTest("iptables can't add rules here")
+            me.stop()
+            me.start()  # (forgets the connection that worked)
+            time.sleep(2)
+            theirs = json.loads(me.py("import json\nfrom server_link.node import messenger\n"
+                                      "print(json.dumps(messenger.contacts()))"))
+            cid = theirs[phone.device]["text"]
+            how = me.py(f"from server_link.node import messenger; print(messenger.send_text({cid!r}, 'pc to phone'))")
+            self.assertEqual(how.strip(), "waiting")
+            ev = phone.next(lambda e: e.get("event") == "message" and not e["message"]["sent"], 60)
+            self.assertEqual(ev["message"]["text"], "pc to phone")
+        finally:
+            if rule:
+                subprocess.run(["iptables", "-D", *rule])
+            phone.stop()
+            me.stop()
