@@ -803,6 +803,19 @@ class NetworkPage(QWidget):
         self.asks_frame.hide()
         self.asks_shown = None
         lay.addWidget(self.asks_frame)
+        # this computer's firewall keeps the others (phones too) out: say so and fix it
+        self.fw_frame = QFrame()
+        self.fw_frame.setObjectName("asks")
+        self.fw_frame.setStyleSheet(self.asks_frame.styleSheet())
+        fw = QHBoxLayout(self.fw_frame)
+        fw.addWidget(label("<b>This computer's firewall keeps the others out</b>: phones and other computers "
+                           "can find it but can't connect."), 1)
+        b = QPushButton("Let Server Link through")
+        b.setObjectName("big")
+        b.clicked.connect(self.open_firewall)
+        fw.addWidget(b)
+        self.fw_frame.hide()
+        lay.addWidget(self.fw_frame)
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs, 1)
         split = QSplitter()
@@ -933,6 +946,18 @@ class NetworkPage(QWidget):
         self.slow += 1
         if self.slow % 4 == 0:
             self.ask()
+        if self.slow % 30 == 1:
+            threading.Thread(target=system.firewall_blocks, daemon=True).start()  # (slow: asks the system)
+        self.fw_frame.setVisible(system.firewall_blocks_known())
+
+    def open_firewall(self):
+        self.status.setText("Letting Server Link through the firewall… (the system asks for your password)")
+        QApplication.processEvents()
+        ok = system.open_firewall()
+        threading.Thread(target=system.firewall_blocks, daemon=True).start()
+        self.status.setText("Done: the others can connect to this computer now." if ok else
+                            red("The firewall wasn't changed (no password given?). Try again."))
+        self.fw_frame.setVisible(not ok)
 
     def show_asks(self):
         from ..node import asks
@@ -990,8 +1015,8 @@ class NetworkPage(QWidget):
             self.menu.addAction("Delete the network", self.leave)
         else:
             self.menu.addAction("Leave the network", self.leave)
-        if system.firewall_blocks():
-            self.menu.addAction("Let Server Link through the firewall", system.open_firewall)
+        if system.firewall_blocks_known():
+            self.menu.addAction("Let Server Link through the firewall", self.open_firewall)
         self.menu.addAction(f"About (version {paths.version()})", lambda: QMessageBox.about(
             self, APP_NAME, "Server Link connects the computers at home: text, files, live video and live audio, "
             "end-to-end encrypted."))
