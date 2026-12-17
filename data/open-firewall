@@ -1,17 +1,59 @@
 #!/usr/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Lets Server Link through the firewall (firewalld on MC OS/Fedora, ufw on
-# Ubuntu) when one is switched on: its port, and mDNS so the others can find it.
-# Run by the package when installed, and by the app's ☰ "Let Server Link through the firewall".
+# Lets Server Link through the firewall when one is switched on: its ports (TCP 47820-47839)
+# and mDNS (UDP 5353) so the others can find it. Handles firewalld (MC OS/Fedora), ufw
+# (Ubuntu, KDE's firewall page) and a plain nftables or iptables setup (Arch's own
+# /etc/nftables.conf drops everything coming in). Run by the package when installed, by
+# server-link-firewall.service at every boot (plain nftables/iptables rules don't stay),
+# and by the app's "Let Server Link through the firewall".
+PORTS_NFT=47820-47839
+PORTS_IPT=47820:47839
+# (run by hand or by a package: also mark it done, so the app stops offering it)
+if [ -z "$INVOCATION_ID" ] && [ -d /run/systemd/system ]; then
+    trap 'systemctl daemon-reload >/dev/null 2>&1; systemctl start --no-block server-link-firewall.service >/dev/null 2>&1' EXIT
+fi
+
 if command -v firewall-cmd >/dev/null && [ "$(firewall-cmd --state 2>/dev/null)" = running ]; then
     firewall-cmd --reload >/dev/null 2>&1   # (so it knows the new service file)
     for s in server-link mdns; do
         firewall-cmd --permanent --add-service=$s >/dev/null 2>&1
         firewall-cmd --add-service=$s >/dev/null 2>&1
     done
+    exit 0   # (firewalld owns the rules; nothing else to touch)
 fi
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow 47820:47839/tcp >/dev/null 2>&1
+    ufw allow $PORTS_IPT/tcp >/dev/null 2>&1
     ufw allow 5353/udp >/dev/null 2>&1
+    exit 0
 fi
+
+# Plain nftables (also iptables-nft, which keeps its rules in nftables): an "accept" in a
+# table of our own wouldn't help (a drop in any other input chain still drops), so the
+# rule goes first in every chain that filters what comes in.
+if command -v nft >/dev/null && nft -j list chains >/tmp/.server-link-chains.$$ 2>/dev/null; then
+    python3 - /tmp/.server-link-chains.$$ <<'EOF' | while read -r family table chain; do
+import json, sys
+for item in json.load(open(sys.argv[1])).get("nftables", []):
+    c = item.get("chain")
+    if c and c.get("hook") == "input" and c.get("type", "filter") == "filter" \
+            and c.get("family") in ("ip", "ip6", "inet"):
+        print(c["family"], c["table"], c["name"])
+EOF
+        rules=$(nft -a list chain "$family" "$table" "$chain" 2>/dev/null)
+        if ! grep -q '"server-link"' <<<"$rules"; then
+            nft insert rule "$family" "$table" "$chain" udp dport 5353 accept comment '"server-link"'
+            nft insert rule "$family" "$table" "$chain" tcp dport $PORTS_NFT accept comment '"server-link"'
+        fi
+    done
+    rm -f /tmp/.server-link-chains.$$
+    exit 0
+fi
+rm -f /tmp/.server-link-chains.$$
+
+# Old iptables (legacy, no nftables)
+for ipt in iptables ip6tables; do
+    command -v $ipt >/dev/null || continue
+    $ipt -C INPUT -p tcp --dport $PORTS_IPT -j ACCEPT 2>/dev/null || $ipt -I INPUT -p tcp --dport $PORTS_IPT -j ACCEPT 2>/dev/null
+    $ipt -C INPUT -p udp --dport 5353 -j ACCEPT 2>/dev/null || $ipt -I INPUT -p udp --dport 5353 -j ACCEPT 2>/dev/null
+done
 exit 0

@@ -65,6 +65,8 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/mcos-messenger.deskto
 %{_prefix}/lib/server-link/
 %{_userunitdir}/server-link.service
 %{_userunitdir}/default.target.wants/server-link.service
+%{_unitdir}/server-link-firewall.service
+%{_unitdir}/*.wants/server-link-firewall.service
 %{_prefix}/lib/firewalld/services/server-link.xml
 %{_datadir}/polkit-1/actions/org.mcos.server-link.policy
 %{_datadir}/applications/server-link.desktop

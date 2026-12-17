@@ -1,0 +1,14 @@
+[Unit]
+Description=Let Server Link through the firewall
+Documentation=https://github.com/MCOperatingSystem/Server-Link
+After=nftables.service iptables.service ip6tables.service ufw.service firewalld.service network-pre.target
+# (when the firewall's rules are loaded again, ours are put back)
+PartOf=nftables.service iptables.service ip6tables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/server-link/open-firewall
+
+[Install]
+WantedBy=multi-user.target nftables.service iptables.service ip6tables.service

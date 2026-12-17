@@ -128,6 +128,45 @@ class Node(val dir: File, val events: Events = Events()) {
 
     private class Unreachable(val where: String, why: String) : Exception(why)
 
+    /** What to do when no address answered: the tried ones are "host:port (why)". */
+    private fun unreachableHelp(tried: List<String>): String {
+        val list = "Tried: ${tried.joinToString("; ").ifEmpty { "no address" }}"
+        if (tried.isEmpty()) return list
+        val hosts = tried.map { it.substringBefore(" (").substringBeforeLast(":") }
+        val mine = ownAddresses()
+        if (mine.isNotEmpty() && hosts.none { h -> mine.any { (a, prefix) -> sameSubnet(a, h, prefix) } })
+            return "This phone (${mine.joinToString { it.first }}) is on a different network than the computer " +
+                "(${hosts.distinct().joinToString()}). Connect the phone to the same Wi-Fi as the computer " +
+                "(not a guest Wi-Fi or a different router). $list"
+        if (tried.all { it.endsWith("(no answer)") })
+            return "The computer was found, but it doesn't let this phone connect. On that computer open Server Link and press " +
+                "\"Let Server Link through\" (or ☰ → Let Server Link through the firewall). If that doesn't help, the router keeps " +
+                "Wi-Fi devices apart from the others: turn off \"AP isolation\" (or \"client isolation\") in the router's settings. $list"
+        if (tried.all { it.endsWith("(refused or blocked)") })
+            return "The computer was found, but Server Link isn't answering there: open Server Link on it (if it's open, " +
+                "its firewall turns the phone away: ☰ → Let Server Link through the firewall). $list"
+        return "If it is on, its firewall may block Server Link: on that computer open Server Link, ☰ → Let Server Link through the firewall. $list"
+    }
+
+    /** This phone's IPv4 addresses with their prefix length (Wi-Fi, not mobile data's own). */
+    private fun ownAddresses(): List<Pair<String, Int>> = try {
+        java.net.NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback && !it.name.startsWith("rmnet") && !it.name.startsWith("tun") }
+            .flatMap { it.interfaceAddresses }
+            .filter { it.address is java.net.Inet4Address }
+            .map { it.address.hostAddress!! to it.networkPrefixLength.toInt() }
+    } catch (e: Exception) { emptyList() }
+
+    private fun sameSubnet(a: String, b: String, prefix: Int): Boolean {
+        fun bits(ip: String): Long? = ip.split(".").takeIf { it.size == 4 }?.fold(0L) { acc, p ->
+            (acc shl 8) or (p.toLongOrNull() ?: return null) }
+        val x = bits(a) ?: return true
+        val y = bits(b) ?: return true  // (not an IPv4 address: can't tell)
+        if (prefix <= 0 || prefix > 32) return true
+        val mask = (0xFFFFFFFFL shl (32 - prefix)) and 0xFFFFFFFFL
+        return (x and mask) == (y and mask)
+    }
+
     /** Joins through the first of the admin's addresses that answers (a computer can have
      * several: Wi-Fi, cable, a VM's or VPN's network). Returns the network's name. */
     fun joinAny(targets: List<Pair<String, Int>>, codeTyped: String): String {
@@ -140,7 +179,7 @@ class Node(val dir: File, val events: Events = Events()) {
             }
         }
         throw PeerError("The network's admin didn't answer. Its computer has to be switched on (or, on a phone, " +
-            "Server Link open) and on the same Wi-Fi as this phone. Tried: ${tried.joinToString("; ").ifEmpty { "no address" }}")
+            "Server Link open) and on the same Wi-Fi as this phone. ${unreachableHelp(tried)}")
     }
 
     /** Joins the network whose admin is at host:port. Returns the network's name. */
@@ -278,8 +317,7 @@ class Node(val dir: File, val events: Events = Events()) {
             }
         }
         throw PeerError("Nobody in the network answered. One of its computers has to be on and on the same Wi-Fi as this phone. " +
-            "If it is, its firewall may block Server Link: on that computer open Server Link, ☰ → Let Server Link through the firewall. " +
-            "Tried: ${tried.joinToString("; ").ifEmpty { "no address" }}")
+            unreachableHelp(tried))
     }
 
     // ------------------------------------------------------------------ asking to join (no code)
@@ -311,7 +349,8 @@ class Node(val dir: File, val events: Events = Events()) {
             return linkedMapOf("host" to host, "port" to port.toString(), "rid" to a["rid"].asStr(), "nonce" to nonce,
                 "check" to check, "netname" to a["netname"].asStr(), "admin" to a["admin"].asStr())
         }
-        throw PeerError("The network's admin didn't answer. Its computer has to be switched on and on the same Wi-Fi as this phone. Tried: ${tried.joinToString("; ").ifEmpty { "no address" }}")
+        throw PeerError("The network's admin didn't answer. Its computer has to be switched on and on the same Wi-Fi as this phone. " +
+            unreachableHelp(tried))
     }
 
     /** null while the admin hasn't answered; the network's name once let in. PeerError when not. */

@@ -46,8 +46,11 @@ Name: "{commonstartup}\Server Link (background)"; Filename: "{app}\Server Link.e
 
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Server Link"""; Flags: runhidden; StatusMsg: "Letting Server Link through the firewall…"
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Server Link"" dir=in action=allow program=""{app}\Server Link.exe"" enable=yes profile=any remoteip=localsubnet"; Flags: runhidden
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Server Link"" dir=in action=allow program=""{app}\server-link.exe"" enable=yes profile=any remoteip=localsubnet"; Flags: runhidden
+; (also Windows' own "block" rules, made when someone pressed Cancel on its "allow access?" question: they win over "allow")
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\Server Link.exe"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\server-link.exe"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Server Link"" dir=in action=allow program=""{app}\Server Link.exe"" enable=yes profile=any remoteip=localsubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fe80::/10,fc00::/7"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Server Link"" dir=in action=allow program=""{app}\server-link.exe"" enable=yes profile=any remoteip=localsubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fe80::/10,fc00::/7"; Flags: runhidden
 Filename: "{app}\Server Link.exe"; Parameters: "--daemon"; Flags: nowait runasoriginaluser
 Filename: "{app}\Server Link.exe"; Description: "Open Server Link"; Flags: nowait postinstall skipifsilent runasoriginaluser
 

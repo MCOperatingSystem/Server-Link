@@ -251,7 +251,7 @@ class SettingsPage(QWidget):
         self.messenger_here.setEnabled(messenger.on_for_network(plan))
         _set(self.ai, messenger.ai_settings().get("ai") == "1")
         self.ai.setVisible(messenger.on_for_network(plan) and messenger.here_on())
-        self.firewall.setVisible(system.firewall_blocks())
+        self.firewall.setVisible(system.firewall_blocks_known())
         code = protocol.format_code(net["code"]) if is_admin and net.get("code") else ""
         self.net.setText(f"<b>{html(plan['network']['name'])}</b>" + (f": code <b>{code}</b>" if code else "")
                          + ("" if is_admin else "<br>The network's admin changes these."))

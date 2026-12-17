@@ -20,6 +20,12 @@ case $which in
         install -dm755 "$dest/usr/lib/systemd/user/default.target.wants"
         ln -sf ../server-link.service "$dest/usr/lib/systemd/user/default.target.wants/server-link.service"
         install -m755 "$src/data/open-firewall" "$lib/open-firewall"
+        # (plain nftables/iptables forget added rules: put them back at boot and on reload)
+        install -Dm644 "$src/data/server-link-firewall.service" "$dest/usr/lib/systemd/system/server-link-firewall.service"
+        for t in multi-user.target nftables.service iptables.service ip6tables.service; do
+            install -dm755 "$dest/usr/lib/systemd/system/$t.wants"
+            ln -sf ../server-link-firewall.service "$dest/usr/lib/systemd/system/$t.wants/server-link-firewall.service"
+        done
         install -Dm644 "$src/data/server-link.firewalld.xml" "$dest/usr/lib/firewalld/services/server-link.xml"
         install -Dm644 "$src/data/org.mcos.server-link.policy" "$dest/usr/share/polkit-1/actions/org.mcos.server-link.policy"
         install -Dm644 "$src/data/server-link.desktop" "$dest/usr/share/applications/server-link.desktop"
