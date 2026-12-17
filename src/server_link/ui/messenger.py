@@ -228,7 +228,8 @@ class Messenger(QWidget):
             text = f"📎 <a href='{QUrl.fromLocalFile(m['file']).toString()}' style='color:inherit'>{esc(m['text'])}</a>"
         else:
             text = esc(m["text"])
-        status = (" · 🕓 waiting for them to be on" if m.get("waiting") else
+        status = ((f" · 🕓 not sent yet: {esc(m['why'])}" if m.get("why") else " · 🕓 waiting for them to be on")
+                  if m.get("waiting") else
                   " · not sent: the chat was taken away" if m.get("failed") else "")
         lab = QLabel(f"{text}<br><span style='font-size:8pt;color:#cbd5e1'>"
                      f"{time.strftime('%H:%M', time.localtime(m['time']))}{status}</span>")

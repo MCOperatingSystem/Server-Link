@@ -595,6 +595,7 @@ class Node(val dir: File, val events: Events = Events()) {
                     continue
                 }
                 Spares.seen(this, did, got["claim"])
+                startPulls(did, got["pull"])
                 val theirs = orderOf(got)
                 val net = network() ?: return
                 val mine = order(net["plan"].asMap(), net["signature"].asStr())
@@ -1158,7 +1159,93 @@ class Node(val dir: File, val events: Events = Events()) {
 
     // ------------------------------------------------------------------ sending
 
-    private fun openStream(other: String, cid: String): SSLSocket {
+    // When this phone can't reach the other end of a channel (its firewall, its router) but it
+    // can reach the phone, it comes and fetches: /net/state's "pull" lists the channels with
+    // something waiting for it, and it opens POST /pull/ID, which waits here for a sender.
+    private class Parked(val who: String, val sock: Socket) { @Volatile var taken = false }
+    private val parked = HashMap<String, MutableList<Parked>>()
+    private val wanted = HashMap<String, Double>()
+
+    private fun nowS() = System.currentTimeMillis() / 1000.0
+
+    private fun want(cid: String) = synchronized(parked) { wanted[cid] = nowS() }
+
+    /** Channels with something waiting that this phone couldn't deliver itself. */
+    fun wants(): List<String> = synchronized(parked) {
+        wanted.entries.removeIf { nowS() - it.value > 600 }
+        wanted.keys.sorted()
+    }
+
+    private fun takeParked(cid: String, who: String): Socket? = synchronized(parked) {
+        val p = parked[cid]?.firstOrNull { it.who == who } ?: return null
+        parked[cid]!!.remove(p)
+        wanted.remove(cid)
+        p.taken = true
+        p.sock
+    }
+
+    private fun park(cid: String, who: String, sock: Socket) {
+        val p = Parked(who, sock)
+        synchronized(parked) { parked.getOrPut(cid) { mutableListOf() }.add(p) }
+        val end = nowS() + 90
+        while (!sock.isClosed) {
+            if (!p.taken && nowS() > end) {
+                synchronized(parked) { if (!p.taken) { parked[cid]?.remove(p); return } }
+            }
+            Thread.sleep(300)
+        }
+    }
+
+    private fun pull(sock: Socket, inp: InputStream, out: OutputStream, head: Http.Head, who: String, cid: String) {
+        if (!head.headers["upgrade"].equals("server-link-channel", true))
+            return Http.respond(out, 400, mapOf("error" to "A channel needs \"Upgrade: server-link-channel\"."))
+        val ch = myChannels()[cid]
+        if (ch == null || ch["other"].asStr() != who || ch["send"] != true)
+            return Http.respond(out, 409, mapOf("error" to "That channel doesn't send to that machine from here."))
+        Http.readBody(inp, head)
+        out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: server-link-channel\r\nConnection: Upgrade\r\n\r\n".toByteArray())
+        out.flush()
+        sock.soTimeout = 0
+        park(cid, who, sock)
+    }
+
+    private val pulling = HashSet<String>()
+
+    /** Fetches what DID has for this phone but can't send (it can't reach the phone). */
+    private fun startPulls(did: String, cids: Any?) {
+        for (c in cids.asList()) {
+            val cid = c.asStr()
+            val ch = myChannels()[cid] ?: continue
+            if (ch["other"].asStr() != did || ch["type"] !in listOf("text", "files")) continue
+            if (whyNot(cid, "receive", did) != null) continue
+            val key = "$did/$cid"
+            if (!synchronized(pulling) { pulling.add(key) }) continue
+            Thread {
+                try { pullFrom(did, cid, ch["type"].asStr()) } catch (e: Exception) { }
+                finally { synchronized(pulling) { pulling.remove(key) } }
+            }.start()
+        }
+    }
+
+    private fun pullFrom(did: String, cid: String, type: String) {
+        for ((host, port) in targets(did)) {
+            val s = try { connect(did, host, port, 10000) } catch (e: Exception) { continue }
+            s.use {
+                s.outputStream.write(("POST /pull/$cid HTTP/1.1\r\nHost: server-link\r\nUpgrade: server-link-channel\r\n" +
+                    "Connection: Upgrade\r\nContent-Length: 0\r\n" + myPort().entries.joinToString("") { "${it.key}: ${it.value}\r\n" } +
+                    "\r\n").toByteArray())
+                s.outputStream.flush()
+                val inp = s.inputStream
+                if (Http.readHead(inp).status != 101) return
+                s.soTimeout = 0
+                if (type == "text") receiveText(cid, did, inp) else receiveFiles(cid, did, inp)
+            }
+            return
+        }
+    }
+
+    private fun openStream(other: String, cid: String): Socket {
+        takeParked(cid, other)?.let { return it }
         var last: Exception? = null
         for ((host, port) in targets(other)) {
             try {
@@ -1183,6 +1270,9 @@ class Node(val dir: File, val events: Events = Events()) {
                 last = e
             }
         }
+        want(cid)  // (it fetches it when it can reach this phone)
+        Thread.sleep(200)
+        takeParked(cid, other)?.let { return it }
         throw PeerError("${nameOf(other)} can't be reached right now. Check that it's switched on and on this network.")
     }
 
@@ -1392,6 +1482,7 @@ class Node(val dir: File, val events: Events = Events()) {
                         "order" to listOf(o.first, o.second, o.third), "app_version" to VERSION, "kind" to KIND,
                         "suggestion" to "none", "auto_accept" to false, "nas" to false)
                     Spares.myClaim(this)?.let { st["claim"] = it }
+                    st["pull"] = wants().filter { myChannels()[it]?.get("other") == who }
                     Http.respond(out, 200, st)
                 }
                 head.method == "POST" && path == "/net/leave" -> {
@@ -1425,6 +1516,7 @@ class Node(val dir: File, val events: Events = Events()) {
                     Http.respond(out, 200, linkedMapOf("setup" to linkedMapOf("nodes" to linkedMapOf<String, Any?>(), "links" to listOf<Any?>()),
                         "locks" to listOf<Any?>(), "phone" to true))
                 head.method == "POST" && path.startsWith("/chan/") -> channel(sock, inp, out, head, who, path.removePrefix("/chan/"))
+                head.method == "POST" && path.startsWith("/pull/") -> pull(sock, inp, out, head, who, path.removePrefix("/pull/"))
                 else -> Http.respond(out, 404, mapOf("error" to "A phone doesn't answer that."))
             }
         } catch (e: Exception) {

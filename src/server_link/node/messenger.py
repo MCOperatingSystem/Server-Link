@@ -251,7 +251,9 @@ def send_text(cid, text):
     except Exception as e:  # noqa: BLE001 - sorted out below
         if not _can_wait(cid, e):
             raise
+        why = str(e)
     mid = channels.state_add_message(cid, None, text, sent=True, waiting=True)
+    channels.note_waiting([mid], why)
     _save_outbox(outbox() + [{"id": mid, "channel": cid, "text": text}])
     return "waiting"
 
@@ -266,10 +268,14 @@ def send_files(cid, files):
     except Exception as e:  # noqa: BLE001
         if not _can_wait(cid, e):
             raise
+        why = str(e)
     box = outbox()
+    ids = []
     for f in files:
         mid = channels.state_add_message(cid, None, os.path.basename(f), True, file=f, waiting=True)
+        ids.append(mid)
         box.append({"id": mid, "channel": cid, "file": f})
+    channels.note_waiting(ids, why)
     _save_outbox(box)
     return "waiting"
 
@@ -296,9 +302,10 @@ def flush_outbox():
             else:
                 channels.send_text(cid, item["text"], record=False)
             done.append((item.get("id"), "sent"))
-        except Exception:  # noqa: BLE001 - still away: try again later
+        except Exception as e:  # noqa: BLE001 - still away: try again later
             stuck.add(cid)
             left.append(item)
+            channels.note_waiting([i.get("id") for i in box if i.get("channel") == cid], str(e))
     if len(left) != len(box):
         _save_outbox(left)
         channels.mark_messages(dict(done))

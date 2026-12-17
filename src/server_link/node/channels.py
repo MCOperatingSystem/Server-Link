@@ -58,6 +58,54 @@ class Hub:
 HUB = Hub()
 
 
+class Pulls:
+    """Streams the other machine opened to fetch what this one sends, for when this machine
+    can't reach it (its firewall, its router, its discovery) but it can reach this one."""
+
+    WANT_FOR = 600  # (seconds a failed send keeps asking the other machine to come and get it)
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.parked = {}  # cid -> [(who, sock, done event)]
+        self.wanted = {}  # cid -> time
+
+    def want(self, cid):
+        with self.lock:
+            self.wanted[cid] = time.time()
+
+    def wants(self):
+        now = time.time()
+        with self.lock:
+            self.wanted = {c: t for c, t in self.wanted.items() if now - t < self.WANT_FOR}
+            return sorted(self.wanted)
+
+    def park(self, cid, who, sock, wait=90):
+        """(the other machine's request) Waits until a sender here uses the stream."""
+        done = threading.Event()
+        with self.lock:
+            self.parked.setdefault(cid, []).append((who, sock, done))
+        if not done.wait(wait):
+            with self.lock:
+                left = [p for p in self.parked.get(cid, []) if p[2] is not done]
+                taken = len(left) == len(self.parked.get(cid, []))
+                self.parked[cid] = left
+            if taken:  # (picked up just now)
+                done.wait()
+
+    def take(self, cid, who):
+        """A parked stream from WHO for channel CID: (sock, done event), or None."""
+        with self.lock:
+            for p in self.parked.get(cid, []):
+                if p[0] == who:
+                    self.parked[cid].remove(p)
+                    self.wanted.pop(cid, None)
+                    return p[1], p[2]
+        return None
+
+
+PULLS = Pulls()
+
+
 def plugged(cid, direction):
     """True when this machine's setup has that end of the channel wired to something."""
     ends = setups.channel_ends(state.setup_state()["setup"]).get(cid) or {}
@@ -155,10 +203,21 @@ class LocalHandler(socketserver.StreamRequestHandler):
                 HUB.remove(cid, r)
             return
         ch = state.my_channels()[cid]
-        try:
-            remote = peers.open_stream(ch["other"], cid)
-        except peers.PeerError as e:
-            return self.say({"error": str(e)})
+        done = None
+        got = PULLS.take(cid, ch["other"])
+        if got:
+            remote, done = got
+        else:
+            try:
+                remote = peers.open_stream(ch["other"], cid)
+            except peers.Refused as e:
+                return self.say({"error": str(e), "refused": True})
+            except peers.PeerError as e:
+                PULLS.want(cid)  # (the other machine fetches it when it can reach this one)
+                got = PULLS.take(cid, ch["other"])
+                if not got:
+                    return self.say({"error": str(e)})
+                remote, done = got
         self.say({"ok": True})
         from .share import THROTTLE
         files = ch.get("type") == "files"
@@ -174,6 +233,8 @@ class LocalHandler(socketserver.StreamRequestHandler):
                 remote.close()
             except OSError:
                 pass
+            if done:
+                done.set()
 
     def say(self, data):
         try:
@@ -234,7 +295,8 @@ def open_local(cid, direction, port=None, timeout=10):
         answer = {}
     if not answer.get("ok"):
         sock.close()
-        raise peers.PeerError(answer.get("error") or "Server Link isn't running on this computer.")
+        error = peers.Refused if answer.get("refused") else peers.PeerError
+        raise error(answer.get("error") or "Server Link isn't running on this computer.")
     sock.settimeout(None)
     return sock
 
@@ -290,6 +352,20 @@ def messages():
 _msg_lock = threading.Lock()
 
 
+def note_waiting(ids, why):
+    """Why messages still wait (shown under them)."""
+    ids = set(ids)
+    with _msg_lock:
+        msgs = messages()
+        changed = False
+        for m in msgs:
+            if m.get("id") in ids and m.get("waiting") and m.get("why") != why:
+                m["why"] = why
+                changed = True
+        if changed:
+            store.save(messages_path(), msgs)
+
+
 def state_add_message(cid, who, text, sent, file=None, waiting=False):
     """Keeps a message for the chats. Its id."""
     import secrets
@@ -313,6 +389,7 @@ def mark_messages(outcome):
             how = outcome.get(m.get("id"))
             if how:
                 m.pop("waiting", None)
+                m.pop("why", None)
                 if how == "gone":
                     m["failed"] = True
         store.save(messages_path(), msgs)
