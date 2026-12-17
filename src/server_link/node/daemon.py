@@ -13,6 +13,8 @@ sides show a certificate the network's admin signed):
   GET  /net/setup                    this machine's inside setup (the admin may look)
   POST /net/leave                    a member leaves (admin only)
   POST /chan/ID                      a stream into a channel (Upgrade: server-link-channel)
+  POST /pull/ID                      a stream out of a channel, fetched by its other end when
+                                     this machine can't reach it (GET /net/state's "pull" says when)
 It lets this machine's own apps plug into channels on 127.0.0.1:47850 (see channels.py),
 runs the chat and folder nodes of the inside setup, takes the admin's suggestions where
 this machine says so, and keeps the plan the same everywhere."""
@@ -146,7 +148,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 taken = state.adopt(data.get("plan") or {}, data.get("signature") or "")
                 return _send_json(self, 200, {"taken": taken})
             if path == "/net/state" and method == "GET":
-                return _send_json(self, 200, describe(net))
+                return _send_json(self, 200, describe(net, who))
             if path == "/net/leave" and method == "POST":
                 _drain(self)
                 if not state.is_admin(net):
@@ -180,6 +182,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return _send_json(self, 200, state.describe_setup())
             if path.startswith("/chan/") and method == "POST":
                 return self.channel(who, path[len("/chan/"):])
+            if path.startswith("/pull/") and method == "POST":
+                return self.pull(who, path[len("/pull/"):])
             return self.error(404, "Not here.")
         except (ConnectionError, ssl.SSLError, BrokenPipeError):
             self.close_connection = True
@@ -258,6 +262,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         channels.incoming(cid, who, self.rfile)
 
 
+    def pull(self, who, cid):
+        """The other end of channel CID fetches what this machine sends into it (it can reach
+        this machine, this machine can't reach it)."""
+        if self.headers.get("Upgrade", "").lower() != "server-link-channel":
+            return self.error(400, "A channel needs \"Upgrade: server-link-channel\".")
+        ch = state.my_channels().get(cid)
+        if not ch or ch["other"] != who or not ch["send"]:
+            return self.error(409, "That channel doesn't send to that machine from here.")
+        _drain(self)
+        self.send_response(101)
+        self.send_header("Upgrade", "server-link-channel")
+        self.send_header("Connection", "Upgrade")
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = True
+        self.connection.settimeout(None)
+        channels.PULLS.park(cid, who, self.connection)
+
+
 def _drain(h):
     if getattr(h, "_drained", False):
         return
@@ -270,12 +293,46 @@ def _drain(h):
         n -= len(block)
 
 
-def describe(net):
+def describe(net, who=None):
     """This machine as the others see it."""
-    return {"device": state.identity()["device"], "version": net["plan"].get("version", 0),
+    pull = {"pull": _pulls_for(who)} if who else {}
+    return {**pull, "device": state.identity()["device"], "version": net["plan"].get("version", 0),
             "order": list(state.plan_order(net["plan"], net.get("signature", ""))),
             "app_version": paths.version(), "kind": state.kind(), "suggestion": state.suggestion_state(net),
             "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"], **_nas_space(), **_claim()}
+
+
+def _pulls_for(who):
+    """Channels with something to send to WHO that this machine couldn't deliver itself."""
+    mine = state.my_channels()
+    return [c for c in channels.PULLS.wants() if (mine.get(c) or {}).get("other") == who]
+
+
+_pulling = set()
+
+
+def start_pulls(did, cids):
+    """Fetches what DID has for this machine but can't send (it can't reach this one)."""
+    for cid in cids or []:
+        ch = state.my_channels().get(cid) if isinstance(cid, str) else None
+        if not ch or ch["other"] != did or (did, cid) in _pulling:
+            continue
+        if channels.why_not(cid, "receive", did) or not channels.HUB.listeners(cid):
+            continue
+        _pulling.add((did, cid))
+
+        def run(cid=cid):
+            try:
+                sock, rfile = peers.open_stream(did, cid, pull=True)
+                try:
+                    channels.incoming(cid, did, rfile)
+                finally:
+                    sock.close()
+            except (peers.PeerError, OSError, ValueError):
+                pass
+            finally:
+                _pulling.discard((did, cid))
+        threading.Thread(target=run, daemon=True).start()
 
 
 def _claim():
@@ -402,6 +459,7 @@ def sync_plans():
             nas.seen(did, got.get("nas"), got.get("nas_used"), got.get("nas_limit"))
             from . import spares
             spares.seen(did, got.get("claim"))
+            start_pulls(did, got.get("pull"))
             theirs = state.order_of(got)
             cur = state.network()
             mine = state.plan_order(cur["plan"], cur.get("signature", "")) if cur else (0, 0, "")

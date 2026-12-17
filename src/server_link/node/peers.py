@@ -106,6 +106,18 @@ def targets(device):
     return list(dict.fromkeys(out))
 
 
+def my_port():
+    """The port this machine's service answers on (told to the others with every request, so
+    a machine that can't find this one on the network by itself still knows where it is)."""
+    info = store.load(os.path.join(paths.state(), "service.json"), {})
+    return info.get("port") if isinstance(info.get("port"), int) else None
+
+
+def _with_port(headers):
+    p = my_port()
+    return dict(headers or {}, **({"X-Server-Link-Port": str(p)} if p else {}))
+
+
 def open_request(device, method, path, body=None, headers=None, timeout=15, chunked=False):
     """(connection, response) of a request to another member: the caller reads and closes both."""
     ctx = _context()
@@ -113,7 +125,7 @@ def open_request(device, method, path, body=None, headers=None, timeout=15, chun
     for host, port in targets(device):
         conn = Connection(host, port, ctx, expect=device, timeout=timeout)
         try:
-            conn.request(method, path, body=body, headers=headers or {}, encode_chunked=chunked)
+            conn.request(method, path, body=body, headers=_with_port(headers), encode_chunked=chunked)
             r = conn.getresponse()
             _good[device] = (host, port)
             return conn, r
@@ -205,26 +217,37 @@ def _joined(answer, cert):
     return net["plan"]["network"]["name"]
 
 
-def open_stream(device, cid, timeout=10):
-    """A raw encrypted stream into channel CID on DEVICE (what's written arrives there)."""
+class Refused(PeerError):
+    """The other machine answered, and said no (not "can't be reached")."""
+
+
+def open_stream(device, cid, timeout=10, pull=False):
+    """A raw encrypted stream into channel CID on DEVICE (what's written arrives there).
+    pull: the other way round, a stream out of channel CID on DEVICE (what it writes arrives
+    here): for when DEVICE can't reach this machine but this one can reach it."""
     ctx = _context()
     last = None
+    extra = "".join(f"{k}: {v}\r\n" for k, v in _with_port({}).items())
     for host, port in targets(device):
         conn = Connection(host, port, ctx, expect=device, timeout=timeout)
         try:
             conn.connect()
             sock = conn.sock
-            sock.sendall(f"POST /chan/{cid} HTTP/1.1\r\nHost: server-link\r\nUpgrade: server-link-channel\r\n"
-                         f"Connection: Upgrade\r\nContent-Length: 0\r\n\r\n".encode())
+            sock.sendall(f"POST /{'pull' if pull else 'chan'}/{cid} HTTP/1.1\r\nHost: server-link\r\n"
+                         f"Upgrade: server-link-channel\r\nConnection: Upgrade\r\n{extra}"
+                         f"Content-Length: 0\r\n\r\n".encode())
             r = http.client.HTTPResponse(sock)
             r.begin()
             if r.status != 101:
                 raw = r.read()
                 conn.close()
-                raise PeerError(_error_text(raw, f"{name_of(device)} said no ({r.status})."))
+                raise Refused(_error_text(raw, f"{name_of(device)} said no ({r.status})."))
             _good[device] = (host, port)
             sock.settimeout(None)
             conn.sock = None  # (the caller owns the socket now)
+            if pull:  # (what the other machine wrote may already be in the response's buffer)
+                fp, r.fp = r.fp, None  # (else the response closes it when it's thrown away)
+                return sock, fp
             return sock
         except PeerError:
             raise
