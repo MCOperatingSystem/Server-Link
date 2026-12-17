@@ -112,9 +112,12 @@ class App : Application() {
     fun listen(f: () -> Unit) = synchronized(listeners) { listeners.add(f) }
     fun unlisten(f: () -> Unit) = synchronized(listeners) { listeners.remove(f) }
 
+    /** Goes up on every change: the screens (Compose) read it, so they show the newest state. */
+    val version = androidx.compose.runtime.mutableIntStateOf(0)
+
     fun changed() {
         val all = synchronized(listeners) { listeners.toList() }
-        main.post { all.forEach { it() } }
+        main.post { version.intValue++; all.forEach { it() } }
     }
 
     /** Who a channel's other end is. */
@@ -130,7 +133,7 @@ class App : Application() {
         if (file != null) publish(file, from)
         if (openChat == who && current == slot) return
         val text = if (file != null) "sent you ${File(file).name}" else m["text"].asStr()
-        val open = Intent(this, ChatActivity::class.java).putExtra("device", who).putExtra("slot", slot)
+        val open = Intent(this, MainActivity::class.java).putExtra("device", who).putExtra("slot", slot)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pi = PendingIntent.getActivity(this, who.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(this, CH_MESSAGES)

@@ -574,6 +574,22 @@ class Node(val dir: File, val events: Events = Events()) {
         return true
     }
 
+    private val lastOk = HashMap<String, Double>()
+    private val peerInfo = HashMap<String, Map<String, Any?>>()
+
+    /** (also for the app's screenshots) That machine answered just now. */
+    fun heardFrom(did: String, info: Map<String, Any?>? = null) = synchronized(lastOk) {
+        lastOk[did] = System.currentTimeMillis() / 1000.0
+        if (info != null) peerInfo[did] = info
+    }
+
+    /** Has this phone heard from that machine lately (or is it this phone)? */
+    fun online(did: String): Boolean = did == device ||
+        synchronized(lastOk) { System.currentTimeMillis() / 1000.0 - (lastOk[did] ?: 0.0) < 90 }
+
+    /** What that machine said about itself last (its version, NAS, ...): empty when unknown. */
+    fun peerState(did: String): Map<String, Any?> = synchronized(lastOk) { peerInfo[did] ?: emptyMap() }
+
     /** Asks the machines it can find for their plan; takes a newer one, passes its own on. */
     fun syncPlans() {
         val plan = plan()
@@ -595,6 +611,7 @@ class Node(val dir: File, val events: Events = Events()) {
                     continue
                 }
                 Spares.seen(this, did, got["claim"])
+                heardFrom(did, got)
                 startPulls(did, got["pull"])
                 val theirs = orderOf(got)
                 val net = network() ?: return
@@ -1116,6 +1133,22 @@ class Node(val dir: File, val events: Events = Events()) {
         return id
     }
 
+    /** Why messages still wait (shown under them). */
+    fun noteWaiting(ids: Set<String>, why: String) {
+        if (ids.isEmpty() || why.isEmpty()) return
+        var changed = false
+        synchronized(lock) {
+            val all = messages().map { m ->
+                if (m["id"].asStr() in ids && m["waiting"] == true && m["why"] != why) {
+                    changed = true
+                    LinkedHashMap(m).apply { put("why", why) }
+                } else m
+            }
+            if (changed) save("messages.json", all)
+        }
+        if (changed) events.changed()
+    }
+
     // A message to a machine that's off (or while this phone is away from home) waits here
     // and goes once that machine can be reached, like a phone messenger.
     fun outbox(): List<Map<String, Any?>> = (try {
@@ -1141,6 +1174,7 @@ class Node(val dir: File, val events: Events = Events()) {
             } catch (e: Exception) {
                 stuck.add(cid)
                 left.add(item)
+                noteWaiting(box.filter { it["channel"] == cid }.map { it["id"].asStr() }.toSet(), e.message ?: "")
             }
         }
         if (left.size == box.size) return
@@ -1148,7 +1182,7 @@ class Node(val dir: File, val events: Events = Events()) {
             save("outbox.json", left)
             val all = messages().map { m ->
                 val how = done[m["id"].asStr()] ?: return@map m
-                LinkedHashMap(m).apply { remove("waiting"); if (how == "gone") put("failed", true) }
+                LinkedHashMap(m).apply { remove("waiting"); remove("why"); if (how == "gone") put("failed", true) }
             }
             save("messages.json", all)
         }
@@ -1286,6 +1320,7 @@ class Node(val dir: File, val events: Events = Events()) {
         } catch (e: PeerError) {
             val id = addMessage(cid, null, t, true, waiting = true)
             synchronized(lock) { save("outbox.json", outbox() + linkedMapOf<String, Any?>("id" to id, "channel" to cid, "text" to t)) }
+            noteWaiting(setOf(id), e.message ?: "")
             return "waiting"
         }
         addMessage(cid, null, t, true)
@@ -1465,6 +1500,7 @@ class Node(val dir: File, val events: Events = Events()) {
             }
             val net = network()
             val who = if (net == null) null else (sock as? SSLSocket)?.let { Crypto.memberOf(it, net["ca"].asStr()) }
+            if (who != null) heardFrom(who)
             if (net != null && who != null && head.method == "GET" && path == "/net/plan")  // (also to one taken out while away)
                 return Http.respond(out, 200, linkedMapOf("plan" to net["plan"], "signature" to net["signature"]))
             if (net == null || who == null || who !in net["plan"].asMap()["members"].asMap())
