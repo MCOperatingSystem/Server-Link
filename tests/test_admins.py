@@ -7,7 +7,6 @@ everywhere. A non-creator admin can leave the network."""
 
 import os
 import sys
-import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -23,7 +22,8 @@ class AdminsTest(unittest.TestCase):
         cls.all = [cls.me, cls.sister, cls.dad]
         for m in cls.all:
             m.see(*[o for o in cls.all if o is not m])
-        time.sleep(1.5)
+        for m in cls.all:
+            m.ready()
 
     @classmethod
     def tearDownClass(cls):

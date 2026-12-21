@@ -71,7 +71,7 @@ double-click empty space to add, Delete to remove, Ctrl+A picks all, Ctrl+L tidi
 
 ## Windows and Android
 
-- **Windows**: `server-link-VERSION-windows-setup.exe` from the release. (Windows may say it
+- **Windows**: `server-link-VERSION-windows-setup.exe` from the release (`-windows-arm64-setup.exe` for ARM computers). (Windows may say it
   "protected your PC" because the installer isn't signed: click **More info**, then **Run anyway**.) It starts Server Link's
   service when you sign in, lets it through the firewall for machines on the same network, and brings
   ffmpeg along. Virtual machines need QEMU for Windows installed; the virtual camera and

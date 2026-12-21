@@ -1,7 +1,10 @@
 # Builds the Windows installer of Server Link (GitHub Actions, windows-latest):
 # PyInstaller makes the programs, ffmpeg/ffplay and whisper.cpp go in "tools", Inno Setup
-# makes out\server-link-VERSION-windows-setup.exe.
+# makes out\server-link-VERSION-windows-setup.exe; on an ARM machine (windows-11-arm):
+# out\server-link-VERSION-windows-arm64-setup.exe.
 param([string]$Version = "0.0.0")
+$arm = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64"
+$win = if ($arm) { "winarm64" } else { "win64" }  # (in ffmpeg's file names)
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path "$PSScriptRoot\..\.."
 Set-Location $root
@@ -27,7 +30,7 @@ for ($try = 1; $try -le 4 -and -not $got; $try++) {
     foreach ($rel in $rels) {
       Write-Host "ffmpeg release $($rel.tag_name): $(@($rel.assets).Count) files"
       # (in "latest": ffmpeg-master-latest-win64-gpl.zip; in the dated ones: ffmpeg-N-...-win64-gpl.zip)
-      $urls += $rel.assets | Where-Object { $_.name -match '^ffmpeg-.*-win64-gpl(-[0-9.]+)?\.zip$' } |
+      $urls += $rel.assets | Where-Object { $_.name -match "^ffmpeg-.*-$win-gpl(-[0-9.]+)?\.zip`$" } |
         Sort-Object { if ($_.name -match '^ffmpeg-(master|N-)') { 0 } else { 1 } } | ForEach-Object { $_.browser_download_url }
     }
   } catch { Write-Warning "Couldn't list ffmpeg builds: $_" }
@@ -46,7 +49,8 @@ if (-not $got) { throw "No ffmpeg build for Windows could be downloaded." }
 Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-x -Force
 Get-ChildItem ffmpeg-x -Recurse -Include ffmpeg.exe, ffplay.exe, ffprobe.exe | Copy-Item -Destination $tools
 
-# whisper.cpp (speech to text; its model is downloaded the first time it's used)
+# whisper.cpp (speech to text; its model is downloaded the first time it's used). Its
+# Intel/AMD build on ARM too: Windows runs it emulated.
 $asset = $null
 $rels = Invoke-RestMethod -Headers $headers "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=15"
 foreach ($rel in $rels) {
@@ -73,6 +77,7 @@ if ($LASTEXITCODE -ne 0) { throw "server-link.exe --help failed" }
 
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
-& $iscc "/DAppVersion=$Version" packaging\windows\server-link.iss
+$archs = if ($arm) { "/DArm64" } else { "/DX64" }
+& $iscc "/DAppVersion=$Version" $archs packaging\windows\server-link.iss
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
 Get-ChildItem out

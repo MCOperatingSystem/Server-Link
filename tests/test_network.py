@@ -53,6 +53,13 @@ class Machine:
         self.proc = subprocess.Popen([sys.executable, os.path.join(self.src, "server-link"), "--daemon"], env=self.env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def ready(self):
+        """Wait until it answers others: starting takes a few seconds on a slow computer."""
+        def answers():
+            socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+            return True
+        wait(answers, timeout=60)
+
     def cli(self, *args, ok=True):
         r = subprocess.run([sys.executable, os.path.join(self.src, "server-link"), *args], env=self.env,
                            capture_output=True, text=True, timeout=60)
@@ -130,7 +137,8 @@ class NetworkTest(unittest.TestCase):
         cls.all = [cls.me, cls.sister, cls.server]
         for m in cls.all:
             m.see(*[o for o in cls.all if o is not m])
-        time.sleep(1.5)
+        for m in cls.all:
+            m.ready()
 
     @classmethod
     def tearDownClass(cls):
