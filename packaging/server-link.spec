@@ -16,6 +16,9 @@ Requires:       /usr/bin/ffmpeg
 Requires:       systemd
 Requires:       polkit
 Requires:       qemu-system-x86-core
+# (ARM computers run ARM machines, and Intel/AMD ones slowly)
+Requires:       (qemu-system-aarch64-core if glibc(aarch-64))
+Requires:       (edk2-aarch64 if glibc(aarch-64))
 Requires:       qemu-img
 Requires:       qemu-audio-pa
 Requires:       espeak-ng

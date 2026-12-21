@@ -17,11 +17,20 @@ DefaultDirName={autopf}\Server Link
 DefaultGroupName=Server Link
 DisableProgramGroupPage=yes
 OutputDir=..\..\out
+#ifdef Arm64
+OutputBaseFilename=server-link-{#AppVersion}-windows-arm64-setup
+#else
 OutputBaseFilename=server-link-{#AppVersion}-windows-setup
+#endif
 Compression=lzma2/max
 SolidCompression=yes
+#ifdef Arm64
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 PrivilegesRequired=admin
 WizardStyle=modern
 UninstallDisplayName=Server Link

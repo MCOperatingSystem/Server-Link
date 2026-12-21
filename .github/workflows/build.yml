@@ -1,7 +1,8 @@
 # Tests Server Link and builds its two packages (server-link for every machine, and
 # server-link-server, which marks a machine as a server run by the network's admin),
 # each as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and Arch package, and the Windows
-# installer (server-link-VERSION-windows-setup.exe; a checkbox in it makes a server) and the
+# installer (server-link-VERSION-windows-setup.exe, and -windows-arm64-setup.exe for ARM
+# computers; a checkbox in it makes a server) and the
 # Android app (server-link-VERSION.apk: joins a network, MCOS Messenger, text and files). Every merge to main publishes all six as a new release by itself: the newest
 # release's version with its last number raised (v0.1.0 -> v0.1.1). To start a bigger
 # version, make that release on GitHub's Releases page (e.g. v0.2.0); the packages are
@@ -55,7 +56,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pyqt6 python3-zeroconf python3-cryptography ffmpeg libegl1 libxkbcommon0 qemu-system-x86 qemu-utils espeak-ng
+          sudo apt-get install -y python3-pyqt6 python3-zeroconf python3-cryptography ffmpeg libegl1 libxkbcommon0 qemu-system-x86 qemu-system-arm qemu-efi-aarch64 qemu-utils espeak-ng
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -73,6 +74,19 @@ jobs:
         env:
           SERVER_LINK_COMPAT_PHONE: "1"  # (test_compat also builds earlier releases' phone core)
         run: python3 -m unittest discover -s tests -v
+
+  # The packages fit every processor; this checks the ones that matter most on an ARM computer:
+  # Server Link's own tests, and a virtual machine (an ARM one there)
+  test-arm:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pyqt6 python3-zeroconf python3-cryptography ffmpeg libegl1 libxkbcommon0 qemu-system-arm qemu-efi-aarch64 qemu-utils espeak-ng
+      - name: Test
+        run: python3 -m unittest -v tests.test_vm tests.test_network
 
   rpm:
     needs: version
@@ -149,7 +163,14 @@ jobs:
 
   windows:
     needs: version
-    runs-on: windows-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
     env:
       PYTHONUTF8: "1"
     steps:
@@ -190,7 +211,7 @@ jobs:
           Stop-Process -Name "Server Link" -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: server-link-windows
+          name: server-link-windows-${{ matrix.arch }}
           path: out/*.exe
 
   android:
@@ -231,7 +252,7 @@ jobs:
 
   release:
     if: github.event_name == 'push'
-    needs: [version, test, rpm, arch, deb, windows, android]
+    needs: [version, test, test-arm, rpm, arch, deb, windows, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
