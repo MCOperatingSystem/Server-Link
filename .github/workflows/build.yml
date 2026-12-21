@@ -265,8 +265,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l out
-          # both Linux packages in all three kinds, the Windows installer and the Android APK
-          test "$(ls out | wc -l)" -eq 8
+          # both Linux packages in all three kinds, the Windows installers (x64 and ARM) and the Android APK
+          test "$(ls out | wc -l)" -eq 9
           tag=v${{ needs.version.outputs.version }}
           # a release made on GitHub's Releases page already exists: add the packages to it
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
