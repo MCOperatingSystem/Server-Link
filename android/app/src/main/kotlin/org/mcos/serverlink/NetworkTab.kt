@@ -78,15 +78,10 @@ import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
 
-/** A machine of the network, as the screens show it. */
+/** A machine of the network, as the screens show it. nas/connectedAi: what it does for the network. */
 data class Machine(val id: String, val name: String, val kind: String, val admin: Boolean, val creator: Boolean,
-                   val me: Boolean, val online: Boolean, val ai: Boolean)
-
-/** A channel between two machines (an end may be "" = not connected yet). */
-data class Chan(val id: String, val name: String, val type: String, val a: String, val b: String, val both: Boolean,
-                val auto: Boolean) {
-    val label get() = name.ifEmpty { kindName(type) }
-}
+                   val me: Boolean, val online: Boolean, val ai: Boolean, val nas: Boolean = false,
+                   val connectedAi: Boolean = false, val serverAi: Boolean = false)
 
 fun machinesOf(node: Node): List<Machine> {
     val plan = node.plan()
@@ -95,16 +90,13 @@ fun machinesOf(node: Node): List<Machine> {
         val m = v.asMap()
         val claimed = Spares.claimedName(node, d)
         if (m["spare"].asBool() && claimed == null) return@mapNotNull null  // (a free place nobody took)
+        val st = node.peerState(d)
+        val nasOn = plan["network"].asMap()["nas"] != false
         Machine(d, claimed ?: m["name"].asStr("?"), m["kind"].asStr("pc"), d in admins, d == plan["admin"], d == node.device,
-            node.online(d), m["ai_contact"].asBool())
+            node.online(d), m["ai_contact"].asBool(), nasOn && st["nas"].asBool() && m["kind"] != "phone",
+            st["ai"].asMap()["on"].asBool(), m["roles"].asMap()["ai"].asBool())
     }.sortedWith(compareBy({ !it.me }, { it.name.lowercase() }))
 }
-
-fun chansOf(node: Node, auto: Boolean): List<Chan> = node.plan()["channels"].asMap().map { (cid, v) ->
-    val c = v.asMap()
-    Chan(cid, c["name"].asStr(), c["type"].asStr("text"), c["a"].asStr(), c["b"].asStr(), c["both"].asBool(),
-        c["messenger"].asBool() || c["nas"].asBool())
-}.filter { auto || !it.auto }
 
 /** This phone's address on the Wi-Fi (others can join with it). */
 fun lanAddress(): String? = try {
@@ -121,13 +113,10 @@ fun NetworkTab(open: (String) -> Unit) {
     val node = liveNode()
     val admin = node.isAdmin()
     val machines = machinesOf(node)
-    var showAuto by remember { mutableStateOf(false) }
-    val chans = chansOf(node, showAuto)
     var machineSheet by remember { mutableStateOf<String?>(null) }
-    var chanSheet by remember { mutableStateOf<String?>(null) }
-    var newChannel by remember { mutableStateOf(false) }
     var pickNet by remember { mutableStateOf(false) }
     val netName = node.plan()["network"].asMap()["name"].asStr("Your network")
+    val messengerOn = node.plan()["network"].asMap()["messenger"] != false
 
     Scaffold(contentWindowInsets = WindowInsets(0),
         topBar = {
@@ -147,52 +136,49 @@ fun NetworkTab(open: (String) -> Unit) {
                     DropdownMenuItem(text = { Text("Join or make another network") }, onClick = { pickNet = false; app.addNetwork() })
                 }
             })
-        },
-        floatingActionButton = {
-            if (admin) ExtendedFloatingActionButton(onClick = { newChannel = true },
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) }, text = { Text("New channel") })
         }) { pad ->
         LazyColumn(Modifier.padding(pad).fillMaxSize().padding(horizontal = 16.dp)) {
             item { AsksCard(node) }
             if (admin) item { CodeCard(node) }
             item {
-                SectionTitle("Map")
-                InfoCard(color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    NetworkMap(machines, chans) { machineSheet = it }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FilterChip(selected = showAuto, onClick = { showAuto = !showAuto },
-                            label = { Text("Messenger & NAS channels too") })
-                    }
-                    Legend()
-                }
+                SectionTitle("What the network does")
+                RoleCard("💬", "Messenger", if (messengerOn) "Everyone here can message each other and send files." else "An admin turned it off.",
+                    on = messengerOn) { open("messenger") }
+                RoleCard("💾", "NAS", machines.filter { it.nas }.let { n ->
+                    if (n.isEmpty()) "No computer is a NAS yet. Turn it on in Server Link on a computer."
+                    else "${n.joinToString { it.name }} keep${if (n.size == 1) "s" else ""} the shared folder" +
+                        (if (n.size > 1) ", each with a copy of it." else ". Make a second one for a backup.") }, on = machines.any { it.nas }) { open("nas") }
+                RoleCard("🤖", "Connected AI", machines.firstOrNull { it.connectedAi }?.let {
+                    "${it.name} is the network's AI. The computers' MCOS assistant uses it by itself."
+                } ?: "No computer is the network's AI yet. Turn it on in Server Link on the computer with the best graphics card.",
+                    on = machines.any { it.connectedAi }, onClick = null)
             }
             item { SectionTitle("Machines") }
             items(machines.size) { i ->
                 val m = machines[i]
                 MachineRow(m) { machineSheet = m.id }
             }
-            item { SectionTitle("Channels") }
-            val shown = chans.filter { !it.auto || showAuto }
-            if (shown.isEmpty()) item {
-                Muted(if (admin) "No channels yet. Make one with \"New channel\": text, files, live video or sound between two machines."
-                else "No channels yet. The network's admin makes them.", Modifier.padding(4.dp))
-            }
-            items(shown.size) { i -> ChanRow(node, shown[i], machines) { chanSheet = shown[i].id } }
             item { ThisPhoneCard(node, open) }
-            item { Spacer(Modifier.height(96.dp)) }
+            item { Spacer(Modifier.height(32.dp)) }
         }
     }
-    machineSheet?.let { id -> machines.firstOrNull { it.id == id }?.let { MachineSheet(node, it, chansOf(node, true)) { machineSheet = null } } ?: run { machineSheet = null } }
-    chanSheet?.let { id -> chansOf(node, true).firstOrNull { it.id == id }?.let { ChanSheet(node, it, machines, open) { chanSheet = null } } ?: run { chanSheet = null } }
-    if (newChannel) NewChannelDialog(node, machines) { newChannel = false }
+    machineSheet?.let { id -> machines.firstOrNull { it.id == id }?.let { MachineSheet(node, it) { machineSheet = null } } ?: run { machineSheet = null } }
 }
 
+/** One thing the network does, and whether it's on. */
 @Composable
-private fun Legend() {
-    @OptIn(ExperimentalLayoutApi::class)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(top = 4.dp)) {
-        for (t in listOf("text", "files", "video", "audio", "input")) Tag(kindName(t), kindColor(t))
+private fun RoleCard(emoji: String, title: String, text: String, on: Boolean, onClick: (() -> Unit)?) {
+    Spacer(Modifier.height(8.dp))
+    InfoCard(color = if (on) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(emoji, fontSize = 28.sp)
+            Column(Modifier.padding(start = 14.dp).weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (on) Text("On", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
     }
 }
 
@@ -209,100 +195,11 @@ private fun MachineRow(m: Machine, onClick: () -> Unit) {
             }
         },
         trailingContent = {
-            Tags(if (m.creator) "Made it" to MaterialTheme.colorScheme.primary else if (m.admin) "Admin" to MaterialTheme.colorScheme.primary else null,
-                if (m.ai) "AI" to MaterialTheme.colorScheme.tertiary else null)
+            Tags(if (m.nas) "NAS" to MaterialTheme.colorScheme.secondary else null,
+                if (m.connectedAi) "AI" to MaterialTheme.colorScheme.tertiary else null,
+                if (m.creator) "Made it" to MaterialTheme.colorScheme.primary else if (m.admin) "Admin" to MaterialTheme.colorScheme.primary else null)
         })
 }
-
-@Composable
-private fun ChanRow(node: Node, c: Chan, machines: List<Machine>, onClick: () -> Unit) {
-    fun nameOf(d: String) = if (d.isEmpty()) "not connected yet" else machines.firstOrNull { it.id == d }?.name ?: node.nameOf(d)
-    ListItem(modifier = Modifier.clickable(onClick = onClick),
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        leadingContent = { Tag(kindName(c.type), kindColor(c.type)) },
-        headlineContent = { Text(c.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = { Text("${nameOf(c.a)} ${if (c.both) "⇄" else "→"} ${nameOf(c.b)}", maxLines = 1, overflow = TextOverflow.Ellipsis) })
-}
-
-/** The machines around a circle (this phone at the bottom) and the channels as coloured lines between them. */
-@Composable
-fun NetworkMap(machines: List<Machine>, chans: List<Chan>, onMachine: (String) -> Unit) {
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val r = with(density) { 24.dp.toPx() }
-    val labelStyle = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
-    val ring = MaterialTheme.colorScheme.secondaryContainer
-    val meRing = MaterialTheme.colorScheme.primary
-    val online = Color(0xFF22C55E)
-    var spots by remember { mutableStateOf(emptyMap<String, Offset>()) }
-    Canvas(Modifier.fillMaxWidth().height(if (machines.size > 4) 320.dp else 260.dp).pointerTap { at ->
-        spots.entries.minByOrNull { hypot(it.value.x - at.x, it.value.y - at.y) }
-            ?.takeIf { hypot(it.value.x - at.x, it.value.y - at.y) < r * 2 }?.let { onMachine(it.key) }
-    }) {
-        val n = machines.size
-        val cx = size.width / 2
-        val cy = size.height / 2 - r * 0.3f
-        val radius = min(size.width, size.height) / 2 - r * 2.2f
-        val pos = HashMap<String, Offset>()
-        machines.forEachIndexed { i, m ->
-            pos[m.id] = if (n == 1) Offset(cx, cy) else {
-                val a = Math.PI / 2 + 2 * Math.PI * i / n  // (the first, this phone, at the bottom)
-                Offset(cx + (radius * cos(a)).toFloat(), cy + (radius * sin(a)).toFloat())
-            }
-        }
-        spots = pos
-        // channels: several between the same two machines bend apart
-        val pairs = chans.filter { it.a in pos && it.b in pos }.groupBy { listOf(it.a, it.b).sorted() }
-        for ((_, list) in pairs) list.forEachIndexed { k, c ->
-            val p = pos.getValue(c.a)
-            val q = pos.getValue(c.b)
-            val dx = q.x - p.x
-            val dy = q.y - p.y
-            val len = hypot(dx, dy).coerceAtLeast(1f)
-            val sign = if (listOf(c.a, c.b).sorted()[0] == c.a) 1 else -1
-            val bend = (k - (list.size - 1) / 2f) * r * 1.1f * sign
-            val ctrl = Offset((p.x + q.x) / 2 - dy / len * bend, (p.y + q.y) / 2 + dx / len * bend)
-            fun edge(from: Offset, to: Offset): Offset {
-                val ex = to.x - from.x
-                val ey = to.y - from.y
-                val l = hypot(ex, ey).coerceAtLeast(1f)
-                return Offset(from.x + ex / l * (r + 4), from.y + ey / l * (r + 4))
-            }
-            val start = edge(p, ctrl)
-            val end = edge(q, ctrl)
-            val color = kindColor(c.type)
-            val path = Path().apply { moveTo(start.x, start.y); quadraticBezierTo(ctrl.x, ctrl.y, end.x, end.y) }
-            drawPath(path, color, style = Stroke(width = 5f))
-            fun arrow(tip: Offset, from: Offset) {
-                val ang = atan2(tip.y - from.y, tip.x - from.x)
-                val s = 16f
-                val head = Path().apply {
-                    moveTo(tip.x, tip.y)
-                    lineTo(tip.x - s * cos(ang - 0.45f), tip.y - s * sin(ang - 0.45f))
-                    lineTo(tip.x - s * cos(ang + 0.45f), tip.y - s * sin(ang + 0.45f))
-                    close()
-                }
-                drawPath(head, color)
-            }
-            arrow(end, ctrl)
-            if (c.both) arrow(start, ctrl)
-        }
-        // machines
-        for (m in machines) {
-            val o = pos.getValue(m.id)
-            drawCircle(ring, r, o)
-            if (m.me) drawCircle(meRing, r, o, style = Stroke(width = 5f))
-            val emoji = measurer.measure(AnnotatedString(kindEmoji(m.kind)), TextStyle(fontSize = 20.sp))
-            drawText(emoji, topLeft = Offset(o.x - emoji.size.width / 2, o.y - emoji.size.height / 2))
-            if (m.online) drawCircle(online, r * 0.22f, Offset(o.x + r * 0.72f, o.y - r * 0.72f))
-            val label = measurer.measure(AnnotatedString(if (m.name.length > 14) m.name.take(13) + "…" else m.name), labelStyle)
-            drawText(label, topLeft = Offset(o.x - label.size.width / 2, o.y + r + 4))
-        }
-    }
-}
-
-private fun Modifier.pointerTap(onTap: (Offset) -> Unit): Modifier =
-    this.then(Modifier.pointerInput(Unit) { detectTapGestures(onTap = onTap) })
 
 /** Someone asks to join without the code: the admin allows it or not. */
 @Composable
@@ -359,9 +256,9 @@ private fun CodeCard(node: Node) {
 private fun ThisPhoneCard(node: Node, open: (String) -> Unit) {
     val context = LocalContext.current
     val mine = node.myChannels().filter { it.value["messenger"] != true && it.value["nas"] != true }
-    SectionTitle("This phone")
+    if (mine.isEmpty()) return
+    SectionTitle("Also on this phone")
     InfoCard {
-        if (mine.isEmpty()) Muted("No channels to this phone yet (besides Messenger's).")
         for ((cid, ch) in mine) {
             val type = ch["type"].asStr()
             val other = ch["other"].asStr()
@@ -387,7 +284,7 @@ private fun ThisPhoneCard(node: Node, open: (String) -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MachineSheet(node: Node, m: Machine, chans: List<Chan>, close: () -> Unit) {
+private fun MachineSheet(node: Node, m: Machine, close: () -> Unit) {
     val admin = node.isAdmin()
     val creator = node.isCreator()
     var renaming by remember { mutableStateOf(false) }
@@ -412,23 +309,19 @@ private fun MachineSheet(node: Node, m: Machine, chans: List<Chan>, close: () ->
             Tags(if (m.creator) "Made the network" to MaterialTheme.colorScheme.primary else if (m.admin) "Admin" to MaterialTheme.colorScheme.primary else null,
                 if (m.ai) "AI contact" to MaterialTheme.colorScheme.tertiary else null,
                 if (m.me) "This phone" to MaterialTheme.colorScheme.secondary else null)
-            val with = chans.filter { it.a == m.id || it.b == m.id }
-            SectionTitle("Channels (${with.size})")
-            if (with.isEmpty()) Muted("None.")
-            for (c in with.take(12)) {
-                val other = if (c.a == m.id) c.b else c.a
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 3.dp)) {
-                    Tag(kindName(c.type), kindColor(c.type))
-                    Text("  ${c.label} ${if (c.both) "⇄" else if (c.a == m.id) "→" else "←"} ${if (other.isEmpty()) "not connected yet" else node.nameOf(other)}",
-                        style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (with.size > 12) Muted("and ${with.size - 12} more")
+            Spacer(Modifier.height(4.dp))
+            Tags(if (m.nas) "NAS: keeps the shared folder" to MaterialTheme.colorScheme.secondary else null,
+                if (m.connectedAi) "The network's AI" to MaterialTheme.colorScheme.tertiary else null)
+            val problem = state["ai"].asMap()["problem"].asStr()
+            if (m.connectedAi && problem.isNotEmpty()) Muted(problem)
             if (admin) {
                 SectionTitle("Admin")
                 TextButton(onClick = { renaming = true }) { Text("Rename") }
                 if (creator && !m.creator) TextButton(onClick = { work({ node.setAdmin(m.id, !m.admin) }) }) {
                     Text(if (m.admin) "Not an admin any more" else "Make it an admin too")
+                }
+                if (m.kind == "server") TextButton(onClick = { work({ node.setRole(m.id, "ai", !m.serverAi) }) }) {
+                    Text(if (m.serverAi) "Stop being the network's AI" else "Make it the network's AI")
                 }
                 if (m.kind != "phone") TextButton(onClick = { work({ node.setAiContact(m.id, !m.ai) }) }) {
                     Text(if (m.ai) "Stop answering Messenger with AI" else "Answer Messenger with its AI")
@@ -445,104 +338,3 @@ private fun MachineSheet(node: Node, m: Machine, chans: List<Chan>, close: () ->
         if (it) { work({ node.removeMember(m.id) }); close() }
     }
 }
-
-/** Pick a machine (or "not connected yet"). */
-@Composable
-fun MachinePicker(label: String, machines: List<Machine>, value: String, onPick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Column {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Box {
-            OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                Text(if (value.isEmpty()) "Not connected yet" else machines.firstOrNull { it.id == value }?.let { "${kindEmoji(it.kind)} ${it.name}" } ?: "?",
-                    modifier = Modifier.weight(1f))
-                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null)
-            }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                DropdownMenuItem(text = { Text("Not connected yet") }, onClick = { open = false; onPick("") })
-                for (m in machines) DropdownMenuItem(text = { Text("${kindEmoji(m.kind)} ${m.name}") }, onClick = { open = false; onPick(m.id) })
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ChanSheet(node: Node, c: Chan, machines: List<Machine>, open: (String) -> Unit, close: () -> Unit) {
-    val context = LocalContext.current
-    val admin = node.isAdmin()
-    var renaming by remember { mutableStateOf(false) }
-    var removing by remember { mutableStateOf(false) }
-    var ends by remember { mutableStateOf(false) }
-    val mine = c.a == node.device || c.b == node.device
-    fun nameOf(d: String) = if (d.isEmpty()) "not connected yet" else machines.firstOrNull { it.id == d }?.name ?: node.nameOf(d)
-    ModalBottomSheet(onDismissRequest = close) {
-        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp)) {
-            Tag(kindName(c.type), kindColor(c.type))
-            Spacer(Modifier.height(8.dp))
-            Text(c.label, style = MaterialTheme.typography.headlineSmall)
-            Text("${nameOf(c.a)} ${if (c.both) "⇄" else "→"} ${nameOf(c.b)}", style = MaterialTheme.typography.bodyLarge)
-            if (c.auto) Muted("Made by ${if (c.type == "text" || node.plan()["channels"].asMap()[c.id].asMap()["messenger"].asBool()) "Messenger" else "the NAS"} for everyone.")
-            Spacer(Modifier.height(12.dp))
-            if (mine && c.type != "input") Button(onClick = {
-                close()
-                if (c.type == "video" || c.type == "audio") context.startActivity(Intent(context, LiveActivity::class.java).putExtra("channel", c.id))
-                else open("channel:${c.id}")
-            }) { Text(if (c.type == "video" || c.type == "audio") "Open the live screen" else "Open") }
-            if (admin && !c.auto) {
-                SectionTitle("Admin")
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("Both ways", Modifier.weight(1f))
-                    Switch(checked = c.both, onCheckedChange = { work({ node.setChannel(c.id, both = it) }) })
-                }
-                TextButton(onClick = { renaming = true }) { Text("Rename") }
-                TextButton(onClick = { work({ node.setChannel(c.id, flip = true) }) }) { Text("Turn it around") }
-                TextButton(onClick = { ends = true }) { Text("Change where it goes") }
-                TextButton(onClick = { removing = true }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
-            }
-        }
-    }
-    if (renaming) AskText("Channel name", c.name, "Name") { n -> renaming = false; if (n != null) work({ node.setChannel(c.id, chName = n) }) }
-    if (removing) Confirm("Remove the channel \"${c.label}\"?", "Remove") { removing = false; if (it) { work({ node.removeChannel(c.id) }); close() } }
-    if (ends) {
-        var a by remember { mutableStateOf(c.a) }
-        var b by remember { mutableStateOf(c.b) }
-        AlertDialog(onDismissRequest = { ends = false }, title = { Text("Where it goes") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MachinePicker("From", machines, a) { a = it }
-                    MachinePicker("To", machines, b) { b = it }
-                }
-            },
-            confirmButton = { TextButton(onClick = { ends = false; work({ node.setChannel(c.id, a = a, b = b) }) }) { Text("OK") } },
-            dismissButton = { TextButton(onClick = { ends = false }) { Text("Cancel") } })
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun NewChannelDialog(node: Node, machines: List<Machine>, close: () -> Unit) {
-    var kind by remember { mutableStateOf("text") }
-    var a by remember { mutableStateOf(node.device) }
-    var b by remember { mutableStateOf(machines.firstOrNull { !it.me }?.id ?: "") }
-    var both by remember { mutableStateOf(true) }
-    var name by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = close, title = { Text("New channel") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (k in node.channelKinds.keys) FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(kindName(k)) })
-                }
-                MachinePicker("From", machines, a) { a = it }
-                MachinePicker("To", machines, b) { b = it }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Both ways", Modifier.weight(1f))
-                    Switch(checked = both, onCheckedChange = { both = it })
-                }
-                OutlinedTextField(name, { name = it }, label = { Text("Name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            }
-        },
-        confirmButton = { TextButton(onClick = { close(); work({ node.addChannel(kind, a, b, both, name) }) }) { Text("Make it") } },
-        dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
-}
-

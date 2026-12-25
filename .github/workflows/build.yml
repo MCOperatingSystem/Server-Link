@@ -186,7 +186,7 @@ jobs:
           python -m pip install PyQt6 zeroconf cryptography pyflakes
           python -m pyflakes src/server-link src/server_link tests
           $env:QT_QPA_PLATFORM = "offscreen"
-          python -m unittest -v tests.test_admins tests.test_editor tests.test_network.SetupTest
+          python -m unittest -v tests.test_admins tests.test_home tests.test_network.SetupTest
       - name: Build the installer
         shell: pwsh
         env:

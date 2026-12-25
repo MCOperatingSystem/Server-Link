@@ -123,7 +123,7 @@ fun SettingsTab() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Server Link $version", style = MaterialTheme.typography.titleMedium)
-                        Muted("Connects this phone to your home network: Messenger, files, live video and sound. " +
+                        Muted("Connects this phone to your home network: Messenger and files, and shows what the computers do (NAS, the home AI). " +
                             "Everything is end-to-end encrypted (AES-256), also at home.")
                     }
                 }

@@ -117,7 +117,13 @@ fun Root(openChat: androidx.compose.runtime.MutableState<String?>, start: Tab = 
     }) { pad ->
         Box(Modifier.padding(pad)) {
             when (tab) {
-                Tab.Network -> NetworkTab(open = { chat = it })
+                Tab.Network -> NetworkTab(open = {
+                    when (it) {
+                        "messenger" -> tab = Tab.Messenger
+                        "nas" -> tab = Tab.Nas
+                        else -> chat = it
+                    }
+                })
                 Tab.Messenger -> MessengerTab(open = { chat = it })
                 Tab.Nas -> NasTab()
                 Tab.Settings -> SettingsTab()

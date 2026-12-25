@@ -63,13 +63,10 @@ class Screenshots {
             chan("text", me, o, true, messenger = true)
             chan("files", me, o, true, messenger = true)
         }
-        chan("video", "pc1", me, false, "Front door camera")
-        chan("files", "pc1", "srv", true, "Photos backup")
-        chan("audio", "pc2", "pc1", false, "Game sound")
-        chan("text", "srv", me, false, "Server alerts")
         f.writeText(Json.dumps(net))
         node.heardFrom("pc1", mapOf("nas" to true, "nas_used" to 182_000_000_000L, "nas_limit" to 500_000_000_000L, "app_version" to "0.0.17"))
         node.heardFrom("srv", mapOf("nas" to true, "nas_used" to 182_000_000_000L, "nas_limit" to 0L, "app_version" to "0.0.17"))
+        node.heardFrom("pc2", mapOf("ai" to mapOf("on" to true, "ready" to true), "app_version" to "0.0.18"))
         val now = System.currentTimeMillis() / 1000.0
         val msgs = listOf(
             linkedMapOf("id" to "m1", "channel" to "c0", "from" to "pc1", "text" to "Dinner is ready!", "sent" to false, "time" to now - 3600),

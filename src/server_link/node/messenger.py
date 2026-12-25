@@ -29,7 +29,7 @@ def on_for_network(plan=None):
 
 
 def here_on():
-    return state.settings().get("messenger", True)
+    return True  # (everyone is on Messenger; an older version's "off here" isn't kept)
 
 
 def set_here(on):

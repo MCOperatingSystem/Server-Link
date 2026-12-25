@@ -1022,6 +1022,14 @@ class Node(val dir: File, val events: Events = Events()) {
         m["ai_contact"] = on
     }
 
+    /** An admin makes a server (nobody sits at it) the network's AI, or not: plan member "roles". */
+    fun setRole(dev: String, role: String, on: Boolean) = change { plan ->
+        val m = members(plan)[dev]?.asMap() ?: throw PeerError("That machine isn't in the network.")
+        val roles = LinkedHashMap(m["roles"].asMap())
+        roles[role] = on
+        m["roles"] = roles
+    }
+
     private val joinFails = mutableListOf<Long>()
 
     private fun answerJoin(inp: InputStream, out: OutputStream, head: Http.Head) {
