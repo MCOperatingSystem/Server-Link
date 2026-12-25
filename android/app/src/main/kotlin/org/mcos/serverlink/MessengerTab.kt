@@ -58,6 +58,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Schedule
 import org.mcos.serverlink.core.asStr
 import java.io.File
 import java.text.DateFormat
@@ -71,76 +75,87 @@ private fun timeOf(m: Map<String, Any?>): String =
     } ?: ""
 
 /** MCOS Messenger: everyone in the network, like a phone messenger. Other chats below. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MessengerTab(open: (String) -> Unit) {
     val node = liveNode()
     val contacts = node.contacts()
     val msgs = node.messages()
     val others = node.myChannels().filter { it.value["messenger"] != true && it.value["nas"] != true && it.value["type"] in listOf("text", "files") }
-    Scaffold(contentWindowInsets = WindowInsets(0), topBar = { TopAppBar(title = { Text("Messenger") }) }) { pad ->
-        LazyColumn(Modifier.padding(pad).fillMaxSize()) {
-            if (!node.messengerOn()) item {
-                Column(Modifier.padding(16.dp)) {
-                    InfoCard {
-                        Text("Messenger is off in this network", style = MaterialTheme.typography.titleMedium)
-                        Muted("When it's on, every machine can message every other one.")
-                        if (node.isAdmin()) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                            Text("Messenger for everyone", Modifier.weight(1f))
-                            Switch(checked = false, onCheckedChange = { work({ node.setMessenger(true) }) })
-                        }
+    val c = MaterialTheme.colorScheme
+    LazyColumn(Modifier.fillMaxSize()) {
+        item { ScreenHeader("Messenger", "${contacts.size} contact${if (contacts.size == 1) "" else "s"} · ${contacts.keys.count { node.online(it) }} online") }
+        if (!node.messengerOn()) item {
+            Column(Modifier.padding(16.dp)) {
+                InfoCard {
+                    Text("Messenger is off in this network", style = MaterialTheme.typography.titleMedium)
+                    Muted("When it's on, every device can message every other one.")
+                    if (node.isAdmin()) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                        Text("Messenger for everyone", Modifier.weight(1f))
+                        Switch(checked = false, onCheckedChange = { work({ node.setMessenger(true) }) })
                     }
                 }
             }
-            if (node.messengerOn() && contacts.isEmpty()) item {
-                Muted("Getting the contacts… They show up once the other machines are on.", Modifier.padding(20.dp))
+        }
+        if (node.messengerOn() && contacts.isEmpty()) item {
+            Column(Modifier.fillMaxWidth().padding(top = 80.dp, start = 32.dp, end = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                IconBadge(Icons.Rounded.Forum, c.secondary, 72)
+                Spacer(Modifier.height(16.dp))
+                Text("No one here yet", style = MaterialTheme.typography.titleMedium)
+                Muted("Contacts show up once the other devices are on.")
             }
-            val sorted = contacts.entries.sortedByDescending { (_, c) ->
-                val ids = setOf(c["text"], c["files"])
-                (msgs.lastOrNull { it["channel"] in ids }?.get("time") as? Number)?.toDouble() ?: 0.0
-            }
-            items(sorted.size) { i ->
-                val (device, c) = sorted[i]
-                val ids = setOf(c["text"], c["files"])
-                val last = msgs.lastOrNull { it["channel"] in ids }
-                val name = c["name"].asStr("?")
-                ListItem(modifier = Modifier.clickable { open("device:$device") },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    leadingContent = {
-                        Box {
-                            Avatar(name, 52)
-                            if (node.online(device)) Box(Modifier.align(Alignment.BottomEnd)) { Dot(true) }
-                        }
-                    },
-                    headlineContent = { Text(name + if (c["ai"] == true) "  ✨" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    supportingContent = {
-                        Text(last?.let { (if (it["sent"] == true) "You: " else "") + (if (it["file"] != null) "📄 " else "") + it["text"].asStr() }
-                            ?: if (c["ai"] == true) "AI contact: ask it anything" else "Say hi",
+        }
+        val sorted = contacts.entries.sortedByDescending { (_, ct) ->
+            val ids = setOf(ct["text"], ct["files"])
+            (msgs.lastOrNull { it["channel"] in ids }?.get("time") as? Number)?.toDouble() ?: 0.0
+        }
+        items(sorted.size) { i ->
+            val (device, ct) = sorted[i]
+            val ids = setOf(ct["text"], ct["files"])
+            val last = msgs.lastOrNull { it["channel"] in ids }
+            val name = ct["name"].asStr("?")
+            val waiting = msgs.any { it["channel"] in ids && it["waiting"] == true }
+            Row(Modifier.fillMaxWidth().clickable { open("device:$device") }.padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    Avatar(name, 54)
+                    if (node.online(device)) Box(Modifier.align(Alignment.BottomEnd)) { Dot(true, 16) }
+                }
+                Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false))
+                        if (ct["ai"] == true) Box(Modifier.padding(start = 8.dp)) { Tag("AI", c.tertiary) }
+                        Spacer(Modifier.weight(1f))
+                        if (last != null) Text(timeOf(last), style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (waiting) Icon(Icons.Rounded.Schedule, contentDescription = "Not sent yet", tint = c.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp).padding(end = 4.dp))
+                        Text(last?.let { (if (it["sent"] == true) "You: " else "") + it["text"].asStr() }
+                            ?: if (ct["ai"] == true) "Ask it anything" else "Say hi",
+                            style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    },
-                    trailingContent = {
-                        Column(horizontalAlignment = Alignment.End) {
-                            if (last != null) Text(timeOf(last), style = MaterialTheme.typography.labelSmall)
-                            if (msgs.any { it["channel"] in ids && it["waiting"] == true }) Text("🕓", style = MaterialTheme.typography.labelSmall)
-                        }
-                    })
-            }
-            if (others.isNotEmpty()) {
-                item { SectionTitle("Other chats", Modifier.padding(start = 12.dp)) }
-                val list = others.entries.toList()
-                items(list.size) { i ->
-                    val (cid, ch) = list[i]
-                    val type = ch["type"].asStr()
-                    val other = ch["other"].asStr()
-                    ListItem(modifier = Modifier.clickable(enabled = other.isNotEmpty()) { open("channel:$cid") },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        leadingContent = { Tag(kindName(type), kindColor(type)) },
-                        headlineContent = { Text(ch["name"].asStr().ifEmpty { kindName(type) }) },
-                        supportingContent = { Text(if (other.isEmpty()) "Not connected yet" else "With ${node.nameOf(other)}") })
+                    }
                 }
             }
-            item { Spacer(Modifier.height(24.dp)) }
         }
+        if (others.isNotEmpty()) {
+            item { SectionTitle("Other chats", Modifier.padding(start = 12.dp)) }
+            item {
+                Group(Modifier.padding(horizontal = 16.dp)) {
+                    for ((cid, ch) in others) {
+                        val type = ch["type"].asStr()
+                        val other = ch["other"].asStr()
+                        Item(ch["name"].asStr().ifEmpty { kindName(type) },
+                            if (other.isEmpty()) "Not connected yet" else "With ${node.nameOf(other)}",
+                            lead = { Tag(kindName(type), kindColor(type)) },
+                            onClick = if (other.isEmpty()) null else ({ open("channel:$cid") }))
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
     }
 }
 
@@ -263,8 +278,8 @@ private fun Bubble(m: Map<String, Any?>, showWho: Boolean) {
     val isFile = file != null || m["channel"].let { c -> app.node.myChannels()[c]?.get("type") == "files" }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (sent) Arrangement.End else Arrangement.Start) {
         Column(Modifier.widthIn(max = 300.dp)
-            .background(if (sent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = if (sent) 18.dp else 4.dp, bottomEnd = if (sent) 4.dp else 18.dp))
+            .background(if (sent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = if (sent) 20.dp else 6.dp, bottomEnd = if (sent) 6.dp else 20.dp))
             .clickable(enabled = file != null) {
                 val uri = app.uriOf(file!!)
                 if (uri == null) Toast.makeText(context, "It's in Downloads/Server Link.", Toast.LENGTH_LONG).show()
@@ -278,9 +293,12 @@ private fun Bubble(m: Map<String, Any?>, showWho: Boolean) {
             .padding(horizontal = 14.dp, vertical = 9.dp)) {
             if (showWho && !sent) Text(app.node.nameOf(m["from"].asStr()), style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary)
-            Text((if (isFile) "📄 " else "") + m["text"].asStr(), style = MaterialTheme.typography.bodyLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isFile) Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(20.dp).padding(end = 6.dp))
+                Text(m["text"].asStr(), style = MaterialTheme.typography.bodyLarge)
+            }
             val status = when {
-                m["waiting"] == true -> " · 🕓 " + (m["why"].asStr().ifEmpty { "waiting for them" }.let { if (m["why"] != null) "not sent yet: $it" else it })
+                m["waiting"] == true -> " · " + (m["why"].asStr().ifEmpty { "waiting for them" }.let { if (m["why"] != null) "not sent yet: $it" else it })
                 m["failed"] == true -> " · not sent: the chat was taken away"
                 else -> ""
             }

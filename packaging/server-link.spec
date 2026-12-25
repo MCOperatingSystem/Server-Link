@@ -12,6 +12,7 @@ Requires:       python3
 Requires:       python3-pyqt6
 Requires:       python3-zeroconf
 Requires:       python3-cryptography
+Requires:       python3-qrcode
 Requires:       /usr/bin/ffmpeg
 Requires:       systemd
 Requires:       polkit

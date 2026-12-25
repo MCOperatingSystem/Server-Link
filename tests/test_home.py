@@ -71,6 +71,20 @@ class HomeTest(unittest.TestCase):
             APP.processEvents()
         if os.environ.get("SERVER_LINK_SHOTS"):
             w.grab().save(os.path.join(os.environ["SERVER_LINK_SHOTS"], "network-tab.png"))
+        # Add a device: the QR code says how to join (the phone reads it)
+        from server_link.ui import qr
+        dlg = qr.AddDevice(page)
+        link = qr.join_link(state.network()["code"], "Home", ["192.168.1.20"], 47820)
+        self.assertTrue(link.startswith("serverlink://join?c="))
+        self.assertIn("a=192.168.1.20", link)
+        rows = qr.matrix(link)
+        if rows is not None:  # (the qrcode module is there)
+            self.assertTrue(dlg.findChildren(qr.QrWidget))
+            if os.environ.get("SERVER_LINK_SHOTS"):
+                dlg.show()
+                APP.processEvents()
+                dlg.grab().save(os.path.join(os.environ["SERVER_LINK_SHOTS"], "add-device.png"))
+        dlg.close()
         w.close()
 
 

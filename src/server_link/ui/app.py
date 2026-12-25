@@ -346,6 +346,12 @@ class NetworkPage(QWidget):
         self.code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.code.setWordWrap(False)
         top.addWidget(self.code)
+        self.add_button = QPushButton("Add a device…")
+        self.add_button.setObjectName("big")
+        self.add_button.setToolTip("A QR code the phone scans, and the code to type")
+        self.add_button.clicked.connect(self.add_device)
+        self.add_button.hide()
+        top.addWidget(self.add_button)
         menu_button = QToolButton()
         menu_button.setText("☰")
         menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -430,6 +436,7 @@ class NetworkPage(QWidget):
                                                      f"address: {addr}</span>")
                 self.code.setToolTip("A machine that can't find the network by itself can join with this address.")
             self.build_menu()
+            self.add_button.setVisible(self.admin)
         self.show_asks()
         if self.tabs.currentWidget() is self.home:
             self.home.refresh()
@@ -443,6 +450,10 @@ class NetworkPage(QWidget):
         if self.slow % 30 == 1:
             threading.Thread(target=system.firewall_blocks, daemon=True).start()  # (slow: asks the system)
         self.fw_frame.setVisible(system.firewall_blocks_known())
+
+    def add_device(self):
+        from .qr import AddDevice
+        AddDevice(self).exec()
 
     def open_firewall(self):
         self.status.setText("Letting Server Link through the firewall… (the system asks for your password)")

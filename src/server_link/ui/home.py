@@ -208,8 +208,9 @@ class HomePage(QWidget):
             self.list.addWidget(row)
         if len(members) == 1:
             self.list.addWidget(label("Nobody else yet. Install Server Link on the other computers and phones, open "
-                                      "it there and pick <b>Join</b>." + (" The network code is at the top right."
-                                                                          if is_admin else ""), "muted"))
+                                      "it there and pick <b>Join</b>." + (" Click <b>Add a device</b> at the top: "
+                                                                          "phones scan its QR code." if is_admin else ""),
+                                      "muted"))
 
     def actions(self, did, m, plan, me, is_admin):
         acts = []

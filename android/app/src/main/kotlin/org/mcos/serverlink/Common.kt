@@ -2,6 +2,14 @@
 package org.mcos.serverlink
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,8 +52,8 @@ fun liveNode(): Node {
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
-        modifier = modifier.padding(start = 4.dp, top = 20.dp, bottom = 8.dp))
+    Text(text.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(start = 8.dp, top = 24.dp, bottom = 10.dp))
 }
 
 @Composable
@@ -53,37 +61,109 @@ fun Muted(text: String, modifier: Modifier = Modifier) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = modifier)
 }
 
+/** A screen's big title (instead of a plain app bar), with room for buttons on the right. */
 @Composable
-fun InfoCard(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-             content: @Composable () -> Unit) {
-    Card(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = color)) {
-        Column(Modifier.padding(16.dp)) { content() }
+fun ScreenHeader(title: String, subtitle: String? = null, onTitle: (() -> Unit)? = null,
+                 trailing: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 12.dp, top = 18.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).then(if (onTitle != null) Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onTitle) else Modifier)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false))
+                if (onTitle != null) Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (subtitle != null) Muted(subtitle)
+        }
+        trailing()
     }
 }
 
-/** A round picture with the first letter of a name. */
 @Composable
-fun Avatar(name: String, size: Int = 44, emoji: String? = null) {
-    Box(Modifier.size(size.dp).clip(CircleShape).background(if (emoji != null) MaterialTheme.colorScheme.secondaryContainer else avatarColor(name)),
+fun InfoCard(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+             content: @Composable () -> Unit) {
+    Card(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = color)) {
+        Column(Modifier.padding(18.dp)) { content() }
+    }
+}
+
+/** Rows that belong together, in one rounded card with thin lines between them. */
+@Composable
+fun Group(modifier: Modifier = Modifier, content: @Composable GroupScope.() -> Unit) {
+    Card(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Column(Modifier.padding(vertical = 6.dp)) { GroupScope().content() }
+    }
+}
+
+class GroupScope {
+    private var first = true
+
+    /** One row: a round icon, a title and a line under it, and something on the right. */
+    @Composable
+    fun Item(title: String, subtitle: String? = null, icon: ImageVector? = null, tint: Color = MaterialTheme.colorScheme.primary,
+             lead: (@Composable () -> Unit)? = null, titleColor: Color = MaterialTheme.colorScheme.onSurface,
+             onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
+        if (!first) HorizontalDivider(Modifier.padding(start = if (icon != null || lead != null) 72.dp else 18.dp),
+            color = MaterialTheme.colorScheme.outlineVariant)
+        first = false
+        Row(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            when {
+                lead != null -> lead()
+                icon != null -> IconBadge(icon, tint)
+            }
+            Column(Modifier.weight(1f).padding(start = if (icon != null || lead != null) 14.dp else 2.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = titleColor,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Box(Modifier.padding(start = 8.dp)) { trailing() }
+        }
+    }
+
+    @Composable
+    fun Note(text: String) {
+        Muted(text, Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
+    }
+}
+
+/** An icon on a soft round patch of its colour. */
+@Composable
+fun IconBadge(icon: ImageVector, tint: Color, size: Int = 42) {
+    Box(Modifier.size(size.dp).clip(CircleShape).background(tint.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size((size * 0.52).dp))
+    }
+}
+
+/** A round picture: the first letter of a name, or an icon for a kind of machine. */
+@Composable
+fun Avatar(name: String, size: Int = 44, icon: ImageVector? = null) {
+    val c = avatarColor(name)
+    Box(Modifier.size(size.dp).clip(CircleShape).background(if (icon != null) c.copy(alpha = 0.18f) else c),
         contentAlignment = Alignment.Center) {
-        Text(emoji ?: name.trim().take(1).uppercase().ifEmpty { "?" }, color = Color.White,
-            fontSize = (size * (if (emoji != null) 0.5 else 0.42)).sp, fontWeight = FontWeight.SemiBold)
+        if (icon != null) Icon(icon, contentDescription = null, tint = c, modifier = Modifier.size((size * 0.5).dp))
+        else Text(name.trim().take(1).uppercase().ifEmpty { "?" }, color = Color.White,
+            fontSize = (size * 0.42).sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 /** A small coloured label, like "Admin" or "Files". */
 @Composable
 fun Tag(text: String, color: Color = MaterialTheme.colorScheme.secondary) {
-    Surface(shape = RoundedCornerShape(8.dp), color = color.copy(alpha = 0.16f)) {
-        Text(text, color = color, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+    Surface(shape = RoundedCornerShape(50), color = color.copy(alpha = 0.16f)) {
+        Text(text, color = color, style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
     }
 }
 
 @Composable
-fun Dot(on: Boolean) {
-    Box(Modifier.size(9.dp).clip(CircleShape).background(if (on) Color(0xFF22C55E) else MaterialTheme.colorScheme.outlineVariant))
+fun Dot(on: Boolean, size: Int = 10) {
+    Box(Modifier.size(size.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface).padding(2.dp)
+        .clip(CircleShape).background(if (on) Color(0xFF22C55E) else MaterialTheme.colorScheme.outline))
 }
 
 @Composable

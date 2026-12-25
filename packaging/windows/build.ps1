@@ -10,7 +10,7 @@ $root = Resolve-Path "$PSScriptRoot\..\.."
 Set-Location $root
 
 python -m pip install --upgrade pip
-python -m pip install pyinstaller PyQt6 zeroconf cryptography
+python -m pip install pyinstaller PyQt6 zeroconf cryptography qrcode
 Set-Content -Path VERSION -Value $Version -NoNewline
 
 python -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging\windows\server-link.spec

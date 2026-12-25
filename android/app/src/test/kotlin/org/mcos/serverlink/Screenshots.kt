@@ -17,6 +17,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
 
 /**
  * Pictures of every screen with a made-up home network (build/screenshots), to look at the
@@ -32,7 +34,10 @@ class Screenshots {
     private fun shot(name: String) {
         // (the app looks again every few seconds, so it's never "idle": step the clock and draw it by hand)
         rule.mainClock.autoAdvance = false
-        rule.mainClock.advanceTimeBy(1500)
+        repeat(3) {
+            rule.mainClock.advanceTimeBy(700)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
         var bmp: Bitmap? = null
         rule.runOnUiThread {
             val v = rule.activity.window.decorView
@@ -87,10 +92,11 @@ class Screenshots {
     @Test
     fun screens() {
         var screen by mutableStateOf("join")
+        var dark by mutableStateOf(true)
         val chat = mutableStateOf<String?>(null)
         rule.mainClock.autoAdvance = false
         rule.setContent {
-            ServerLinkTheme {
+            ServerLinkTheme(dark = dark) {
                 key(screen) {
                     when (screen) {
                         "join" -> JoinScreen()
@@ -99,6 +105,10 @@ class Screenshots {
                         "nas" -> Root(chat, Tab.Nas)
                         "settings" -> Root(chat, Tab.Settings)
                         "chat" -> ChatScreen("pc1", null) {}
+                        "qr" -> androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
+                            .background(androidx.compose.ui.graphics.Color.White), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                            QrImage(joinLink("K7QM2-XPA9D", "Home", listOf("192.168.1.20"), 47820), 300)
+                        }
                     }
                 }
             }
@@ -109,5 +119,12 @@ class Screenshots {
             rule.runOnUiThread { screen = s }
             shot("${i + 2}-$s")
         }
+        rule.runOnUiThread { dark = false }
+        for ((i, s) in listOf("network", "messenger", "join").withIndex()) {
+            rule.runOnUiThread { screen = s }
+            shot("light-${i + 1}-$s")
+        }
+        rule.runOnUiThread { screen = "qr" }
+        shot("qr")
     }
 }
