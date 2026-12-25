@@ -79,6 +79,7 @@ def _send_json(h, code, data):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True  # (small pieces, like an AI's words, go out at once)
     server_version = "ServerLink"
     sys_version = ""
     node: Node = None

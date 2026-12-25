@@ -14,6 +14,7 @@ still never leaves the computer it's typed on: the assistant keeps those on its 
 import json
 import os
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -251,7 +252,10 @@ def serve(handler, who):
     handler.close_connection = True
     rfile, sock = handler.rfile, handler.connection
     sock.settimeout(60)
-    head = _read_head(rfile)
+    try:
+        head = _read_head(rfile)
+    except OSError:
+        return  # (a connection kept ready that wasn't needed)
     if head is None:
         return
     first = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ")
@@ -263,6 +267,7 @@ def serve(handler, who):
         out = socket.create_connection((h, int(p)), timeout=10)
     except OSError:
         return
+    _no_waiting(out)
     sock.settimeout(None)
     out.settimeout(None)
     out.sendall(_close_head(head))
@@ -294,6 +299,11 @@ def _close_head(head):
     lines = [ln for ln in head.split(b"\r\n")[:-2]
              if not ln.lower().startswith((b"connection:", b"keep-alive:", b"host:"))]
     return b"\r\n".join(lines + [b"Host: localhost", b"Connection: close", b"", b""])
+
+
+def _no_waiting(sock):
+    """Small pieces (a word of an answer) go out at once, not up to 40 ms later with the next ones."""
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
 
 def _pipe(rfile, a, b):
@@ -333,11 +343,57 @@ def _pipe(rfile, a, b):
 
 # ---------------------------------------------------------------------- the other computers' side
 
+class Ready:
+    """One connection to the AI computer kept open for the next call: making a new one takes four
+    trips there and back, which over Wi-Fi can be felt before each answer. After a call the next
+    one is made, and it's thrown away when it isn't used soon."""
+    KEEP = 40  # seconds; the AI computer hangs up after 60
+
+    def __init__(self):
+        self.lock, self.device, self.sock, self.since = threading.Lock(), None, None, 0
+
+    def take(self, device):
+        """A connection to DEVICE's runner: the one kept, if it's still good, else a new one."""
+        with self.lock:
+            sock, self.sock = self.sock, None
+            good = sock and self.device == device and time.monotonic() - self.since < self.KEEP
+        if sock:
+            # (nothing may have come through it yet: if there's something to read, it was closed)
+            if good and not select.select([sock], [], [], 0)[0]:
+                return sock
+            sock.close()
+        return open_ai(device)
+
+    def refill(self, device):
+        with self.lock:
+            if self.sock and self.device == device and time.monotonic() - self.since < self.KEEP / 2:
+                return
+        try:
+            new = open_ai(device)
+        except (peers.PeerError, OSError):
+            return
+        with self.lock:
+            old, self.sock, self.device, self.since = self.sock, new, device, time.monotonic()
+        if old:
+            old.close()
+        t = threading.Timer(self.KEEP, self._drop, (new,))
+        t.daemon = True
+        t.start()
+
+    def _drop(self, sock):
+        with self.lock:
+            if self.sock is not sock:
+                return
+            self.sock = None
+        sock.close()
+
+
 class Proxy:
     """127.0.0.1:11436 on this computer, answering like an Ollama: every call goes to the network's AI."""
 
     def __init__(self):
         self.sock, self.port = None, None
+        self.ready = Ready()
 
     def start(self):
         if self.sock:
@@ -374,6 +430,7 @@ class Proxy:
     def _one(self, c):
         f = c.makefile("rb")
         try:
+            _no_waiting(c)
             c.settimeout(60)
             head = _read_head(f)
             device = best()
@@ -382,9 +439,10 @@ class Proxy:
             if not device:
                 return _answer(c, 503, "No computer in the network is a connected AI right now.")
             try:
-                remote = open_ai(device)
+                remote = self.ready.take(device)
             except peers.PeerError as e:
                 return _answer(c, 502, str(e))
+            threading.Thread(target=self.ready.refill, args=(device,), daemon=True).start()
             c.settimeout(None)
             remote.sendall(_close_head(head))
             _pipe(f, c, remote)
@@ -414,6 +472,7 @@ def open_ai(device, timeout=10):
         try:
             conn.connect()
             sock = conn.sock
+            _no_waiting(sock)
             sock.sendall(f"POST /ai HTTP/1.1\r\nHost: server-link\r\nUpgrade: server-link-ai\r\n"
                          f"Connection: Upgrade\r\n{extra}Content-Length: 0\r\n\r\n".encode())
             r = http.client.HTTPResponse(sock)
