@@ -7,10 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onRoot
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,13 +30,17 @@ class Screenshots {
     val rule = createAndroidComposeRule<ComponentActivity>()
 
     private fun shot(name: String) {
-        // (the app looks again every few seconds: with the clock running by itself it's never "idle")
+        // (the app looks again every few seconds, so it's never "idle": step the clock and draw it by hand)
         rule.mainClock.autoAdvance = false
-        rule.mainClock.advanceTimeBy(1000)
-        rule.waitForIdle()
-        val bmp = rule.onRoot().captureToImage().asAndroidBitmap()
+        rule.mainClock.advanceTimeBy(1500)
+        var bmp: Bitmap? = null
+        rule.runOnUiThread {
+            val v = rule.activity.window.decorView
+            bmp = Bitmap.createBitmap(v.width.coerceAtLeast(1), v.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            v.draw(android.graphics.Canvas(bmp!!))
+        }
         val dir = File("build/screenshots").apply { mkdirs() }
-        File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(dir, "$name.png").outputStream().use { bmp!!.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     /** A home network: this phone made it; two computers, a server and another phone. */
@@ -87,6 +88,7 @@ class Screenshots {
     fun screens() {
         var screen by mutableStateOf("join")
         val chat = mutableStateOf<String?>(null)
+        rule.mainClock.autoAdvance = false
         rule.setContent {
             ServerLinkTheme {
                 key(screen) {
