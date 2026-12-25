@@ -114,8 +114,7 @@ try:
     assert not j["running"], j
 
     # typing in a real window, with letters no English keyboard has, saved by a shortcut
-    j = run("touch ~/work/note.txt; kate ~/work/note.txt", wait=3)
-    assert j["running"], j
+    run("touch ~/work/note.txt; kate ~/work/note.txt", wait=3)  # (its window stays when the command ends)
     time.sleep(12)
     use(do="click", x=760, y=420)
     text = "Hello World 123 a-b_c (x) @home! é ü 😀"
