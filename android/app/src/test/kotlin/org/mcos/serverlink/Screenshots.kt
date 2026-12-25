@@ -33,6 +33,9 @@ class Screenshots {
     val rule = createAndroidComposeRule<ComponentActivity>()
 
     private fun shot(name: String) {
+        // (the app looks again every few seconds: with the clock running by itself it's never "idle")
+        rule.mainClock.autoAdvance = false
+        rule.mainClock.advanceTimeBy(1000)
         rule.waitForIdle()
         val bmp = rule.onRoot().captureToImage().asAndroidBitmap()
         val dir = File("build/screenshots").apply { mkdirs() }
