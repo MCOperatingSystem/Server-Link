@@ -77,6 +77,8 @@ download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the M
   creator makes a phone an admin too. **Manage the network** shows the code, the machines
   (rename, admin, AI contact, take out) and the channels (new, change, remove). Machines can
   join through a phone admin only while its Server Link app is open.
+  The MCOS assistant's phone app uses the network's connected AI through Server Link: the phone
+  asks once whether it may (`AiProvider.kt`).
 
 ## Packages
 

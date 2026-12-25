@@ -15,6 +15,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_network import Machine, free_port, wait  # noqa: E402
+from test_phone import JAR, Phone  # noqa: E402
 
 direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -101,6 +102,8 @@ class AiTest(unittest.TestCase):
                 self.fail("a refused call went through")
             except urllib.error.HTTPError as e:
                 self.assertEqual(e.code, 403)
+            if os.path.exists(JAR):
+                self.phone(big, code)
             # off again: the file goes
             big.py("from server_link.node import ai; ai.set_here(False)")
             wait(lambda: not os.path.exists(link), 200)
@@ -108,6 +111,21 @@ class AiTest(unittest.TestCase):
             for m in (big, laptop):
                 m.stop()
             runner.shutdown()
+
+    def phone(self, big, code):
+        """A phone finds the AI and reaches it too (the MCOS assistant's phone app goes through it)."""
+        phone = Phone("Pocket")
+        phone.join(code, big)
+        phone.run()
+        try:
+            phone.do(f"found {big.device} 127.0.0.1 {big.port}")
+            ais = phone.do("ais", want="ais")["ais"]
+            self.assertEqual([(a["name"], a["ready"]) for a in ais], [("Bigpc", True)])
+            got = phone.do(f"ai {big.device} /api/version", want="status")
+            self.assertEqual((got["status"], json.loads(got["body"])["version"]), (200, "9.9.9"))
+            self.assertEqual(phone.do(f"ai {big.device} /api/create", want="status")["status"], 403)
+        finally:
+            phone.stop()
 
 
 if __name__ == "__main__":
