@@ -288,6 +288,23 @@ def main(args):
             return 0
         if cmd == "vm":
             return _vm(rest)
+        if cmd == "compute":   # compute [CORES|no]: chip in with compute
+            from . import compute
+            if rest:
+                if rest[0].isdigit() and int(rest[0]) and compute.cannot():
+                    print(compute.cannot(), file=sys.stderr)
+                    return 1
+                compute.decide(int(rest[0]) if rest[0].isdigit() else 0)
+            n = compute.cores()
+            print(f"AI agents may use {n} of {compute.total_cores()} cores here." if n else
+                  "This computer doesn't chip in with compute.")
+            return 0
+        if cmd == "machines":
+            from . import compute
+            for m in compute.Client().call("GET", "/machines")["machines"]:
+                print(f"{m['id']}  {m['name']} ({m['system_name']}, on {m['place_name']}, {m['cores']} cores): "
+                      f"{m['state']} {m['note'] or ''}")
+            return 0
         if cmd == "leave":
             net = state.network()
             if net and state.is_creator(net):
@@ -296,7 +313,7 @@ def main(args):
                 return 0
             admin.leave_network()
             return 0
-    except (admin.AdminError, peers.PeerError, IndexError, KeyError, OSError, ValueError, LookupError,
+    except (admin.AdminError, peers.PeerError, RuntimeError, IndexError, KeyError, OSError, ValueError, LookupError,
             PermissionError) as e:
         print(str(e) or "Missing something: see server-link --help", file=sys.stderr)
         return 1

@@ -33,7 +33,7 @@ def command(*args):
 
 
 # what runs without a console window on Windows (everything but the command line)
-_QUIET = {"--daemon", "--control-window", "--messenger", "--vm-window", "--vm-screen", "--input-here", "--screencast"}
+_QUIET = {"--daemon", "--control-window", "--messenger", "--vm-window", "--machine-window", "--vm-screen", "--input-here", "--screencast"}
 
 
 def hide_consoles():

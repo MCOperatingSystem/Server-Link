@@ -13,6 +13,7 @@ sides show a certificate the network's admin signed):
   GET  /net/setup                    this machine's inside setup (the admin may look)
   POST /net/leave                    a member leaves (admin only)
   POST /chan/ID                      a stream into a channel (Upgrade: server-link-channel)
+  /compute, /compute/ID/…            machines for AI agents on this computer (see compute.py)
   POST /pull/ID                      a stream out of a channel, fetched by its other end when
                                      this machine can't reach it (GET /net/state's "pull" says when)
 It lets this machine's own apps plug into channels on 127.0.0.1:47850 (see channels.py),
@@ -188,6 +189,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path.startswith("/nas/"):
                 from . import nasfiles
                 return nasfiles.serve(self, method, path)
+            if path == "/compute" or path.startswith("/compute/"):
+                from . import compute
+                return compute.serve(self, method, path, who)
             if path == "/ai" and method == "POST":
                 if self.headers.get("Upgrade", "").lower() != "server-link-ai":
                     return self.error(400, "This needs \"Upgrade: server-link-ai\".")
@@ -309,7 +313,7 @@ def describe(net, who=None):
     return {**pull, "device": state.identity()["device"], "version": net["plan"].get("version", 0),
             "order": list(state.plan_order(net["plan"], net.get("signature", ""))),
             "app_version": paths.version(), "kind": state.kind(), "suggestion": state.suggestion_state(net),
-            "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"], **_nas_space(), **_claim(), **_ai()}
+            "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"], **_nas_space(), **_claim(), **_ai(), **_compute()}
 
 
 def _pulls_for(who):
@@ -354,6 +358,11 @@ def _claim():
 def _ai():
     from . import ai
     return {"ai": ai.describe()}
+
+
+def _compute():
+    from . import compute
+    return {"compute": compute.describe()}
 
 
 def _nas_space():
@@ -472,9 +481,10 @@ def sync_plans():
                 continue
             from . import nas
             nas.seen(did, got.get("nas"), got.get("nas_used"), got.get("nas_limit"))
-            from . import ai, spares
+            from . import ai, compute, spares
             spares.seen(did, got.get("claim"))
             ai.seen(did, got.get("ai"))
+            compute.seen(did, got.get("compute"))
             start_pulls(did, got.get("pull"))
             theirs = state.order_of(got)
             cur = state.network()
@@ -633,6 +643,10 @@ def main(host="0.0.0.0", announce=None):
         ai_proxy.start()
     except OSError as e:
         print(f"Server Link: the network's AI can't be offered to this computer's apps ({e})", flush=True)
+    from . import compute
+    agents = None
+    if not os.environ.get("SERVER_LINK_VM") and not os.environ.get("SERVER_LINK_EXTRA"):
+        agents = compute.Keeper()
     stop = threading.Event()
 
     def bye(*_):
@@ -666,6 +680,8 @@ def main(host="0.0.0.0", announce=None):
                     return
                 step(node, announcer, builtins, media)
                 vms.sync()
+                if agents and n % 3 == 0:
+                    agents.sync()
                 if supervisor and n % 3 == 0:
                     supervisor.step()
                 if n % 5 == 0:
@@ -687,6 +703,8 @@ def main(host="0.0.0.0", announce=None):
         flow.FLOW.stop()
         media.stop()
         vms.stop()
+        if agents:
+            agents.stop()
         if local:
             local.shutdown()
         for z in (announcer, browser):

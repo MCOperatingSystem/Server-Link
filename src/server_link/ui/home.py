@@ -3,17 +3,18 @@
 
 Everyone can message everyone (MCOS Messenger is always on). On top of that each computer can
 be a NAS (shared space, the NAS computers keep copies of each other's files) and/or the
-network's connected AI (the other computers' MCOS AI uses it by itself). Servers have
+network's connected AI (the other computers' MCOS AI uses it by itself), and it can chip in with
+compute: AI agents then make their virtual machines there (machines.py). Servers have
 nobody at their screen: an admin flips their switches."""
 
 import os
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QInputDialog, QMenu, QMessageBox, QPushButton,
                              QToolButton, QVBoxLayout, QWidget)
 
 from .. import protocol
-from ..node import admin, ai, messenger, nas, state
+from ..node import admin, ai, compute, messenger, nas, state
 
 EMOJI = {"pc": "🖥", "server": "🗄", "phone": "📱"}
 
@@ -88,6 +89,14 @@ class HomePage(QWidget):
                        "The other computers' MCOS AI uses this computer's AI by itself, with no setup. "
                        "Good for the computer with the best graphics card.", self.toggle_ai)
         lay.addWidget(self.ai)
+        from .machines import Cores, Machines
+        self.compute = Role("🧮", "Chip in with compute",
+                            "AI agents in the network may use a part of this computer for their virtual machines. They "
+                            "can't touch your files there, and your own programs go first.", self.toggle_compute)
+        self.cores = Cores(changed=self.set_cores)
+        self.compute.layout().itemAt(1).layout().addWidget(self.cores)
+        lay.addWidget(self.compute)
+        self.asked = False
         self.vms = None
         if not os.environ.get("SERVER_LINK_VM"):
             self.vms = Role("🧪", "Virtual machines", "Start any ISO in a virtual machine. Each one shows up "
@@ -96,6 +105,8 @@ class HomePage(QWidget):
             b.clicked.connect(self.open_vms)
             self.vms.layout().addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
             lay.addWidget(self.vms)
+        self.machines = Machines(page)
+        lay.addWidget(self.machines)
         lay.addWidget(label("<b style='font-size:12pt'>In the network</b>"))
         self.list = QVBoxLayout()
         self.list.setSpacing(6)
@@ -119,9 +130,26 @@ class HomePage(QWidget):
                                  if on else "This computer isn't the network's AI any more.")
         self.refresh(force=True)
 
+    def toggle_compute(self, on):
+        compute.decide(self.cores.value() if on else 0)
+        self.page.status.setText("This computer chips in now. MCOS AI can use it in a few seconds." if on else
+                                 "This computer doesn't chip in any more. Machines on it are switched off.")
+        self.refresh(force=True)
+
+    def set_cores(self, n):
+        if compute.cores():
+            compute.decide(n)
+
+    def ask_compute(self):
+        """The question every computer gets once, after joining (or after the update that brought it)."""
+        from .machines import AskDialog
+        self.asked = True
+        if compute.undecided():
+            AskDialog(self).exec()
+            self.refresh(force=True)
+
     def open_vms(self):
         from .vms import VmsPage
-        from PyQt6.QtCore import QTimer
         d = QDialog(self)
         d.setWindowTitle("Virtual machines")
         d.resize(820, 560)
@@ -139,11 +167,16 @@ class HomePage(QWidget):
         members = plan.get("members", {})
         if me not in members:
             return
+        if not self.asked and self.isVisible():
+            self.asked = True
+            QTimer.singleShot(600, self.ask_compute)
+        self.machines.refresh()
+        gives, cannot = compute.cores(), compute.cannot()
         here_ai, here_nas = ai.here_on(), nas.here_on()
         net_nas = nas.on_for_network(plan)
         uses = None if here_ai else ai.best()
         key = (repr(sorted(members.items())), repr(sorted((d, _brief(v)) for d, v in info.items())),
-               here_ai, here_nas, net_nas, uses, ai.problem(), is_admin, messenger.on_for_network(plan))
+               here_ai, here_nas, net_nas, uses, ai.problem(), is_admin, messenger.on_for_network(plan), gives, cannot)
         if key == self.key and not force:
             return
         self.key = key
@@ -162,6 +195,17 @@ class HomePage(QWidget):
             self.ai.say(f"This computer uses the AI on <b>{_html(ai.name_of(uses))}</b>.")
         else:
             self.ai.say("")
+        self.compute.set_on(bool(gives))
+        self.compute.button.setVisible(state.kind() == "pc")  # (a server's admin decides)
+        self.compute.button.setEnabled(bool(gives) or not cannot)
+        self.cores.setVisible(bool(gives))
+        if gives and not self.cores.slider.isSliderDown():
+            self.cores.slider.blockSignals(True)
+            self.cores.slider.setValue(gives)
+            self.cores.slider.blockSignals(False)
+            self.cores.show_value()
+        self.cores.setEnabled(state.kind() == "pc")
+        self.compute.say(_html(cannot) if cannot else "")
         self.fill(plan, info, me, is_admin)
 
     def fill(self, plan, info, me, is_admin):
@@ -188,6 +232,8 @@ class HomePage(QWidget):
                 tags.append("💾 NAS")
             if (i.get("ai") or {}).get("on"):
                 tags.append("🤖 connected AI")
+            if (i.get("compute") or {}).get("on"):
+                tags.append(f"🧮 {i['compute'].get('cores')} cores for agents")
             online = i.get("online") or did == me
             dot = "<span style='color:#3fb950'>●</span> online" if online else \
                 "<span style='color:#888'>●</span> off or out of reach"
@@ -195,7 +241,7 @@ class HomePage(QWidget):
             h.addWidget(label(f"<b>{name}</b><br><span style='color:#888'>"
                               f"{protocol.KINDS.get(m.get('kind'), 'Machine')} · {dot}"
                               + (" · " + " · ".join(tags) if tags else "") + "</span>"), 1)
-            acts = self.actions(did, m, plan, me, is_admin)
+            acts = self.actions(did, m, plan, me, is_admin, i)
             if acts:
                 b = QToolButton()
                 b.setText("⋯")
@@ -212,7 +258,7 @@ class HomePage(QWidget):
                                                                           "phones scan its QR code." if is_admin else ""),
                                       "muted"))
 
-    def actions(self, did, m, plan, me, is_admin):
+    def actions(self, did, m, plan, me, is_admin, info):
         acts = []
         if not is_admin:
             return acts
@@ -221,6 +267,11 @@ class HomePage(QWidget):
             roles = m.get("roles") or {}
             acts.append(("Stop being the network's AI" if roles.get("ai") else "Make it the network's AI",
                          lambda: self.page.change(ai.set_for, did, not roles.get("ai"))))
+            gives = info.get("compute") or {}
+            if gives.get("on") or gives.get("can") or roles.get("compute"):
+                acts.append(("Stop chipping in with compute" if roles.get("compute") else
+                             "Chip in with compute (half its cores)",
+                             lambda: self.page.change(compute.set_for, did, not roles.get("compute"))))
             if did != me:
                 from ..node import remote
                 acts.append(("Remote desktop (use its screen)",
@@ -246,4 +297,5 @@ class HomePage(QWidget):
 
 
 def _brief(v):
-    return (v.get("online"), v.get("nas"), bool((v.get("ai") or {}).get("on")), (v.get("ai") or {}).get("ready"))
+    return (v.get("online"), v.get("nas"), bool((v.get("ai") or {}).get("on")), (v.get("ai") or {}).get("ready"),
+            (v.get("compute") or {}).get("on"), (v.get("compute") or {}).get("cores"), (v.get("compute") or {}).get("can"))

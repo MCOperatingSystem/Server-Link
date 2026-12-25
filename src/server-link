@@ -24,6 +24,8 @@ channels are plugged into (the inside setup).
   server-link vm list | create NAME ISO [disk=GB ram=GB cpus=N] | extra NAME | start|stop|window|delete VM | join VM [CODE]
                                    virtual machines, and extra machines without a VM:
                                    each is its own machine in the network
+  server-link compute [CORES|no]   chip in with compute: the most cores AI agents may use here
+  server-link machines             the machines agents work in, in the whole network
   server-link --messenger           MCOS Messenger (message anyone in the network)
   server-link --daemon             the background service itself (server-link.service)
 
@@ -68,6 +70,9 @@ def main(argv):
     if cmd == "--vm-window":
         from server_link.ui import vmwindow
         return vmwindow.main(argv[2:])
+    if cmd == "--machine-window":
+        from server_link.ui import vmwindow
+        return vmwindow.machine_main(argv[2:])
     if cmd == "--vm-screen":
         from server_link.vm import screen
         return screen.main(argv[2:])
