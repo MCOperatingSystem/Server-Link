@@ -7,6 +7,7 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
@@ -20,7 +21,7 @@ import java.io.OutputStream
 import java.security.MessageDigest
 
 /**
- * The network's connected AI for the MCOS assistant's app on this phone, with no pairing.
+ * The network's connected AI for the MCOS AI's app on this phone, with no pairing.
  *
  *   call("status")   -> "json": {"allowed", "network", "ais": [{"id", "name", "ready", "problem", "specs"}]}
  *   call("open", id) -> "stream": a socket that carries one HTTP call to that computer's AI runner,
@@ -132,7 +133,8 @@ class AllowAiActivity : Activity() {
         } catch (e: PackageManager.NameNotFoundException) {
             return finish()
         }
-        AlertDialog.Builder(this)
+        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        AlertDialog.Builder(this, if (dark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
             .setTitle("Let $name use your home network's AI?")
             .setMessage("It can chat with the AI on your computers. It can't see your messages or files.")
             .setPositiveButton("Allow") { _, _ ->

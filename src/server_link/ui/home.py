@@ -3,7 +3,7 @@
 
 Everyone can message everyone (MCOS Messenger is always on). On top of that each computer can
 be a NAS (shared space, the NAS computers keep copies of each other's files) and/or the
-network's connected AI (the other computers' MCOS assistant uses it by itself). Servers have
+network's connected AI (the other computers' MCOS AI uses it by itself). Servers have
 nobody at their screen: an admin flips their switches."""
 
 import os
@@ -85,7 +85,7 @@ class HomePage(QWidget):
                         "if one breaks nothing is lost. Folder and space: NAS tab.", self.toggle_nas)
         lay.addWidget(self.nas)
         self.ai = Role("🤖", "Connected AI",
-                       "The other computers' MCOS assistant uses this computer's AI by itself, with no setup. "
+                       "The other computers' MCOS AI uses this computer's AI by itself, with no setup. "
                        "Good for the computer with the best graphics card.", self.toggle_ai)
         lay.addWidget(self.ai)
         self.vms = None
