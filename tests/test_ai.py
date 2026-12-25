@@ -7,7 +7,6 @@ Switching it off takes the file away again."""
 import http.server
 import json
 import os
-import socket
 import sys
 import threading
 import unittest
