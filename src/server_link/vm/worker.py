@@ -129,11 +129,12 @@ def fence(sock, port):
     pasta makes a small network of its own, where the ways to private addresses are closed, and
     passt connects the machine (SOCK) from in there. If a way can't be closed there's no network
     at all. Only IPv4: with IPv6 the home's devices can't be told from the internet.
-    127.0.0.1:PORT here is the machine's SSH."""
+    127.0.0.1:PORT here is the machine's SSH. (In pasta's network passt listens on every address:
+    newer versions of pasta come in through the outer one, older ones through 127.0.0.1.)"""
     near = neighbours()
     net = next(n for n in ("192.0.2", "198.51.100", "203.0.113") if f"{n}.0/24" not in near)  # (nobody's addresses)
     closed = " && ".join(f"ip route replace prohibit {n}" for n in (*PRIVATE, *near))
-    passt = ["passt", "-f", "-q", "-4", "--no-map-gw", "-D", DNS, "-s", sock, "-t", f"127.0.0.1/{port}:22", "-u", "none", "-1"]
+    passt = ["passt", "-f", "-q", "-4", "--no-map-gw", "-D", DNS, "-s", sock, "-t", f"{port}:22", "-u", "none", "-1"]
     inside = (f"PATH={shlex.quote(SBIN)}; out=$(ip route show default | sed 's/.* dev \\([^ ]*\\).*/\\1/') && {closed} && "
               f"ip route replace {DNS}/32 dev $out && exec {shlex.join(passt)}")
     return ["pasta", "-f", "-q", "-4", "--config-net", "--no-map-gw", "-a", f"{net}.2", "-n", "24", "-g", f"{net}.1",
