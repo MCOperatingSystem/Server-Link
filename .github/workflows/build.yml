@@ -273,6 +273,52 @@ jobs:
           git -c user.name=server-link-ci -c user.email=ci@users.noreply.github.com commit -qm "Phone screens of ${GITHUB_SHA}"
           git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" phone-screenshots
 
+  # The real apps on a real Android: join a network, open MCOS, Allow, chat with the network's AI
+  emulator:
+    if: github.event_name != 'push'
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [31, 35]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-link-android
+          path: apks
+      - name: Tools, KVM and the newest MCOS app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pyqt6 python3-zeroconf python3-cryptography python3-qrcode ffmpeg
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          gh release download --repo MCOperatingSystem/local-ai --pattern '*.apk' --dir apks
+          ls -l apks
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          disable-animations: true
+          script: /usr/bin/python3 tests/e2e_allow.py apks shots
+      - name: Keep the pictures on the emulator-screenshots branch
+        if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd shots
+          git init -q -b "emulator-screenshots-${{ matrix.api }}"
+          git add .
+          git -c user.name=server-link-ci -c user.email=ci@users.noreply.github.com commit -qm "Emulator screens of ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "emulator-screenshots-${{ matrix.api }}"
+
   release:
     if: github.event_name == 'push'
     needs: [version, test, test-arm, rpm, arch, deb, windows, android]
