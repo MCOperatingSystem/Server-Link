@@ -1466,6 +1466,75 @@ class Node(val dir: File, val events: Events = Events()) {
         throw lastPeer ?: PeerError("${nameOf(device)} can't be reached right now. Check that it's switched on and on this network.")
     }
 
+    // ------------------------------------------------------------------ the NAS's files (on a NAS computer)
+
+    /** The NAS computers that are on (they said so lately), the ones heard from most recently first. */
+    fun nasSources(): List<String> = plan()["members"].asMap().keys.filter { d ->
+        d != device && online(d) && peerState(d)["nas"] == true
+    }
+
+    private fun <T> onNas(fn: (String) -> T): T {
+        var last: Exception? = null
+        for (d in nasSources()) {
+            try { return fn(d) } catch (e: PeerError) { last = e }
+        }
+        throw last ?: PeerError("No NAS computer is on right now. Switch one on, or make a computer a NAS in Server Link there.")
+    }
+
+    private fun q(path: String) = "path=" + java.net.URLEncoder.encode(path, "UTF-8").replace("+", "%20")
+
+    /** What's in a NAS folder: {"path", "entries": [{"name", "dir", "size", "time"}]}. */
+    fun nasList(path: String): Map<String, Any?> = onNas { d -> call(d, "GET", "/nas/list?${q(path)}", null, 20000) }
+
+    fun nasDelete(path: String) { onNas { d -> call(d, "POST", "/nas/delete", mapOf("path" to path)) } }
+
+    fun nasMkdir(path: String) { onNas { d -> call(d, "POST", "/nas/mkdir", mapOf("path" to path)) } }
+
+    /** A raw request to a NAS computer: the head is sent, then body(out), then the answer comes back to answer(head, input). */
+    private fun <T> nasRaw(d: String, head: String, body: ((OutputStream) -> Unit)?, answer: (Http.Head, InputStream) -> T): T {
+        var lastPeer: PeerError? = null
+        for ((host, port) in targets(d)) {
+            val s = try { connect(d, host, port, 30000) } catch (e: PeerError) { lastPeer = e; continue } catch (e: Exception) { continue }
+            s.use {
+                val out = java.io.BufferedOutputStream(it.getOutputStream(), 65536)
+                val extra = myPort().entries.joinToString("") { (k, v) -> "$k: $v\r\n" }
+                out.write((head + "Host: server-link\r\nConnection: close\r\n$extra\r\n").toByteArray())
+                body?.invoke(out)
+                out.flush()
+                val inp = java.io.BufferedInputStream(it.getInputStream(), 65536)
+                val h = Http.readHead(inp)
+                synchronized(good) { good[d] = host to port }
+                if (h.status >= 400) throw PeerError(errorText(Http.readBody(inp, h), "The NAS said no (${h.status})."))
+                return answer(h, inp)
+            }
+        }
+        throw lastPeer ?: PeerError("${nameOf(d)} can't be reached right now.")
+    }
+
+    /** Copies the NAS file PATH into OUT; progress(bytes so far, all bytes). */
+    fun nasDownload(path: String, out: OutputStream, progress: (Long, Long) -> Unit = { _, _ -> }) = onNas { d ->
+        nasRaw(d, "GET /nas/file?${q(path)} HTTP/1.1\r\n", null) { h, inp ->
+            val total = h.headers["content-length"]?.toLongOrNull() ?: -1L
+            val buf = ByteArray(65536)
+            var done = 0L
+            while (total < 0 || done < total) {
+                val r = inp.read(buf, 0, if (total < 0) buf.size else minOf(buf.size.toLong(), total - done).toInt())
+                if (r < 0) break
+                out.write(buf, 0, r)
+                done += r
+                progress(done, total)
+            }
+            if (total >= 0 && done < total) throw PeerError("The file didn't arrive whole. Try again.")
+        }
+    }
+
+    /** Puts SIZE bytes from open() into the NAS as PATH. */
+    fun nasUpload(path: String, size: Long, open: () -> InputStream) = onNas { d ->
+        nasRaw(d, "PUT /nas/file?${q(path)} HTTP/1.1\r\nContent-Length: $size\r\n", { out ->
+            open().use { it.copyTo(out, 65536) }
+        }) { h, inp -> Http.readBody(inp, h) }
+    }
+
     /** Tells the others where this phone answers (their discovery may not see phones). */
     private fun myPort(): Map<String, String> = if (server != null) mapOf("X-Server-Link-Port" to port.toString()) else emptyMap()
 
