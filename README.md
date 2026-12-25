@@ -5,19 +5,19 @@ Connect the computers, servers and phones at home. One person makes the network 
 can make any other machine an admin too (and take it back); only the creator chooses
 admins.
 
-- **Channels** go between machines: **text**, **files**, **live video**, **live audio** and
-  **mouse & keyboard**,
-  one way or both ways, as many as you like (several audio channels to one PC, for example).
-  The admin makes them.
-- **Inside each machine** there's a node setup (like Audio Nodes) that decides what the
-  channels are plugged into: a chat, a folder, the camera, the screen, the microphone, the
-  speakers, a virtual camera or microphone for other apps, a recorder, and sound and video
-  effects. Nothing arrives or leaves that isn't wired there.
-- **The person at the machine decides.** The admin can look inside every machine and
-  *suggest* a setup. A server takes it by itself; a computer with auto-accept on takes it
-  at once (and its person can change it after); otherwise the person looks at it and takes
-  it or says no. **Locks** keep parts of a setup away from every suggestion, like
-  "never change what sends live video" for the webcam.
+A few clicks for everything, no wiring:
+
+- **Messenger**: everyone in the network can message everyone and send files. Always on.
+- **NAS** (one click on a computer): it keeps the shared folder. Every NAS computer has a
+  full copy, so the files survive one of them breaking (RAID-1 style: newest copy wins, a
+  computer that was off catches up, deleted files wait 30 days in `.server-link-deleted`).
+- **Connected AI** (one click on a computer, or an admin's click for a server): the other
+  computers' MCOS assistant uses that computer's AI by itself, with no pairing. Each
+  computer's Server Link answers on `127.0.0.1:11436` like an Ollama and passes the calls,
+  encrypted, to the AI computer (only the calls the assistant needs), and writes
+  `~/.config/server-link/local-ai.json`, which the assistant reads. On the AI computer the
+  service keeps the assistant's AI runner going (`mcos-local-ai --start-runner`) or uses an
+  Ollama already there. A private chat never leaves the computer it's typed on.
 - **Encrypted end to end**: every network has its own key (on the admins' machines). It
   signs a certificate for each machine that joins with the code; machines only talk to
   each other over TLS 1.3 with those certificates, always with **AES-256** (GCM; a connection
@@ -33,8 +33,8 @@ admins.
   computer being controlled it only works where its person wired *Mouse & keyboard here*,
   and on Wayland the desktop also asks them once.
 
-- **Tabs**: **Network** (opens first: machines and channels, this computer's setup, sending by
-  hand, more machines), **Messenger**, **NAS** and **Settings**.
+- **Tabs**: **Network** (opens first: what this computer is, one click each, and the machines
+  in the network), **Messenger**, **NAS** and **Settings**.
 - **Several networks**: a computer or phone can be in more than one network ("Join or make
   another network" in the ☰ menu; a picker at the top switches). Each network has its own
   service, identity, channels and inside setup. In Settings, sliders share the computer
@@ -59,15 +59,6 @@ admins.
   own channels and setup, without a VM.
 
 download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the MCOS Store)
-
-## Using the editors
-
-Both the network view and the inside view work like Audio Nodes: click a box to pick it,
-Ctrl+click or drag a box around several, drag to move them together. Drag from an output
-to an input to wire them; grab a wire at its input end to move it, or drop it on empty
-space to unplug it (or to add a node right there). Right-click for the menu, Shift+A or
-double-click empty space to add, Delete to remove, Ctrl+A picks all, Ctrl+L tidies up
-(Ctrl+Z undoes it), middle-drag pans, the wheel zooms, Home shows everything.
 
 ## Windows and Android
 
@@ -102,6 +93,10 @@ and espeak-ng (text to speech) come with the package; speech to text sets itself
 first time it's used (or uses whisper.cpp when it's installed).
 
 ## The nodes inside a machine
+
+The node editors are gone from the app (Dec 2026); the nodes still run what Messenger,
+the NAS and older networks' channels need.
+
 
 AI & text: **AI** (a Local AI model: questions and files in, answers out, with your own
 instructions), speech to text, text to speech, notification, clipboard, text log, text

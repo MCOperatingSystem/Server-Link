@@ -164,12 +164,6 @@ class SettingsPage(QWidget):
         frame, c = card("This computer")
         self.name = label("")
         c.addWidget(self.name)
-        self.auto = QCheckBox("Take the admin's suggestions by themselves (you can still change everything after)")
-        self.auto.toggled.connect(lambda on: state.save_settings({"auto_accept": on}))
-        c.addWidget(self.auto)
-        self.messenger_here = QCheckBox("MCOS Messenger on this computer")
-        self.messenger_here.toggled.connect(lambda on: (messenger.set_here(on), self.refresh()))
-        c.addWidget(self.messenger_here)
         self.ai = QCheckBox("Answer Messenger messages here with AI (this computer becomes an AI contact)")
         self.ai.toggled.connect(lambda on: self.safe(messenger.set_ai, on))
         c.addWidget(self.ai)
@@ -223,8 +217,8 @@ class SettingsPage(QWidget):
         self.sliders = {}
         self.share_slots = None
         lay.addWidget(self.share_frame)
-        self.version = label(f"Server Link {paths.version()}: text, files, live video and live audio between "
-                             "the machines at home, end-to-end encrypted.", "muted")
+        self.version = label(f"Server Link {paths.version()}: messages, files, a NAS with backup and one AI "
+                             "for the computers at home, end-to-end encrypted (AES-256).", "muted")
         lay.addWidget(self.version)
         lay.addStretch()
 
@@ -244,11 +238,6 @@ class SettingsPage(QWidget):
         from .app import html
         self.name.setText(f"In the network this computer is called <b>{html(me.get('name', '?'))}</b>"
                           + ("." if is_admin else " (the admin can rename it)."))
-        settings = state.settings()
-        _set(self.auto, settings["auto_accept"])
-        self.auto.setVisible(state.kind() != "server")
-        _set(self.messenger_here, messenger.here_on())
-        self.messenger_here.setEnabled(messenger.on_for_network(plan))
         _set(self.ai, messenger.ai_settings().get("ai") == "1")
         self.ai.setVisible(messenger.on_for_network(plan) and messenger.here_on())
         self.firewall.setVisible(system.firewall_blocks_known())

@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Connected AI: one computer is switched to be the network's AI; on the other one, the MCOS
+assistant's file appears by itself and 127.0.0.1:<port> answers like an Ollama, passing every call
+(a streamed chat too) to the AI computer's runner. Calls the assistant doesn't need are refused.
+Switching it off takes the file away again."""
+
+import http.server
+import json
+import os
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_network import Machine, free_port, wait  # noqa: E402
+
+direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class FakeOllama(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    asked = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = json.dumps({"version": "9.9.9"} if self.path == "/api/version" else {"models": [{"name": "quick"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        got = json.loads(self.rfile.read(n))
+        FakeOllama.asked.append((self.path, got))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        for word in ("Hello", " from", " the", " big", " PC"):
+            self.wfile.write(json.dumps({"message": {"content": word}, "done": False}).encode() + b"\n")
+            self.wfile.flush()
+        self.wfile.write(json.dumps({"done": True}).encode() + b"\n")
+        self.close_connection = True
+
+    def do_DELETE(self):
+        self.do_POST()
+
+
+class AiTest(unittest.TestCase):
+    def test_connected_ai(self):
+        runner = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=runner.serve_forever, daemon=True).start()
+        os.environ["SERVER_LINK_AI_RUNNER"] = f"127.0.0.1:{runner.server_port}"
+        big_port, laptop_port = free_port(), free_port()
+        os.environ["SERVER_LINK_AI_PORT"] = str(big_port)
+        big = Machine("bigpc")
+        os.environ["SERVER_LINK_AI_PORT"] = str(laptop_port)
+        os.environ.pop("SERVER_LINK_AI_RUNNER")
+        laptop = Machine("laptop")
+        try:
+            big.see(laptop)
+            laptop.see(big)
+            big.ready()
+            laptop.ready()
+            code = big.cli("create", "Home").stdout.rsplit(" ", 1)[1].strip()
+            laptop.cli("join", code, "--host", f"127.0.0.1:{big.port}")
+            link = os.path.join(laptop.home, ".config", "server-link", "local-ai.json")
+            # nobody is an AI yet: nothing for the assistant, and the proxy says so
+            try:
+                direct.open(f"http://127.0.0.1:{laptop_port}/api/version", timeout=10)
+                self.fail("answered with no AI in the network")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 503)
+            self.assertFalse(os.path.exists(link))
+            # one click on the big PC
+            big.py("from server_link.node import ai; ai.set_here(True)")
+            wait(lambda: os.path.exists(link), 60)
+            with open(link) as f:
+                data = json.load(f)
+            self.assertEqual(data["name"], "Bigpc")
+            self.assertEqual(data["host"], f"127.0.0.1:{laptop_port}")
+            self.assertIn("cpu_threads", data["specs"])
+            base = f"http://{data['host']}"
+            with direct.open(base + "/api/version", timeout=20) as r:
+                self.assertEqual(json.load(r)["version"], "9.9.9")
+            req = urllib.request.Request(base + "/api/chat", data=json.dumps(
+                {"model": "quick", "messages": [{"role": "user", "content": "hi"}]}).encode(),
+                headers={"Content-Type": "application/json"})
+            with direct.open(req, timeout=20) as r:
+                lines = [json.loads(x) for x in r.read().splitlines() if x.strip()]
+            self.assertEqual("".join(x.get("message", {}).get("content", "") for x in lines), "Hello from the big PC")
+            self.assertEqual(FakeOllama.asked[-1][0], "/api/chat")
+            # what the assistant doesn't need isn't passed on
+            try:
+                direct.open(urllib.request.Request(base + "/api/create", data=b"{}"), timeout=20)
+                self.fail("a refused call went through")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 403)
+            # off again: the file goes
+            big.py("from server_link.node import ai; ai.set_here(False)")
+            wait(lambda: not os.path.exists(link), 200)
+        finally:
+            for m in (big, laptop):
+                m.stop()
+            runner.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -186,7 +186,7 @@ jobs:
           python -m pip install PyQt6 zeroconf cryptography pyflakes
           python -m pyflakes src/server-link src/server_link tests
           $env:QT_QPA_PLATFORM = "offscreen"
-          python -m unittest -v tests.test_admins tests.test_editor tests.test_network.SetupTest
+          python -m unittest -v tests.test_admins tests.test_home tests.test_network.SetupTest
       - name: Build the installer
         shell: pwsh
         env:
@@ -250,6 +250,28 @@ jobs:
         with:
           name: server-link-android
           path: out/*.apk
+      - name: Pictures of the phone's screens
+        # (Robolectric draws every screen with a made-up network; not needed for a release)
+        continue-on-error: true
+        run: gradle -p android :app:testDebugUnitTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phone-screenshots
+          path: android/app/build/screenshots/*.png
+          if-no-files-found: ignore
+      - name: Keep the pictures on the phone-screenshots branch (to look at them in a browser)
+        if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd android/app/build/screenshots
+          ls *.png >/dev/null 2>&1 || exit 0
+          git init -q -b phone-screenshots
+          git add *.png
+          git -c user.name=server-link-ci -c user.email=ci@users.noreply.github.com commit -qm "Phone screens of ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" phone-screenshots
 
   release:
     if: github.event_name == 'push'
@@ -259,6 +281,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: out
+          pattern: server-link-*
           merge-multiple: true
       - name: Release
         env:

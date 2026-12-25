@@ -184,6 +184,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.channel(who, path[len("/chan/"):])
             if path.startswith("/pull/") and method == "POST":
                 return self.pull(who, path[len("/pull/"):])
+            if path == "/ai" and method == "POST":
+                if self.headers.get("Upgrade", "").lower() != "server-link-ai":
+                    return self.error(400, "This needs \"Upgrade: server-link-ai\".")
+                _drain(self)
+                from . import ai
+                return ai.serve(self, who)
             return self.error(404, "Not here.")
         except (ConnectionError, ssl.SSLError, BrokenPipeError):
             self.close_connection = True
@@ -299,7 +305,7 @@ def describe(net, who=None):
     return {**pull, "device": state.identity()["device"], "version": net["plan"].get("version", 0),
             "order": list(state.plan_order(net["plan"], net.get("signature", ""))),
             "app_version": paths.version(), "kind": state.kind(), "suggestion": state.suggestion_state(net),
-            "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"], **_nas_space(), **_claim()}
+            "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"], **_nas_space(), **_claim(), **_ai()}
 
 
 def _pulls_for(who):
@@ -339,6 +345,11 @@ def _claim():
     from . import spares
     c = spares.my_claim()
     return {"claim": c} if c else {}
+
+
+def _ai():
+    from . import ai
+    return {"ai": ai.describe()}
 
 
 def _nas_space():
@@ -457,8 +468,9 @@ def sync_plans():
                 continue
             from . import nas
             nas.seen(did, got.get("nas"), got.get("nas_used"), got.get("nas_limit"))
-            from . import spares
+            from . import ai, spares
             spares.seen(did, got.get("claim"))
+            ai.seen(did, got.get("ai"))
             start_pulls(did, got.get("pull"))
             theirs = state.order_of(got)
             cur = state.network()
@@ -611,6 +623,12 @@ def main(host="0.0.0.0", announce=None):
     media = Runner()
     from ..vm.machines import Keeper
     vms = Keeper()
+    from . import ai
+    ai_proxy = ai.Proxy()
+    try:
+        ai_proxy.start()
+    except OSError as e:
+        print(f"Server Link: the network's AI can't be offered to this computer's apps ({e})", flush=True)
     stop = threading.Event()
 
     def bye(*_):
@@ -648,6 +666,9 @@ def main(host="0.0.0.0", announce=None):
                     supervisor.step()
                 if n % 5 == 0:
                     sync_plans()
+                    ai.keep_link(ai_proxy)
+                    if ai.here_on():
+                        threading.Thread(target=ai.keep_runner, daemon=True).start()
                     keep_keys()
                     if announcer:
                         announcer.update(node.props())
