@@ -114,7 +114,16 @@ def tap(*words, **kw):
 
 def ask(text):
     tap("Ask MCOS*")
-    adb("shell", "input", "text", text)
+    for _ in range(5):
+        adb("shell", "input", "text", text)
+        time.sleep(1)
+        if any(words == text for words, _ in screen()):
+            break
+        # (on a busy emulator the letters can arrive in another order: "gaain")
+        adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+        adb("shell", "input", "keyevent", *["KEYCODE_DEL"] * (len(text) + 2))
+    else:
+        raise AssertionError(f"Couldn't type {text!r}. On the screen: {[t for t, _ in screen()]}")
     tap("Send")
     see(f"The big PC heard {text}*")
 
