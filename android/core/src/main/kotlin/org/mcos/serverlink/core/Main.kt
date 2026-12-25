@@ -132,6 +132,13 @@ fun main(args: Array<String>) {
                         "admin" -> { val q = line.split(" "); node.setAdmin(q[1], q[2] == "on"); say("ok" to true) }
                         "remove" -> { node.removeMember(p[1]); say("ok" to true) }
                         "delete" -> { node.deleteNetwork(); say("ok" to true) }
+                        "ais" -> say("ais" to node.networkAis())
+                        "ai" -> node.openAi(p[1]).use { s ->  // ai DEVICE PATH: one GET through that computer's AI runner
+                            s.outputStream.write("GET ${p[2]} HTTP/1.1\r\nHost: ai\r\n\r\n".toByteArray())
+                            s.outputStream.flush()
+                            val head = Http.readHead(s.inputStream)
+                            say("status" to head.status, "body" to String(Http.readBody(s.inputStream, head)))
+                        }
                         "quit" -> break
                     }
                 } catch (e: PeerError) {

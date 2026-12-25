@@ -1318,6 +1318,56 @@ class Node(val dir: File, val events: Events = Events()) {
         throw PeerError("${nameOf(other)} can't be reached right now. Check that it's switched on and on this network.")
     }
 
+    // ------------------------------------------------------------------ the network's connected AI
+
+    /** The network's computers that are a connected AI, best first: id, name, ready, problem, specs.
+     *  Computers this phone hasn't heard from lately are asked now. */
+    fun networkAis(): List<Map<String, Any?>> {
+        val ids = plan()["members"].asMap().filter { (id, m) -> id != device && m.asMap()["kind"] != "phone" && m.asMap()["spare"] != true }.keys
+        val asking = ids.filter { !online(it) || peerState(it).isEmpty() }.map { did ->
+            Thread {
+                try { heardFrom(did, call(did, "GET", "/net/state", null, 4000)) } catch (e: PeerError) { }
+            }.apply { isDaemon = true; start() }
+        }
+        val end = System.currentTimeMillis() + 6000
+        for (t in asking) t.join(maxOf(1, end - System.currentTimeMillis()))
+        return ids.filter { online(it) }.mapNotNull { did ->
+            val ai = peerState(did)["ai"].asMap()
+            if (!ai["on"].asBool()) null else linkedMapOf<String, Any?>("id" to did, "name" to nameOf(did),
+                "ready" to ai["ready"].asBool(), "problem" to ai["problem"].asStr(), "specs" to ai["specs"].asMap())
+        }.sortedByDescending { ai ->
+            val vram = ai["specs"].asMap()["gpus"].asList().maxOfOrNull { it.asMap()["vram"].asLong() } ?: 0L
+            (if (ai["ready"] == true) 1L shl 60 else 0L) + vram
+        }
+    }
+
+    /** An encrypted stream to that computer's AI runner; exactly one HTTP call goes through it. */
+    fun openAi(other: String): Socket {
+        for ((host, port) in targets(other)) {
+            var s: Socket? = null
+            try {
+                s = connect(other, host, port, 15000)
+                val out = s.outputStream
+                out.write(("POST /ai HTTP/1.1\r\nHost: server-link\r\nUpgrade: server-link-ai\r\n" +
+                    "Connection: Upgrade\r\nContent-Length: 0\r\n" + myPort().entries.joinToString("") { "${it.key}: ${it.value}\r\n" } +
+                    "\r\n").toByteArray())
+                out.flush()
+                val head = Http.readHead(s.inputStream)
+                if (head.status != 101)
+                    throw PeerError(errorText(Http.readBody(s.inputStream, head), "${nameOf(other)}'s AI said no (${head.status})."))
+                synchronized(good) { good[other] = host to port }
+                s.soTimeout = 0
+                return s
+            } catch (e: PeerError) {
+                s?.close()
+                throw e
+            } catch (e: Exception) {
+                s?.close()
+            }
+        }
+        throw PeerError("${nameOf(other)} can't be reached right now. Check that it's switched on and on this network.")
+    }
+
     /** Sends now ("sent"), or keeps it for when the other machine can be reached ("waiting"). */
     fun sendText(cid: String, text: String): String {
         val t = text.trim().take(20000)

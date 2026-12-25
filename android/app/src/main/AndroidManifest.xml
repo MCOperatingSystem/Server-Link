@@ -43,6 +43,22 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
+        <!-- the network's connected AI for the MCOS assistant's app, after the person's yes -->
+        <provider
+            android:name=".AiProvider"
+            android:authorities="org.mcos.serverlink.ai"
+            android:exported="true" />
+        <activity
+            android:name=".AllowAiActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
+            <intent-filter>
+                <action android:name="org.mcos.serverlink.ALLOW_AI" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".LinkService"
             android:exported="false"
