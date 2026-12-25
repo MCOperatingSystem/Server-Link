@@ -184,7 +184,7 @@ BUSY = ("making", "on")       # states in which a machine holds its cores and me
 
 def in_use():
     """(cores, GB of memory) the machines that are on hold, over all this computer's networks."""
-    on = [c for c in all_machines(True).values() if c.get("state") in BUSY]
+    on = [c for c in all_machines(True).values() if c.get("state") in (*BUSY, "stopping")]
     return sum(c.get("cores", LEAST) for c in on), sum(c.get("ram_gb", 4) for c in on)
 
 
@@ -642,12 +642,10 @@ def new_somewhere(name="", system="debian", want=0, place=None):
     if not here:
         raise WorkerError("No computer in the network chips in with compute" + (" for that" if places() else "") + ". On a "
                           "computer that should: open Server Link, and under Network turn on \"Chip in with compute\".")
-    good = sorted((p for p in here if not p["full"]), key=lambda p: -p["free"])
-    if not good:
-        raise WorkerError(here[0]["full"])
     why = None
     me = state.identity()["device"]
-    for p in good:
+    # (one that was full a moment ago may have room again: it says so itself)
+    for p in sorted(here, key=lambda p: (bool(p["full"]), -p["free"])):
         try:
             if p["device"] == me:
                 return shown(new(me, name, system, want))
