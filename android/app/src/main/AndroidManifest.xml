@@ -60,7 +60,7 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
-        <!-- the network's connected AI for the MCOS AI's app, after the person's yes -->
+        <!-- the network's connected AI for MCOS AI's app, after the person's yes -->
         <provider
             android:name=".AiProvider"
             android:authorities="org.mcos.serverlink.ai"

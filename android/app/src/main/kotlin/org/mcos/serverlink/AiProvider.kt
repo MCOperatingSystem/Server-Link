@@ -21,7 +21,7 @@ import java.io.OutputStream
 import java.security.MessageDigest
 
 /**
- * The network's connected AI for the MCOS AI's app on this phone, with no pairing.
+ * The network's connected AI for MCOS AI's app on this phone, with no pairing.
  *
  *   call("status")   -> "json": {"allowed", "network", "ais": [{"id", "name", "ready", "problem", "specs"}]}
  *   call("open", id) -> "stream": a socket that carries one HTTP call to that computer's AI runner,
