@@ -184,6 +184,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.channel(who, path[len("/chan/"):])
             if path.startswith("/pull/") and method == "POST":
                 return self.pull(who, path[len("/pull/"):])
+            if path.startswith("/nas/"):
+                from . import nasfiles
+                return nasfiles.serve(self, method, path)
             if path == "/ai" and method == "POST":
                 if self.headers.get("Upgrade", "").lower() != "server-link-ai":
                     return self.error(400, "This needs \"Upgrade: server-link-ai\".")
