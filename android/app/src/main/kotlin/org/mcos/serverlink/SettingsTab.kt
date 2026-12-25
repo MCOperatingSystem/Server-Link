@@ -18,7 +18,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -42,7 +52,6 @@ import androidx.compose.ui.unit.dp
 import org.mcos.serverlink.core.asMap
 import org.mcos.serverlink.core.asStr
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsTab() {
     val app = App.app
@@ -59,74 +68,70 @@ fun SettingsTab() {
     val notify = Build.VERSION.SDK_INT < 33 ||
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     val version = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (e: Exception) { "?" }
-    val clear = ListItemDefaults.colors(containerColor = Color.Transparent)
 
-    Scaffold(contentWindowInsets = WindowInsets(0), topBar = { TopAppBar(title = { Text("Settings") }) }) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    val c = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        ScreenHeader("Settings")
+        Column(Modifier.padding(horizontal = 16.dp)) {
             SectionTitle("This phone")
-            InfoCard {
-                ListItem(colors = clear, headlineContent = { Text("Name in the network") }, supportingContent = { Text(myName) },
-                    trailingContent = { if (admin) TextButton(onClick = { renameMe = true }) { Text("Change") } })
-                if (!admin) Muted("The network's admin can change it.", Modifier.padding(start = 16.dp, bottom = 8.dp))
-                ListItem(colors = clear, headlineContent = { Text("Get messages when the app is closed") },
-                    supportingContent = { Text(if (background) "On: Server Link keeps running in the background" else "Off: messages only arrive while the app is open") },
-                    trailingContent = {
-                        Switch(checked = background, onCheckedChange = {
-                            try {
-                                context.startActivity(if (!background) Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                    Uri.parse("package:${context.packageName}")) else Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                            } catch (e: Exception) {
-                            }
-                        })
+            Group {
+                Item("Name", myName + if (admin) "" else " · the admin can change it", icon = Icons.Rounded.PhoneAndroid, tint = c.secondary,
+                    onClick = if (admin) ({ renameMe = true }) else null) {
+                    if (admin) Icon(Icons.Rounded.Edit, contentDescription = "Change", tint = c.onSurfaceVariant)
+                }
+                Item("Messages when the app is closed", if (background) "On" else "Off: only while the app is open",
+                    icon = Icons.Rounded.BatteryChargingFull, tint = c.primary) {
+                    Switch(checked = background, onCheckedChange = {
+                        try {
+                            context.startActivity(if (!background) Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}")) else Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        } catch (e: Exception) {
+                        }
                     })
-                ListItem(colors = clear, headlineContent = { Text("Notifications") },
-                    supportingContent = { Text(if (notify) "On" else "Off: you won't see new messages") },
-                    trailingContent = {
-                        if (!notify) TextButton(onClick = {
-                            context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
-                        }) { Text("Turn on") } else Icon(Icons.Filled.Check, contentDescription = null)
-                    })
-                ListItem(colors = clear, headlineContent = { Text("Received files") }, supportingContent = { Text("Downloads/Server Link, a folder per sender") })
+                }
+                Item("Notifications", if (notify) "On" else "Off: you won't see new messages", icon = Icons.Rounded.Notifications,
+                    tint = c.tertiary, onClick = if (notify) null else ({
+                        context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    })) {
+                    if (notify) Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = c.primary)
+                    else TextButton(onClick = {
+                        context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    }) { Text("Turn on") }
+                }
+                Item("Received files", "Downloads/Server Link", icon = Icons.Rounded.Folder, tint = Color(0xFFF0A23B))
             }
 
             SectionTitle("This network")
-            InfoCard {
-                ListItem(colors = clear, headlineContent = { Text(plan["network"].asMap()["name"].asStr("Your network")) },
-                    supportingContent = { Text(if (node.isCreator()) "You made it" else if (admin) "You're one of its admins" else "You're a member") },
-                    trailingContent = { if (admin) TextButton(onClick = { renameNet = true }) { Text("Rename") } })
-                if (admin) {
-                    ListItem(colors = clear, headlineContent = { Text("Messenger for everyone") },
-                        trailingContent = { Switch(checked = node.messengerOn(), onCheckedChange = { work({ node.setMessenger(it) }) }) })
-                    ListItem(colors = clear, headlineContent = { Text("NAS for everyone") },
-                        trailingContent = { Switch(checked = node.nasOn(), onCheckedChange = { work({ node.setNas(it) }) }) })
+            Group {
+                Item(plan["network"].asMap()["name"].asStr("Your network"),
+                    if (node.isCreator()) "You made it" else if (admin) "You're an admin" else "You're a member",
+                    icon = Icons.Rounded.Hub, tint = c.primary, onClick = if (admin) ({ renameNet = true }) else null) {
+                    if (admin) Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = c.onSurfaceVariant)
                 }
-                ListItem(colors = clear, modifier = Modifier.clickable { leaving = true },
-                    headlineContent = { Text(if (node.isCreator()) "Delete the network" else "Leave the network", color = MaterialTheme.colorScheme.error) })
+                if (admin) Item("Messenger for everyone", icon = Icons.Rounded.Forum, tint = c.secondary) {
+                    Switch(checked = node.messengerOn(), onCheckedChange = { work({ node.setMessenger(it) }) })
+                }
+                Item(if (node.isCreator()) "Delete the network" else "Leave the network", icon = Icons.AutoMirrored.Rounded.Logout,
+                    tint = c.error, titleColor = c.error, onClick = { leaving = true })
             }
 
             SectionTitle("Networks on this phone")
-            InfoCard {
+            Group {
                 for (slot in app.slots()) {
                     val joined = app.nodeOf(slot).network() != null
-                    ListItem(colors = clear, modifier = Modifier.clickable { app.switchTo(slot) },
-                        leadingContent = { Avatar(app.networkName(slot), 36) },
-                        headlineContent = { Text(app.networkName(slot)) },
-                        supportingContent = { if (!joined) Text("Not joined yet") },
-                        trailingContent = { if (slot == app.current) Icon(Icons.Filled.Check, contentDescription = "Shown now", tint = MaterialTheme.colorScheme.primary) })
+                    Item(app.networkName(slot), if (joined) null else "Not joined yet", lead = { Avatar(app.networkName(slot), 42) },
+                        onClick = { app.switchTo(slot) }) {
+                        if (slot == app.current) Icon(Icons.Rounded.CheckCircle, contentDescription = "Shown now", tint = c.primary)
+                    }
                 }
-                TextButton(onClick = { app.addNetwork() }, modifier = Modifier.padding(start = 8.dp)) { Text("Join or make another network") }
+                Item("Join or make another network", icon = Icons.Rounded.Add, tint = c.primary, onClick = { app.addNetwork() })
             }
 
             SectionTitle("About")
-            InfoCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Server Link $version", style = MaterialTheme.typography.titleMedium)
-                        Muted("Connects this phone to your home network: Messenger and files, and shows what the computers do (NAS, the home AI). " +
-                            "Everything is end-to-end encrypted (AES-256), also at home.")
-                    }
-                }
+            Group {
+                Item("Server Link $version", "End-to-end encrypted (AES-256), also at home", icon = Icons.Rounded.Lock, tint = c.primary)
             }
             Spacer(Modifier.height(24.dp))
         }

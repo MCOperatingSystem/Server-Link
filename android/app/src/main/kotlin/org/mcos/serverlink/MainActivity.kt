@@ -14,10 +14,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -30,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 /** The tabs, like Server Link on a computer: Network first, then Messenger, NAS and Settings. */
@@ -58,6 +63,11 @@ class MainActivity : ComponentActivity() {
     private fun take(intent: Intent?) {
         intent?.getStringExtra("slot")?.let { if (it != app.current) app.switchTo(it); intent.removeExtra("slot") }
         intent?.getStringExtra("device")?.let { openChat.value = "device:$it"; intent.removeExtra("device") }
+        intent?.data?.takeIf { it.scheme == "serverlink" }?.let { uri ->  // (a join QR code read by the camera app)
+            intent.data = null
+            if (app.node.network() == null) app.pendingJoin.value = uri.toString()
+            else { app.addNetwork(); app.pendingJoin.value = uri.toString() }
+        }
     }
 
     override fun onResume() {
@@ -101,18 +111,22 @@ fun Root(openChat: androidx.compose.runtime.MutableState<String?>, start: Tab = 
     }
     BackHandler(enabled = tab != Tab.Network) { tab = Tab.Network }
     val waiting = node.messages().count { it["waiting"] == true }
-    Scaffold(bottomBar = {
-        NavigationBar {
+    Scaffold(containerColor = MaterialTheme.colorScheme.surface, bottomBar = {
+        NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
             for (t in Tab.entries) NavigationBarItem(selected = tab == t, onClick = { tab = t },
+                colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer),
                 icon = {
-                    Icon(when (t) {
-                        Tab.Network -> Icons.Filled.Share
-                        Tab.Messenger -> Icons.Filled.Email
-                        Tab.Nas -> Icons.Filled.Home
-                        Tab.Settings -> Icons.Filled.Settings
-                    }, contentDescription = null)
+                    BadgedBox(badge = { if (t == Tab.Messenger && waiting > 0) Badge { Text("$waiting") } }) {
+                        Icon(when (t) {
+                            Tab.Network -> Icons.Rounded.Hub
+                            Tab.Messenger -> Icons.Rounded.Forum
+                            Tab.Nas -> Icons.Rounded.Storage
+                            Tab.Settings -> Icons.Rounded.Settings
+                        }, contentDescription = null)
+                    }
                 },
-                label = { Text(if (t == Tab.Messenger && waiting > 0) "Messenger ($waiting)" else t.label) })
+                label = { Text(t.label) })
         }
     }) { pad ->
         Box(Modifier.padding(pad)) {

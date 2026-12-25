@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- (no ACCESS_LOCAL_NETWORK: Android counts it as a "Nearby devices" (Bluetooth) permission, and an app
          targeting SDK 36 or lower gets the local network with INTERNET anyway) -->
@@ -36,7 +37,21 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- a join QR code scanned with the phone's own camera app opens Server Link -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="serverlink" android:host="join" />
+            </intent-filter>
         </activity>
+
+        <!-- the QR scanner, upright like the rest of the app -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:screenOrientation="fullSensor"
+            android:stateNotNeeded="true"
+            tools:replace="screenOrientation" />
 
         <activity
             android:name=".LiveActivity"

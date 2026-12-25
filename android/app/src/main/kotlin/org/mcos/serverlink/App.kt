@@ -37,6 +37,8 @@ class App : Application() {
     private val listeners = mutableListOf<() -> Unit>()
     @Volatile var openChat: String? = null  // (the contact whose chat is on screen: no notification for it)
     @Volatile var leftWhy: String? = null
+    /** A join QR code / serverlink:// link opened from outside, for the Join screen to use. */
+    val pendingJoin = androidx.compose.runtime.mutableStateOf<String?>(null)
 
     override fun onCreate() {
         super.onCreate()
