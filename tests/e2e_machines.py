@@ -184,10 +184,11 @@ try:
 finally:
     for path, _, names in os.walk(data):
         for n in names:
-            if n in ("console.log", "start.log") or n.endswith("-setup.log"):
+            if n == "console.log" or n.endswith(("start.log", "-setup.log")):
                 print(f"--- {n}")
                 with open(os.path.join(path, n), errors="replace") as f:
-                    print(f.read()[-3000:])
+                    print(f.read()[-12000:])
     for p in (host, laptop):
         p.stop()
+    os.system("sudo -n dmesg | grep -i 'apparmor.*denied' | tail -20")
     os.system(f"pkill -f {data}")

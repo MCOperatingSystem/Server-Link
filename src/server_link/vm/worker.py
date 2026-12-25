@@ -130,11 +130,13 @@ def fence(sock, port):
     passt connects the machine (SOCK) from in there. If a way can't be closed there's no network
     at all. Only IPv4: with IPv6 the home's devices can't be told from the internet.
     127.0.0.1:PORT here is the machine's SSH."""
-    closed = " && ".join(f"ip route replace prohibit {n}" for n in (*PRIVATE, *neighbours()))
+    near = neighbours()
+    net = next(n for n in ("192.0.2", "198.51.100", "203.0.113") if f"{n}.0/24" not in near)  # (nobody's addresses)
+    closed = " && ".join(f"ip route replace prohibit {n}" for n in (*PRIVATE, *near))
     passt = ["passt", "-f", "-q", "-4", "--no-map-gw", "-D", DNS, "-s", sock, "-t", f"127.0.0.1/{port}:22", "-u", "none", "-1"]
     inside = (f"PATH={shlex.quote(SBIN)}; out=$(ip route show default | sed 's/.* dev \\([^ ]*\\).*/\\1/') && {closed} && "
               f"ip route replace {DNS}/32 dev $out && exec {shlex.join(passt)}")
-    return ["pasta", "-f", "-q", "-4", "--config-net", "--no-map-gw", "-a", "192.0.2.2", "-n", "24", "-g", "192.0.2.1",
+    return ["pasta", "-f", "-q", "-4", "--config-net", "--no-map-gw", "-a", f"{net}.2", "-n", "24", "-g", f"{net}.1",
             "--dns-forward", DNS, "-t", f"127.0.0.1/{port}", "-u", "none", "-T", "none", "-U", "none",
             "--", "sh", "-c", inside]
 
@@ -549,6 +551,29 @@ def _download(system, dest, progress):
         raise WorkerError(f"The download of {s['name']} was damaged. Try again.")
 
 
+def _keep_logs(system, vm):
+    """What a machine that couldn't be made ready had to say, in SYSTEM-start.log: its folder goes away."""
+    parts = []
+    for name in ("start.log", "console.log"):
+        try:
+            with open(vm.p(name), errors="replace") as f:
+                parts.append(f"--- {name}\n{f.read()[-20000:]}")
+        except OSError:
+            pass
+    if vm.running():
+        try:
+            out = vm.ssh("cloud-init status --long; systemctl --failed --no-pager; systemctl list-jobs --no-pager; ip addr; ip route; "
+                         "cat /etc/resolv.conf; sudo tail -n 40 /var/log/cloud-init.log", timeout=30)[1]
+        except WorkerError as e:
+            out = str(e)
+        parts.append(f"--- from inside\n{out}")
+    try:
+        with open(os.path.join(root(), f"{system}-start.log"), "w") as f:
+            f.write("\n".join(parts))
+    except OSError:
+        pass
+
+
 def ready_system(system, cores, ram_gb, progress=lambda text: None):
     """The disk every machine with that system starts from: made the first time (10 minutes or so)."""
     with _making_lock:
@@ -597,7 +622,11 @@ def ready_system(system, cores, ram_gb, progress=lambda text: None):
             vm.stop()
             os.replace(vm.p("disk.qcow2"), disk)
             return disk
+        except WorkerError:
+            _keep_logs(system, vm)
+            raise
         except (OSError, subprocess.SubprocessError) as e:
+            _keep_logs(system, vm)
             why = getattr(e, "stderr", None)
             why = why.decode(errors="replace").strip()[-300:] if isinstance(why, bytes) and why else str(e)
             raise WorkerError(f"{s['name']} couldn't be made ready: {why}") from e
