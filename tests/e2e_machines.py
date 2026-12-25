@@ -95,10 +95,14 @@ try:
     out = run("cat /etc/os-release; whoami; nproc; sudo id -u; echo $WAYLAND_DISPLAY; curl -sI https://deb.debian.org | head -1")
     print(out)
     assert out["code"] == 0 and "\nai\n2\n0\nwayland-" in out["out"] and "HTTP" in out["out"], out
-    # this computer's own services stay out of reach
+    # this computer and the rest of the home stay out of reach
     s = socket.create_server(("0.0.0.0", 0))
     port = s.getsockname()[1]
-    out = run(f"g=$(ip route | awk '/default/ {{print $3; exit}}'); for a in $g 10.0.2.2 127.0.0.1; do "
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+        u.connect(("1.1.1.1", 53))
+        own = u.getsockname()[0]
+    socket.create_connection((own, port), 5).close()  # (it does answer, only not to the machine)
+    out = run(f"g=$(ip route | awk '/default/ {{print $3; exit}}'); for a in $g {own} 10.0.2.2 127.0.0.1; do "
               f"timeout 4 bash -c \"echo > /dev/tcp/$a/{port}\" 2>/dev/null && echo REACHED $a; done; echo done")
     assert out["out"].strip() == "done", out
     s.close()

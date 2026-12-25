@@ -25,6 +25,7 @@ Requires:       qemu-audio-pa
 Requires:       espeak-ng
 # (machines for AI agents)
 Requires:       passt
+Requires:       iproute
 Requires:       openssh-clients
 Requires:       xorriso
 Recommends:     libnotify

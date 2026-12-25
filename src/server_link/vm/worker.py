@@ -9,8 +9,8 @@ an ISO.)
       ID/  machine.json  disk.qcow2  qmp.sock  vnc.sock  pid
 
 Inside a machine the agent is the user "ai" and may do anything (sudo without a password). Outside
-of it nothing is reachable: no shared folders, and the network goes through passt, which leads to
-the internet but not to this computer's own services. Files only move through put() and get().
+of it nothing is reachable: no shared folders, and its network (see fence()) leads to the internet
+but neither to this computer nor to anything else in the home. Files only move through put() and get().
 
 A Vm is driven through three doors: commands (SSH on 127.0.0.1), mouse, keyboard and pictures
 (QEMU's control socket), and the live screen for people (VNC on a socket file)."""
@@ -32,7 +32,10 @@ from . import machines
 
 USER = "ai"
 WORK = f"/home/{USER}/work"
-DNS = "169.254.1.1"  # (where the machine asks for names: passt answers)
+DNS = "169.254.1.1"  # (where the machine asks for names: pasta answers)
+SBIN = os.environ.get("PATH", os.defpath) + ":/usr/sbin:/sbin"  # (where Debian keeps "ip")
+# what isn't the internet: homes, carriers' own networks, this computer's neighbours, groups
+PRIVATE = ("10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4")
 WIDTH, HEIGHT = 1280, 800
 DISK_GB = 40         # (what the machine thinks it has; the file only grows with what's in it)
 SLICE = "serverlinkmachines.slice"
@@ -72,7 +75,7 @@ SYSTEMS = {
         "setup": """
 export DEBIAN_FRONTEND=noninteractive
 sudo -E apt-get update
-sudo -E apt-get install -y kde-plasma-desktop plasma-workspace-wayland sddm konsole dolphin kate firefox-esr \
+sudo -E apt-get install -y kde-plasma-desktop sddm konsole dolphin kate firefox-esr \
   wl-clipboard fonts-noto-core curl git build-essential python3
 sudo apt-get clean
 """},
@@ -100,10 +103,40 @@ def missing():
                 "(\"SVM\" or \"VT-x\") in its BIOS.")
     if problem := machines.can_run():
         return problem
-    for tool, package in (("passt", "passt"), ("ssh", "openssh"), ("ssh-keygen", "openssh"), ("xorriso", "xorriso")):
-        if not shutil.which(tool):
+    for tool, package in (("pasta", "passt"), ("passt", "passt"), ("ip", "iproute2"), ("ssh", "openssh"), ("ssh-keygen", "openssh"), ("xorriso", "xorriso")):
+        if not shutil.which(tool, path=SBIN):
             return f"Machines for agents need the package {package}."
     return None
+
+
+# ---------------------------------------------------------------------- the way out
+
+def neighbours(table="/proc/net/route"):
+    """The networks this computer is in itself (they needn't have private addresses)."""
+    found = []
+    with open(table) as f:
+        for line in f.readlines()[1:]:
+            col = line.split()
+            to, mask = (socket.ntohl(int(col[i], 16)) for i in (1, 7))
+            bits = bin(mask).count("1")
+            if bits >= 8:  # (less is the way to the internet, or a VPN that takes all of it)
+                found.append(f"{socket.inet_ntoa(to.to_bytes(4, 'big'))}/{bits}")
+    return sorted(set(found) - set(PRIVATE))
+
+
+def fence(sock, port):
+    """The command that gives a machine its network: the internet, and nothing in the home.
+    pasta makes a small network of its own, where the ways to private addresses are closed, and
+    passt connects the machine (SOCK) from in there. If a way can't be closed there's no network
+    at all. Only IPv4: with IPv6 the home's devices can't be told from the internet.
+    127.0.0.1:PORT here is the machine's SSH."""
+    closed = " && ".join(f"ip route replace prohibit {n}" for n in (*PRIVATE, *neighbours()))
+    passt = ["passt", "-f", "-q", "-4", "--no-map-gw", "-D", DNS, "-s", sock, "-t", f"127.0.0.1/{port}:22", "-u", "none", "-1"]
+    inside = (f"PATH={shlex.quote(SBIN)}; out=$(ip route show default | sed 's/.* dev \\([^ ]*\\).*/\\1/') && {closed} && "
+              f"ip route replace {DNS}/32 dev $out && exec {shlex.join(passt)}")
+    return ["pasta", "-f", "-q", "-4", "--config-net", "--no-map-gw", "-a", "192.0.2.2", "-n", "24", "-g", "192.0.2.1",
+            "--dns-forward", DNS, "-t", f"127.0.0.1/{port}", "-u", "none", "-T", "none", "-U", "none",
+            "--", "sh", "-c", inside]
 
 
 # ---------------------------------------------------------------------- one machine
@@ -144,9 +177,7 @@ class Vm:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         store.save(self.p("ports.json"), {"ssh": port})
-        # --no-map-gw: this computer's own services can't be reached through the gateway
-        net = ["passt", "--no-map-gw", "--dns-forward", DNS, "-q", "-s", self.p("net.sock"),
-               "-t", f"127.0.0.1/{port}:22", "-u", "none", "-1"]
+        net = fence(self.p("net.sock"), port)
         arch = machines.HOST
         exe = machines.qemu(f"qemu-system-{arch}")
         vm = [exe, "-name", "Agent machine", "-enable-kvm", "-cpu", "host", "-smp", str(int(cores)),
@@ -160,8 +191,9 @@ class Vm:
               "-qmp", f"unix:{_opt(self.p('qmp.sock'))},server=on,wait=off"]
         if seed:
             vm += ["-drive", f"file={_opt(seed)},if=virtio,format=raw,readonly=on"]
-        wait = f"for i in $(seq 100); do [ -S {shlex.quote(self.p('net.sock'))} ] && break; sleep 0.1; done"
-        script = f"{shlex.join(net)} && {{ {wait}; }} && exec {shlex.join(vm)}"
+        sock = shlex.quote(self.p("net.sock"))
+        script = (f"{shlex.join(net)} & for i in $(seq 100); do [ -S {sock} ] && break; sleep 0.1; done; "
+                  f"[ -S {sock} ] || exit 1; exec {shlex.join(vm)}")
         argv = ["sh", "-c", script]
         from ..node import share
         if share._systemd():
