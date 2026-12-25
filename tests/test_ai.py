@@ -7,15 +7,19 @@ Switching it off takes the file away again."""
 import http.server
 import json
 import os
+import socket
 import sys
 import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_network import Machine, free_port, wait  # noqa: E402
 from test_phone import JAR, Phone  # noqa: E402
+
+from server_link.node import ai  # noqa: E402
 
 direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -96,6 +100,7 @@ class AiTest(unittest.TestCase):
                 lines = [json.loads(x) for x in r.read().splitlines() if x.strip()]
             self.assertEqual("".join(x.get("message", {}).get("content", "") for x in lines), "Hello from the big PC")
             self.assertEqual(FakeOllama.asked[-1][0], "/api/chat")
+            self.kept_ready()
             # what the assistant doesn't need isn't passed on
             try:
                 direct.open(urllib.request.Request(base + "/api/create", data=b"{}"), timeout=20)
@@ -111,6 +116,31 @@ class AiTest(unittest.TestCase):
             for m in (big, laptop):
                 m.stop()
             runner.shutdown()
+
+    def kept_ready(self):
+        """A connection kept for the next call is used, and one that died meanwhile isn't."""
+        ready = ai.Ready()
+        made = []
+
+        def new(device):
+            ours, theirs = socket.socketpair()
+            made.append((ours, theirs))
+            return ours
+        with mock.patch.object(ai, "open_ai", new):
+            ready.refill("pc")
+            self.assertIs(ready.take("pc"), made[0][0])   # the kept one
+            self.assertIs(ready.take("pc"), made[1][0])   # none kept: a new one
+            ready.refill("pc")
+            made[2][1].close()                            # the AI computer hung up
+            self.assertIs(ready.take("pc"), made[3][0])
+            ready.refill("pc")
+            self.assertIs(ready.take("other"), made[5][0])  # another computer is the AI now
+            ready.refill("pc")
+            ready.since -= ai.Ready.KEEP
+            self.assertIs(ready.take("pc"), made[7][0])   # too old
+        for pair in made:
+            for s in pair:
+                s.close()
 
     def phone(self, big, code):
         """A phone finds the AI and reaches it too (the MCOS assistant's phone app goes through it)."""

@@ -1347,6 +1347,7 @@ class Node(val dir: File, val events: Events = Events()) {
             var s: Socket? = null
             try {
                 s = connect(other, host, port, 15000)
+                s.tcpNoDelay = true  // (the question goes out at once, not up to 40 ms later)
                 val out = s.outputStream
                 out.write(("POST /ai HTTP/1.1\r\nHost: server-link\r\nUpgrade: server-link-ai\r\n" +
                     "Connection: Upgrade\r\nContent-Length: 0\r\n" + myPort().entries.joinToString("") { "${it.key}: ${it.value}\r\n" } +
