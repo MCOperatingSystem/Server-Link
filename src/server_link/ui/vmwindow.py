@@ -10,6 +10,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import QApplication
 
+from ..dark_mode import apply_color_scheme
 from ..vm import machines
 from ..vm.rfb import RFBError, Screen
 from .control import Window
@@ -78,6 +79,7 @@ def main(argv):
         print("No such virtual machine.", file=sys.stderr)
         return 1
     app = QApplication(sys.argv[:1])
+    apply_color_scheme(app)
     win = VmWindow(argv[0])
     win.show()
     return app.exec()

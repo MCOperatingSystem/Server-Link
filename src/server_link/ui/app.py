@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileD
                              QScrollArea, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .. import discovery, paths, protocol, store
+from ..dark_mode import apply_color_scheme
 from ..node import admin, peers, share, state
 from ..qt import STYLE, background
 from ..node import channels as chans, setup as setups
@@ -1176,6 +1177,7 @@ def main(argv=None, start="network"):
     """The window, always on Network > Machines and channels (MCOS Messenger's launcher:
     the same window on its Messenger tab)."""
     app = QApplication(argv or sys.argv)
+    apply_color_scheme(app)
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName("server-link")
     app.setStyleSheet(STYLE)
