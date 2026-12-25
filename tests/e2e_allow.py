@@ -113,7 +113,7 @@ def tap(*words, **kw):
 
 
 def ask(text):
-    tap("Ask MCOS anything")
+    tap("Ask MCOS*")
     adb("shell", "input", "text", text)
     tap("Send")
     see(f"The big PC heard {text}*")
@@ -136,13 +136,13 @@ def flow(pc):
     see("Allow")
     shot("2-mcos-asks")
     tap("Allow")
-    see("Let MCOS use*")
+    see("Let MCOS*")
     shot("3-question")
     tap("No")
     tap("Allow")
-    see("Let MCOS use*")
+    see("Let MCOS*")
     tap("Allow")
-    see("Ask MCOS anything")
+    see("Ask MCOS*")
     shot("4-allowed")
     ask("hello")
     shot("5-chat")
@@ -151,7 +151,7 @@ def flow(pc):
     adb("shell", "am", "force-stop", MCOS)
     adb("shell", "am", "force-stop", LINK)
     adb("shell", "am", "start", "-W", "-n", f"{MCOS}/.MainActivity")
-    see("Ask MCOS anything")
+    see("Ask MCOS*")
     ask("again")
     shot("6-after-restart")
 

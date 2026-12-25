@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Connected AI: one click makes a computer the network's AI, and the others use it by themselves.
 
-On the AI computer: the service keeps its AI runner going (the MCOS assistant's own Ollama,
+On the AI computer: the service keeps its AI runner going (MCOS AI's own Ollama,
 started with `mcos-local-ai --start-runner`, or an Ollama that's already there) and lets the
 network's machines talk to it over Server Link's encrypted connections (POST /ai, only the
 runner calls the assistant needs).
 
 On every other computer: the service answers on 127.0.0.1:11436 like an Ollama would and passes
 each call on to the network's AI, and it writes ~/.config/server-link/local-ai.json, which the
-MCOS assistant reads: it then runs its models on that computer, with no pairing (a private chat
+MCOS AI reads: it then runs its models on that computer, with no pairing (a private chat
 still never leaves the computer it's typed on: the assistant keeps those on its own)."""
 
 import json
@@ -26,7 +26,7 @@ from . import peers, state
 
 PROXY_PORT = 11436
 RUNNERS = tuple(filter(None, [os.environ.get("SERVER_LINK_AI_RUNNER")])) or (
-    "127.0.0.1:11435", "127.0.0.1:11434")   # the MCOS assistant's own, then a plain Ollama
+    "127.0.0.1:11435", "127.0.0.1:11434")   # MCOS AI's own, then a plain Ollama
 # what the other machines may ask the runner for (the same as the assistant's own home PC mode)
 ALLOWED = [("GET", r"/api/(version|tags|ps)"), ("POST", r"/api/(chat|generate|embed|pull|show)"),
            ("DELETE", r"/api/delete"), ("HEAD", r"/api/blobs/sha256:[0-9a-f]{64}"),
@@ -86,7 +86,7 @@ def runner():
 
 
 def assistant():
-    """The MCOS assistant's program, if it's installed here."""
+    """MCOS AI's program, if it's installed here."""
     return shutil.which("mcos-local-ai") or (
         "/usr/bin/mcos-local-ai" if os.access("/usr/bin/mcos-local-ai", os.X_OK) else None)
 
@@ -138,7 +138,7 @@ def _start_runner():
                 time.sleep(1)
             _problem["text"] = "The AI runner (Ollama) didn't start on this computer."
             return
-        _problem["text"] = ("This computer has no AI yet. Install the MCOS assistant (it's in the MCOS Store), "
+        _problem["text"] = ("This computer has no AI yet. Install MCOS AI (it's in the MCOS Store), "
                             "and it starts by itself.")
     except (OSError, subprocess.SubprocessError) as e:
         _problem["text"] = f"The AI didn't start: {e}"
@@ -432,14 +432,14 @@ def open_ai(device, timeout=10):
     raise peers.PeerError(f"{peers.name_of(device)} can't be reached right now. Check that it's switched on.") from last
 
 
-# ---------------------------------------------------------------------- telling the MCOS assistant
+# ---------------------------------------------------------------------- telling MCOS AI
 
 def link_path():
     return os.path.join(paths.config(), "local-ai.json")
 
 
 def keep_link(proxy):
-    """Writes (or removes) the file the MCOS assistant reads to use the network's AI."""
+    """Writes (or removes) the file MCOS AI reads to use the network's AI."""
     path = link_path()
     old = store.load(path, None)
     ours = isinstance(old, dict) and old.get("by") == "server-link"
