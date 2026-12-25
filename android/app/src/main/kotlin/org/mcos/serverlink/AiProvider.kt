@@ -122,7 +122,10 @@ class AllowAiActivity : Activity() {
         super.onCreate(state)
         setResult(RESULT_CANCELED)
         // nothing may be drawn over the question
-        if (Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
+        if (Build.VERSION.SDK_INT >= 31) try {
+            window.setHideOverlayWindows(true)
+        } catch (e: SecurityException) {  // (a phone that refuses it still gets the question; covered touches are ignored below)
+        }
         val app = callingPackage ?: return finish()
         val name = try {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(app, 0))
