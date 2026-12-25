@@ -27,6 +27,17 @@ class FakeOllama(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def parse_request(self):
+        """Like the real Ollama: a call for a name it doesn't know gets an empty 403."""
+        if not super().parse_request():
+            return False
+        if self.headers.get("Host", "").rsplit(":", 1)[0] in ("localhost", "127.0.0.1"):
+            return True
+        self.send_response(403)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
     def do_GET(self):
         body = json.dumps({"version": "9.9.9"} if self.path == "/api/version" else {"models": [{"name": "quick"}]}).encode()
         self.send_response(200)
