@@ -5,7 +5,7 @@ code, has its own channels and its own inside setup, where its screen, its sound
 microphone and its mouse & keyboard are nodes.
 
   ~/.local/share/server-link/vms/ID/
-      vm.json          {"name", "iso", "disk_gb", "ram_gb", "cpus", "on"}
+      vm.json          {"name", "iso", "arch", "disk_gb", "ram_gb", "cpus", "on"}
       disk.qcow2       its hard disk
       state/, config/  its own Server Link (identity, network, setup…)
 
@@ -14,6 +14,7 @@ the VM's screen on a local VNC port, its sound through two PipeWire/Pulse device
 for it, and a second Server Link service that is the VM in the network."""
 
 import os
+import platform
 import secrets
 import shutil
 import socket
@@ -50,7 +51,61 @@ def save_config(vid, cfg):
     store.save(os.path.join(folder(vid), "vm.json"), cfg)
 
 
-def qemu(tool="qemu-system-x86_64"):
+X86, ARM = "x86_64", "aarch64"
+HOST = ARM if platform.machine().lower() in ("aarch64", "arm64") else X86
+KIND = {X86: "Intel/AMD", ARM: "ARM"}
+
+# The start-up program (UEFI) of ARM machines and its settings: Fedora and Arch, Debian,
+# QEMU's own copy (also in QEMU's folder on Windows)
+ARM_FIRMWARE = (
+    ("/usr/share/edk2/aarch64/QEMU_EFI-pflash.raw", "/usr/share/edk2/aarch64/vars-template-pflash.raw"),
+    ("/usr/share/edk2/aarch64/QEMU_CODE.fd", "/usr/share/edk2/aarch64/QEMU_VARS.fd"),
+    ("/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd", "/usr/share/AAVMF/AAVMF_VARS.fd"),
+    ("/usr/share/AAVMF/AAVMF_CODE.fd", "/usr/share/AAVMF/AAVMF_VARS.fd"),
+    ("/usr/share/qemu/edk2-aarch64-code.fd", "/usr/share/qemu/edk2-arm-vars.fd"),
+)
+
+
+def iso_arch(path):
+    """The processor an ISO is for ("x86_64" or "aarch64"), by the name of its UEFI start-up
+    file; else by its file name; else this computer's."""
+    found = set()
+    try:
+        with open(path, "rb") as f:
+            tail = b""
+            for _ in range(64):  # (the ISO's file list is near its start)
+                block = f.read(1 << 20)
+                if not block:
+                    break
+                data = (tail + block).upper()
+                for arch, name in ((ARM, "BOOTAA64"), (X86, "BOOTX64"), (X86, "BOOTIA32")):
+                    if name.encode() in data or name.encode("utf-16-be") in data:
+                        found.add(arch)
+                tail = block[-32:]
+    except OSError:
+        pass
+    if len(found) == 1:
+        return found.pop()
+    if not found:
+        name = os.path.basename(path).lower()
+        if "aarch64" in name or "arm64" in name:
+            return ARM
+        if "x86_64" in name or "amd64" in name or "x64" in name:
+            return X86
+    return HOST
+
+
+def arm_firmware():
+    """(program, settings) of ARM machines' UEFI, or None when it isn't installed."""
+    files = list(ARM_FIRMWARE)
+    exe = qemu("qemu-system-aarch64")
+    if osdep.WINDOWS and exe:
+        share = os.path.join(os.path.dirname(exe), "share")
+        files.append((os.path.join(share, "edk2-aarch64-code.fd"), os.path.join(share, "edk2-arm-vars.fd")))
+    return next((f for f in files if all(map(os.path.exists, f))), None)
+
+
+def qemu(tool=f"qemu-system-{HOST}"):
     """Where a QEMU program is (Windows: QEMU's own installer doesn't put it on the PATH)."""
     found = shutil.which(tool)
     if found or not osdep.WINDOWS:
@@ -62,12 +117,19 @@ def qemu(tool="qemu-system-x86_64"):
     return None
 
 
-def can_run():
-    """None when VMs work here, else what's missing (one plain sentence)."""
-    if not qemu():
+def can_run(arch=HOST):
+    """None when VMs for that processor work here, else what's missing (one plain sentence)."""
+    if not qemu(f"qemu-system-{arch}"):
         if osdep.WINDOWS:
             return "Virtual machines need QEMU: install it from qemu.org (Windows), then open Server Link again."
+        if arch != HOST:
+            return (f"This ISO is for {KIND[arch]} computers. To run it here, install the "
+                    f"qemu-system-{'arm' if arch == ARM else 'x86'} package (Arch: qemu-system-{arch}).")
+        if arch == ARM:
+            return "Virtual machines need QEMU: install the qemu-system-aarch64 package (Debian: qemu-system-arm)."
         return "Virtual machines need QEMU: install the qemu package (MC OS: qemu-kvm)."
+    if arch == ARM and not arm_firmware():
+        return "ARM virtual machines need their start-up program: install edk2-aarch64 (Debian: qemu-efi-aarch64)."
     if not qemu("qemu-img"):
         return "Virtual machines need qemu-img (part of QEMU)."
     return None
@@ -78,11 +140,12 @@ def kvm():
 
 
 def create(name, iso, disk_gb=40, ram_gb=4, cpus=2):
-    problem = can_run()
-    if problem:
-        raise RuntimeError(problem)
     if iso and not os.path.isfile(iso):
         raise RuntimeError("That ISO file isn't there.")
+    arch = iso_arch(iso) if iso else HOST
+    problem = can_run(arch)
+    if problem:
+        raise RuntimeError(problem)
     vid = secrets.token_hex(4)
     os.makedirs(folder(vid))
     r = subprocess.run([qemu("qemu-img") or "qemu-img", "create", "-q", "-f", "qcow2", os.path.join(folder(vid), "disk.qcow2"),
@@ -90,7 +153,7 @@ def create(name, iso, disk_gb=40, ram_gb=4, cpus=2):
     if r.returncode != 0:
         shutil.rmtree(folder(vid), ignore_errors=True)
         raise RuntimeError(f"Couldn't make its disk: {r.stderr.strip()}")
-    save_config(vid, {"name": (name or "Virtual machine").strip()[:60], "iso": iso or "", "disk_gb": int(disk_gb),
+    save_config(vid, {"name": (name or "Virtual machine").strip()[:60], "iso": iso or "", "arch": arch, "disk_gb": int(disk_gb),
                       "ram_gb": float(ram_gb), "cpus": int(cpus), "on": False})
     return vid
 
@@ -216,20 +279,30 @@ class Running:
             audio = (f"pa,id=snd0,out.name={sink},in.name={source}.monitor" if len(self.modules) == 2
                      else "none,id=snd0")  # (no PipeWire/Pulse: it runs without sound)
             qmp = f"unix:{os.path.join(base, 'qmp.sock')},server=on,wait=off"
-        argv = [qemu() or "qemu-system-x86_64", "-name", cfg["name"], "-m", f"{int(float(cfg.get('ram_gb', 4)) * 1024)}",
+        arch = cfg.get("arch", X86)  # (machines made before ARM worked are all Intel/AMD)
+        program = f"qemu-system-{arch}"
+        argv = [qemu(program) or program, "-name", cfg["name"], "-m", f"{int(float(cfg.get('ram_gb', 4)) * 1024)}",
                 "-smp", str(int(cfg.get("cpus", 2))), "-drive", f"file={os.path.join(base, 'disk.qcow2')},if=virtio",
                 "-device", "virtio-net-pci,netdev=n0", "-netdev", "user,id=n0",
-                "-vga", "virtio", "-usb", "-device", "usb-tablet",
+                *self.hardware(arch, base),
                 "-audiodev", audio,
                 "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0",
                 "-vnc", f"127.0.0.1:{vnc - 5900}",
                 "-qmp", qmp]
-        if kvm():
+        if arch != HOST:
+            argv += ["-cpu", "max"]  # (another kind of processor: every instruction is translated, so it's slow)
+        elif kvm():
             argv += ["-enable-kvm", "-cpu", "host"]
+        elif arch == ARM:
+            argv += ["-cpu", "max"]
         elif osdep.WINDOWS:
             argv += ["-accel", "whpx,kernel-irqchip=off", "-accel", "tcg"]  # (Windows' own, when it's on)
         if cfg.get("iso"):
-            argv += ["-cdrom", cfg["iso"], "-boot", "order=cd,once=d"]
+            if arch == ARM:  # (its UEFI starts the disk once something is installed there, else the ISO)
+                argv += ["-drive", f"file={cfg['iso']},if=none,id=iso,media=cdrom,readonly=on",
+                         "-device", "usb-storage,drive=iso,bootindex=2"]
+            else:
+                argv += ["-cdrom", cfg["iso"], "-boot", "order=cd,once=d"]
         argv += ["-display", "none"]  # (its window is `server-link --vm-window ID`: closing that keeps it on)
         self.qemu = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=open(os.path.join(base, "qemu.log"), "w"))
@@ -239,6 +312,21 @@ class Running:
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=open(os.path.join(base, "service.log"), "w"))
         self.started = time.time()
+
+    @staticmethod
+    def hardware(arch, base):
+        """The parts that differ between Intel/AMD and ARM machines: screen, USB, start-up program."""
+        if arch != ARM:
+            return ["-vga", "virtio", "-usb", "-device", "usb-tablet"]
+        code, template = arm_firmware() or ARM_FIRMWARE[0]
+        settings = os.path.join(base, "uefi-settings.fd")  # (each machine keeps its own)
+        if not os.path.exists(settings):
+            shutil.copyfile(template, settings)
+        return ["-machine", "virt,gic-version=max",
+                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
+                "-drive", f"if=pflash,unit=1,format=raw,file={settings}",
+                "-device", "virtio-gpu-pci", "-device", "qemu-xhci",
+                "-device", "usb-kbd", "-device", "usb-tablet"]
 
     def alive(self):
         p = self.node if self.qemu is None else self.qemu

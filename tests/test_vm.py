@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -28,7 +29,43 @@ def wait(check, timeout=60, what="it"):
     raise AssertionError(f"Timed out waiting for {what}")
 
 
-@unittest.skipUnless(shutil.which("qemu-system-x86_64") and shutil.which("qemu-img"), "needs QEMU")
+sys.path.insert(0, SRC)
+from server_link.vm import machines  # noqa: E402
+
+
+class IsoTest(unittest.TestCase):
+    def test_iso_arch(self):
+        """The ISO says which processor it's for."""
+        def iso(name, *found):
+            path = os.path.join(TMP, name)
+            with open(path, "wb") as f:
+                f.write(bytes(40000) + b"..".join(found) + bytes(1000))
+            return machines.iso_arch(path)
+        self.assertEqual(iso("a.iso", b"BOOTAA64.EFI;1"), "aarch64")
+        self.assertEqual(iso("b.iso", b"BOOTIA32.EFI;1", b"BOOTX64.EFI;1"), "x86_64")
+        self.assertEqual(iso("c.iso", "bootaa64.efi".encode("utf-16-be")), "aarch64")
+        self.assertEqual(iso("d.iso", b"BOOTAA64.EFI", b"BOOTX64.EFI"), machines.HOST)
+        self.assertEqual(iso("old-amd64.iso"), "x86_64")
+        self.assertEqual(iso("old-arm64.iso"), "aarch64")
+        self.assertEqual(iso("e.iso"), machines.HOST)
+
+    @unittest.skipUnless(shutil.which("qemu-system-aarch64") and machines.arm_firmware(), "needs ARM QEMU")
+    def test_arm_machine_starts(self):
+        """An ARM machine's UEFI gets as far as looking for something to start."""
+        base = tempfile.mkdtemp()
+        log = os.path.join(base, "serial.log")
+        p = subprocess.Popen(["qemu-system-aarch64", "-cpu", "max", "-m", "512", "-display", "none",
+                              "-net", "none", "-serial", f"file:{log}", *machines.Running.hardware("aarch64", base)],
+                             stderr=subprocess.PIPE)
+        try:
+            wait(lambda: b"UEFI" in open(log, "rb").read(), 120, "its UEFI")
+            self.assertIsNone(p.poll())
+        finally:
+            p.kill()
+            p.communicate()
+
+
+@unittest.skipUnless(shutil.which(f"qemu-system-{machines.HOST}") and shutil.which("qemu-img"), "needs QEMU")
 class VmTest(unittest.TestCase):
     def test_vm(self):
         pc = Machine("vmhost")

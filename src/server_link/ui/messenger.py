@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QIn
                              QVBoxLayout, QWidget)
 
 from .. import osdep
+from ..dark_mode import apply_color_scheme
 from ..node import channels as chans
 from ..node import messenger, state
 from ..qt import STYLE, background
@@ -372,6 +373,7 @@ class Messenger(QWidget):
 
 def main(argv):
     app = QApplication(argv[:1])
+    apply_color_scheme(app)
     app.setApplicationName("MCOS Messenger")
     app.setDesktopFileName("mcos-messenger")
     app.setStyleSheet(STYLE)
