@@ -214,7 +214,7 @@ def describe():
     n = cores()
     if not n:
         return {"on": False, "can": state.kind() == "server" and cannot() is None}
-    return {"on": True, "cores": n, "free": free(), "full": full() or "", "systems": list(worker.SYSTEMS)}
+    return {"on": True, "cores": n, "free": free(), "full": full() or "", "systems": worker.systems()}
 
 
 def may(who, cfg):
@@ -229,12 +229,13 @@ def shown(mid, cfg=None):
     return {"id": mid, "place": me, "place_name": peers.name_of(me),
             "hands": time.time() - _hands.get(mid, 0) < HANDS, "width": worker.WIDTH, "height": worker.HEIGHT,
             "system_name": worker.SYSTEMS.get(cfg.get("system"), {}).get("name", "Linux"),
+            "install": worker.SYSTEMS.get(cfg.get("system"), {}).get("install", ""),
             **{k: cfg.get(k) for k in ("name", "system", "cores", "ram_gb", "owner", "state", "note", "made")}}
 
 
 def new(owner, name="", system="debian", want=0):
-    if system not in worker.SYSTEMS:
-        raise WorkerError(f"There's no machine with {system}. There is: {', '.join(worker.SYSTEMS)}.")
+    if system not in worker.systems():
+        raise WorkerError(f"There's no machine with {system} here. There is: {', '.join(worker.systems())}.")
     with _lock:
         n = max(LEAST, min(int(want or 4), cores() or LEAST))
         n = max(LEAST, min(n, free()))

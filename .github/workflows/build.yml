@@ -96,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: [debian]
+        system: [debian, fedora, cachyos]
     steps:
       - uses: actions/checkout@v4
       - name: Tools and KVM

@@ -101,7 +101,10 @@ class Machines(QWidget):
         top.addWidget(label("<b style='font-size:12pt'>Agents' machines</b>"), 1)
         self.new_button = QPushButton("New machine")
         self.new_button.setToolTip("Agents make their own. This makes one for yourself to try.")
-        self.new_button.clicked.connect(self.new)
+        menu = QMenu(self.new_button)
+        for system, name in (("debian", "Debian"), ("fedora", "Fedora"), ("cachyos", "CachyOS")):
+            menu.addAction(name, lambda system=system: self.new(system))
+        self.new_button.setMenu(menu)
         top.addWidget(self.new_button)
         lay.addLayout(top)
         self.list = QVBoxLayout()
@@ -184,9 +187,9 @@ class Machines(QWidget):
             self.refresh()
         background(fn, after)
 
-    def new(self):
-        self.work(lambda: compute.Client().call("POST", "/machines", {}, timeout=60),
-                  "It's being made. The first one takes about 10 minutes, the next ones less than a minute.")
+    def new(self, system):
+        self.work(lambda: compute.Client().call("POST", "/machines", {"system": system}, timeout=60),
+                  "It's being made. The first one of each system takes about 10 minutes, the next ones less than a minute.")
 
     def do(self, m, what):
         self.work(lambda: compute.Client().call("POST", f"/on/{m['place']}/compute/{m['id']}/{what}", {}, timeout=60))

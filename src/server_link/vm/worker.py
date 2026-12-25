@@ -79,7 +79,49 @@ sudo -E apt-get install -y kde-plasma-desktop sddm konsole dolphin kate firefox-
   wl-clipboard fonts-noto-core curl git build-essential python3
 sudo apt-get clean
 """},
+    "fedora": {
+        "name": "Fedora", "version": 1,
+        "images": {arch: "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/"
+                         f"{arch}/images/Fedora-Cloud-Base-Generic-45-1.4.{arch}.qcow2" for arch in (machines.X86, machines.ARM)},
+        "sums": {machines.X86: "50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0",
+                 machines.ARM: "1632acc8bc14d45b6c9596a0acc71b070d3748d1abdcf1a519be5c983bb0286c"}, "hash": "sha256",
+        "install": "sudo dnf install -y",
+        "setup": """
+sudo dnf upgrade -y --refresh
+sudo dnf install -y plasma-desktop plasma-workspace-wayland sddm konsole dolphin kate firefox kscreen \
+  xdg-desktop-portal-kde wl-clipboard google-noto-sans-fonts google-noto-color-emoji-fonts curl git gcc gcc-c++ make \
+  python3 tar procps-ng
+sudo systemctl disable plasmalogin 2>/dev/null || true
+sudo dnf clean all
+"""},
+    # (CachyOS has no ready-made image: it's Arch Linux with CachyOS' own repositories, packages and
+    # kernel, added with CachyOS' own script: wiki.cachyos.org/features/optimized_repos)
+    "cachyos": {
+        "name": "CachyOS", "version": 1,
+        "images": {machines.X86: "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"},
+        "sums": "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2.SHA256", "hash": "sha256",
+        "install": "sudo pacman -S --noconfirm --needed",
+        "setup": """
+cd /tmp
+curl -fsSL https://mirror.cachyos.org/cachyos-repo.tar.xz -o cachyos-repo.tar.xz
+tar xf cachyos-repo.tar.xz
+cd cachyos-repo
+(set +o pipefail; yes | sudo ./cachyos-repo.sh)
+grep -q cachyos /etc/pacman.conf
+(set +o pipefail; yes | sudo pacman -Syu)
+sudo pacman -S --noconfirm --needed linux-cachyos plasma-desktop sddm konsole dolphin kate firefox kscreen \
+  xdg-desktop-portal-kde wl-clipboard noto-fonts noto-fonts-emoji curl git base-devel python
+sudo pacman -S --noconfirm --needed --overwrite '*' cachyos-kde-settings
+sudo pacman -Rn --noconfirm linux || true
+sudo grub-mkconfig -o /boot/grub/grub.cfg
+(set +o pipefail; yes | sudo pacman -Scc)
+"""},
 }
+
+
+def systems():
+    """The ones there are for this computer's kind of processor."""
+    return [s for s, v in SYSTEMS.items() if machines.HOST in v["images"]]
 
 
 def root():
@@ -544,10 +586,13 @@ def _download(system, dest, progress):
                 progress(f"Downloading {s['name']}: {done * 100 // total}%")
     if total and done != total:
         raise WorkerError(f"The download of {s['name']} stopped halfway. Try again.")
-    req = urllib.request.Request(s["sums"], headers={"User-Agent": "server-link"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        lines = r.read().decode("utf-8", "replace").splitlines()
     name = url.rsplit("/", 1)[1]
+    if isinstance(s["sums"], dict):
+        lines = [f"{s['sums'][machines.HOST]}  {name}"]
+    else:
+        req = urllib.request.Request(s["sums"], headers={"User-Agent": "server-link"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            lines = r.read().decode("utf-8", "replace").splitlines()
     if not any(name in line and h.hexdigest() in line.lower() for line in lines):
         raise WorkerError(f"The download of {s['name']} was damaged. Try again.")
 
