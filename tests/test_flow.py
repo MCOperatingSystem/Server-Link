@@ -111,7 +111,16 @@ class FlowTest(unittest.TestCase):
             "in": ("channel-in", {"channel": back}), "folder": ("folder", {"path": got})},
             [("chat", "out", 0, 0), ("in", "folder", 0, 0)])))
         time.sleep(2)
-        wait(lambda: me.cli("send", text, "hello lights", ok=False).returncode == 0, 30)
+        said = []
+
+        def sent():
+            r = me.cli("send", text, "hello lights", ok=False)
+            said.append(r.stderr)
+            return r.returncode == 0
+        try:
+            wait(sent, 30)
+        except AssertionError as e:
+            raise AssertionError(f"couldn't send: {said[-1]}") from e
         log = os.path.join(logs, "log.txt")
         wait(lambda: "Got: hello lights" in read(log), 30)
         wait(lambda: "HELLO LIGHTS" in read(log), 30)
