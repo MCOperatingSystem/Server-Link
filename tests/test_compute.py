@@ -170,6 +170,7 @@ class ComputeNetworkTest(unittest.TestCase):
                                        f"print(json.dumps({code}))"))
 
             wait(lambda: os.path.exists(os.path.join(sister.home, ".config/server-link/compute.json")))
+            self.assertEqual(client(sister, "c.call('GET', '/places')"), {"places": []})
             self.assertEqual(client(sister, "c.call('GET', '/machines')"), {"places": [], "machines": []})
             with self.assertRaisesRegex(AssertionError, "No computer in the network chips in"):
                 client(sister, "c.call('POST', '/machines', {})")

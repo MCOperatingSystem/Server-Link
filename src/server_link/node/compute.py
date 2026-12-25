@@ -16,7 +16,8 @@ Between computers (daemon.py hands these to serve(), only for the network's memb
   POST /compute/new               {"name", "system", "cores"} -> the machine
   GET  /compute/ID                the machine
   POST /compute/ID/on | off | delete
-  POST /compute/ID/run            {"command", "wait"} -> {"job", "running", "code", "out"}
+  POST /compute/ID/run            {"command", "wait"} -> {"job", "running", "code", "out", "used"}
+                                  (used: seconds of processor time so far, to tell a stuck one)
   POST /compute/ID/job            {"job", "wait", "stop"} -> the same
   POST /compute/ID/use            what the mouse or keyboard does (worker.Vm.use)
   GET  /compute/ID/picture        its screen (PNG)
@@ -26,6 +27,7 @@ Between computers (daemon.py hands these to serve(), only for the network's memb
 
 For this computer's own programs (the window, MCOS AI) the service answers on 127.0.0.1; the address
 and the token are in ~/.config/server-link/compute.json, which only this user can read:
+  GET  /places                    {"places": […]} the computers that chip in (at once, asks nobody)
   GET  /machines                  {"places": […], "machines": […]} of the whole network
   POST /machines                  {"name", "system", "cores", "place"}: on the best computer
   …    /on/DEVICE/compute/…       everything above, on that computer"""
@@ -699,6 +701,8 @@ class LocalHandler(http.server.BaseHTTPRequestHandler):
             if not hmac.compare_digest(token.encode(), state.local_token().encode()):
                 self.close_connection = True
                 return self.error(401, "Wrong or missing token.")
+            if path == "/places" and method == "GET":
+                return _send_json(self, 200, {"places": places()})
             if path == "/machines" and method == "GET":
                 return _send_json(self, 200, {"places": places(), "machines": network_machines()})
             if path == "/machines" and method == "POST":

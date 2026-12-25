@@ -249,7 +249,7 @@ class Vm:
         return jid
 
     def job(self, jid, wait=0):
-        """{"job", "running", "code", "out"}, after at most WAIT seconds."""
+        """{"job", "running", "code", "out", "used"}, after at most WAIT seconds."""
         if not jid.isalnum():
             raise WorkerError("There's no such command.")
         j = f"~/.jobs/{jid}"
@@ -257,13 +257,14 @@ class Vm:
             f"[ -e {j}.sh ] || exit 9; for i in $(seq {int(max(0, wait)) * 5}); do [ -e {j}.code ] && break; sleep 0.2; done; "
             # (a machine switched off in between: the command is gone, though it never said how it ended)
             f"if [ -e {j}.code ]; then cat {j}.code; elif [ ! -s {j}.pid ] || kill -0 $(cat {j}.pid) 2>/dev/null; then echo running; "
-            f"else echo -1; fi; n=$(stat -c %s {j}.log); "
+            f"else echo -1; fi; ps -s $(cat {j}.pid 2>/dev/null || echo 0) -o cputimes= | awk '{{s+=$1}} END {{print s+0}}'; n=$(stat -c %s {j}.log); "
             f"if [ $n -gt 60000 ]; then head -c 20000 {j}.log; echo; echo '(…)'; tail -c 40000 {j}.log; else cat {j}.log; fi",
             timeout=wait + 40)
         if code:
             raise WorkerError("There's no such command." if code == 9 else "The machine doesn't answer right now.")
-        first, _, rest = out.partition("\n")
-        return {"job": jid, "running": first == "running", "code": None if first == "running" else int(first), "out": rest}
+        first, used, rest = (out.split("\n", 2) + ["", ""])[:3]
+        return {"job": jid, "running": first == "running", "code": None if first == "running" else int(first),
+                "used": int(used) if used.isdigit() else 0, "out": rest}
 
     def job_stop(self, jid):
         if not jid.isalnum():
