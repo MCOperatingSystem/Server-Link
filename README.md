@@ -12,7 +12,7 @@ A few clicks for everything, no wiring:
   full copy, so the files survive one of them breaking (RAID-1 style: newest copy wins, a
   computer that was off catches up, deleted files wait 30 days in `.server-link-deleted`).
 - **Connected AI** (one click on a computer, or an admin's click for a server): the other
-  computers' MCOS assistant uses that computer's AI by itself, with no pairing. Each
+  computers' MCOS AI uses that computer's AI by itself, with no pairing. Each
   computer's Server Link answers on `127.0.0.1:11436` like an Ollama and passes the calls,
   encrypted, to the AI computer (only the calls the assistant needs), and writes
   `~/.config/server-link/local-ai.json`, which the assistant reads. On the AI computer the
@@ -77,7 +77,7 @@ download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the M
   creator makes a phone an admin too. **Manage the network** shows the code, the machines
   (rename, admin, AI contact, take out) and the channels (new, change, remove). Machines can
   join through a phone admin only while its Server Link app is open.
-  The MCOS assistant's phone app uses the network's connected AI through Server Link: the phone
+  The MCOS AI's phone app uses the network's connected AI through Server Link: the phone
   asks once whether it may (`AiProvider.kt`).
 
 ## Packages

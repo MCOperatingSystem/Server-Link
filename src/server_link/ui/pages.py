@@ -33,13 +33,25 @@ class NasPage(QWidget):
         super().__init__()
         from .app import card, label, scroll_page
         self.page = page
+        from PyQt6.QtWidgets import QVBoxLayout
+        from .nasfiles import NasFiles
+        main = QVBoxLayout(self)
+        main.setContentsMargins(0, 0, 0, 0)
+        # the files first: everyone in the network can look, drop files in and download
+        self.files = NasFiles(page)
+        main.addWidget(self.files, 3)
+        self.more = QPushButton("NAS settings ▸")
+        self.more.setFlat(True)
+        self.more.clicked.connect(self.toggle_more)
+        row = QHBoxLayout()
+        row.addWidget(self.more)
+        row.addStretch()
+        main.addLayout(row)
         outer, lay = scroll_page()
-        top = QHBoxLayout(self)
-        top.setContentsMargins(0, 0, 0, 0)
-        top.addWidget(outer)
-        lay.addWidget(label("<b style='font-size:14pt'>NAS</b>"))
-        lay.addWidget(label("A shared folder that's the same on every computer that takes part: put a file in it on "
-                            "one, and it's on all of them. If a computer breaks, the others still have everything. "
+        self.outer = outer
+        outer.hide()
+        main.addWidget(outer, 2)
+        lay.addWidget(label("Every NAS computer keeps a full copy of these files, so if one breaks nothing is lost. "
                             "Files deleted on one go to the <i>.server-link-deleted</i> folder on the others for "
                             "30 days.", "muted"))
         self.net_state = label("")
@@ -51,7 +63,7 @@ class NasPage(QWidget):
         row.addStretch()
         lay.addLayout(row)
         frame, c = card("This computer")
-        self.here = QCheckBox("Take part: keep the shared folder on this computer")
+        self.here = QCheckBox("This computer is a NAS: it keeps a copy of all the files")
         self.here.toggled.connect(self.toggle_here)
         c.addWidget(self.here)
         self.where = label("", "muted")
@@ -90,6 +102,8 @@ class NasPage(QWidget):
         net = state.network()
         if not net:
             return
+        if not self.files.loaded:
+            self.files.load()
         plan, is_admin = net["plan"], state.is_admin(net)
         on = nas.on_for_network(plan)
         self.net_state.setText("The NAS is on in this network: every computer can take part." if on else
@@ -129,6 +143,10 @@ class NasPage(QWidget):
                                                                "not taking part" if yes is False else "not heard from yet"))
         self.who.setText("<br>".join(lines) + "<br><span style='color:#888'>Each computer's person decides on that "
                          "computer, in this tab. Phones aren't part of the NAS.</span>")
+
+    def toggle_more(self):
+        self.outer.setVisible(not self.outer.isVisible())
+        self.more.setText("NAS settings ▾" if self.outer.isVisible() else "NAS settings ▸")
 
     def toggle_network(self):
         self.page.change(nas.set_for_network, not nas.on_for_network())

@@ -143,7 +143,7 @@ class AiTest(unittest.TestCase):
                 s.close()
 
     def phone(self, big, code):
-        """A phone finds the AI and reaches it too (the MCOS assistant's phone app goes through it)."""
+        """A phone finds the AI and reaches it too (MCOS AI's phone app goes through it)."""
         phone = Phone("Pocket")
         phone.join(code, big)
         phone.run()
