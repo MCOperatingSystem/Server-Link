@@ -15,6 +15,7 @@ from PyQt6.QtCore import QObject, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import QApplication, QWidget
 
+from ..dark_mode import apply_color_scheme
 from ..node import channels, peers
 
 SPECIAL = {
@@ -171,6 +172,7 @@ def main(argv):
     cid = argv[3] if len(argv) > 3 and argv[3] not in ("", "-") else None
     title = argv[4] if len(argv) > 4 else "Server Link"
     app = QApplication(sys.argv[:1])
+    apply_color_scheme(app)
     win = Window(port, w, h, cid, title)
     win.show()
     return app.exec()
