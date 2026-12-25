@@ -289,9 +289,11 @@ def _read_head(f, limit=65536):
 
 
 def _close_head(head):
-    """The same head, saying the connection ends after this one call."""
-    lines = [ln for ln in head.split(b"\r\n")[:-2] if not ln.lower().startswith((b"connection:", b"keep-alive:"))]
-    return b"\r\n".join(lines + [b"Connection: close", b"", b""])
+    """The same head, saying the connection ends after this one call, and for this computer: Ollama
+    answers a name it doesn't know with an empty 403 (the first MCOS AI for phones sent one)."""
+    lines = [ln for ln in head.split(b"\r\n")[:-2]
+             if not ln.lower().startswith((b"connection:", b"keep-alive:", b"host:"))]
+    return b"\r\n".join(lines + [b"Host: localhost", b"Connection: close", b"", b""])
 
 
 def _pipe(rfile, a, b):
