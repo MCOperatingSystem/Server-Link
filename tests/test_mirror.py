@@ -7,11 +7,15 @@ file is deleted on the other side too (kept in its deleted folder)."""
 import json
 import os
 import sys
+import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_network import Machine, wait  # noqa: E402
+
+from server_link.node import flow  # noqa: E402
 
 
 def put(path, text, mtime=None):
@@ -76,6 +80,17 @@ class MirrorTest(unittest.TestCase):
         finally:
             a.stop()
             b.stop()
+
+    def test_space_limit_from_the_start(self):
+        """A file that arrives before the folder was looked at for the first time has to fit too."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp + "/s"}):
+            n = flow.MirrorNode.__new__(flow.MirrorNode)
+            n.nid, n.props, n.used, n.known = "m", {"folder": tmp + "/f", "limit_gb": "0.000002"}, None, {}
+            n.problem = lambda text: None
+            for name, size in (("big.bin", 5000), ("small.txt", 100)):
+                put(f"{tmp}/{name}", "x" * size)
+                n.handle(0, {"file": f"{tmp}/{name}", "path": name})
+            self.assertEqual(os.listdir(tmp + "/f"), ["small.txt"])
 
     def test_space_limit(self):
         """A computer with a space limit takes what fits and leaves the rest with the others."""

@@ -708,7 +708,9 @@ class MirrorNode(Node):
         try:
             if os.path.exists(dest) and int(os.path.getmtime(dest)) >= mtime:
                 return _remove(src)  # (this one is as new or newer: it goes the other way)
-            if self.limit() and self.used is not None:
+            if self.limit():
+                if self.used is None:  # (it came before watch() looked the first time)
+                    self.count(folder, self.scan(folder))
                 grow = os.path.getsize(src) - (os.path.getsize(dest) if os.path.exists(dest) else 0)
                 if grow > 0 and self.used + grow > self.limit():
                     _remove(src)
