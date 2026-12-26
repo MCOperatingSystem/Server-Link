@@ -86,6 +86,36 @@ class FilesTest(Folder):
         self.assertEqual(missing, ["fake.png", "gone.jpg", "id_ed25519"])
 
 
+class PhysicsTest(Folder):
+    def test_everyone_ends_with_the_worked_out_file(self):
+        """Also a computer that already had the file when another one worked out the physics."""
+        r = work.Render("x")
+        r.cfg["blender"] = "5.0.1"
+        os.makedirs(r.base)
+        first, second = mock.Mock(), mock.Mock()
+        with open(os.path.join(r.base, "first.tar"), "w") as f:
+            f.write("as it was")
+        for hand in (first, second):
+            hand.call.return_value = {"ready": True, "program": "blender"}
+            hand.got = []
+
+            def send(tar, hand=hand):
+                with open(tar) as f:
+                    hand.got.append(f.read())
+                if hand is first and len(hand.got) == 1:
+                    r.prepare(second)      # (quicker: it looks into the file)
+            hand.send.side_effect = send
+
+        def look(hand):
+            with open(os.path.join(r.base, "first.tar"), "w") as f:
+                f.write("with physics")
+            r.baked, r.share = True, work.Share([1])
+        with mock.patch.object(r, "look", side_effect=look) as looked:
+            r.prepare(first)
+        looked.assert_called_once_with(second)
+        self.assertEqual((first.got[-1], second.got[-1]), ("with physics", "with physics"))
+
+
 class ShareTest(unittest.TestCase):
     def test_every_piece_once(self):
         s = work.Share(range(5))

@@ -651,6 +651,7 @@ class Render(Job):
         self.looking = threading.Lock()
         self.blend = os.path.join(self.base, "file.blend")
         self.files = None         # .tar of everything else it needs
+        self.baked = False        # first.tar now has the .blend with its physics worked out
         self.script = "cd ."
 
     def begin(self):
@@ -669,6 +670,7 @@ class Render(Job):
             time.sleep(1)
         hand.program = b["program"]
         hand.note = "Getting the file…"
+        baked = self.baked
         hand.send(os.path.join(self.base, "first.tar"))
         with self.looking:       # (the first one looks into the file for all of them)
             self.check()
@@ -676,6 +678,8 @@ class Render(Job):
                 hand.note = "Looking into the file…"
                 self.look(hand)
         hand.note = "Getting the file…"
+        if self.baked != baked:  # (what it got before is the one without the physics)
+            hand.send(os.path.join(self.base, "first.tar"))
         if self.files:
             hand.send(self.files)
             hand.sh("sh links.sh")
@@ -739,9 +743,7 @@ class Render(Job):
             os.replace(os.path.join(got, "file.blend"), self.blend)
             shutil.rmtree(got, ignore_errors=True)
             self.tar("first.tar", [(self.blend, inside(self.cfg["path"])), (os.path.join(HERE, "blend.py"), "blend.py")])
-            hand.send(os.path.join(self.base, "first.tar"))
-            if self.files:
-                hand.send(self.files)
+            self.baked = True
         if info["video"] and self.cfg["what"] == "animation" and hand.sh("[ -e sound.flac ] && echo yes || true") == "yes":
             hand.sh("mkdir -p sound && mv sound.flac sound/")
             got = hand.fetch("sound")
