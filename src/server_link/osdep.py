@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What differs between Linux and Windows: starting Server Link's own helpers,
+"""What differs between Linux, Windows and Mac: starting Server Link's own helpers,
 notifications, the clipboard, running a command."""
 
 import os
@@ -9,7 +9,8 @@ import sys
 
 WINDOWS = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
-FROZEN = bool(getattr(sys, "frozen", False))  # (the Windows build: one program, no Python next to it)
+MAC = sys.platform == "darwin"
+FROZEN = bool(getattr(sys, "frozen", False))  # (the Windows and Mac builds: one program, no Python next to it)
 
 
 def entry():
@@ -28,6 +29,8 @@ def command(*args):
         gui = os.path.join(os.path.dirname(exe), "Server Link.exe")
         if WINDOWS and os.path.exists(gui) and not (args and args[0] not in _QUIET):
             exe = gui  # (no console window for the background parts)
+        elif MAC:
+            exe = os.path.join(os.path.dirname(exe), "Server Link")  # (the app itself: macOS asks its questions for it)
         return [exe, *args]
     return [sys.executable, entry(), *args]
 
@@ -78,7 +81,7 @@ $id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.
 
 
 def can_notify():
-    return WINDOWS or bool(shutil.which("notify-send"))
+    return WINDOWS or MAC or bool(shutil.which("notify-send"))
 
 
 def notify(title, text, app="Server Link", icon="network-server", wait=False):
@@ -92,9 +95,13 @@ def notify(title, text, app="Server Link", icon="network-server", wait=False):
                               "-Command", _TOAST], env=dict(os.environ, **env),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return True
-        if not shutil.which("notify-send"):
+        if MAC:
+            argv = ["osascript", "-e", "on run a", "-e", "display notification (item 2 of a) with title (item 1 of a)",
+                    "-e", "end run", title[:200], text[:1000]]
+        elif shutil.which("notify-send"):
+            argv = ["notify-send", f"--app-name={app}", f"--icon={icon}", title, text[:1000]]
+        else:
             return False
-        argv = ["notify-send", f"--app-name={app}", f"--icon={icon}", title, text[:1000]]
         if wait:
             return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0
         subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -107,11 +114,18 @@ def clipboard_tools():
     """(copy argv, paste argv) or None."""
     if WINDOWS:
         return "windows", "windows"
+    if MAC:
+        return ["pbcopy"], ["pbpaste"]
     if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
         return ["wl-copy"], ["wl-paste", "-n"]
     if shutil.which("xclip"):
         return ["xclip", "-selection", "clipboard"], ["xclip", "-o", "-selection", "clipboard"]
     return None
+
+
+def _utf8():
+    """(Mac) pbcopy and pbpaste go by the language settings, which a background service doesn't have."""
+    return dict(os.environ, LC_ALL="en_US.UTF-8") if MAC else None
 
 
 def clipboard_set(text):
@@ -123,7 +137,7 @@ def clipboard_set(text):
         if r.returncode:
             raise RuntimeError("Couldn't put it on the clipboard.")
         return
-    subprocess.run(tools[0], input=text.encode(), timeout=10, check=True,
+    subprocess.run(tools[0], input=text.encode(), timeout=10, check=True, env=_utf8(),
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -134,7 +148,7 @@ def clipboard_get():
     if WINDOWS:
         r = _powershell("[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw")
         return (r.stdout or "").rstrip("\r\n")
-    r = subprocess.run(tools[1], capture_output=True, timeout=10)
+    r = subprocess.run(tools[1], capture_output=True, timeout=10, env=_utf8())
     return r.stdout.decode(errors="replace") if r.returncode == 0 else ""
 
 
@@ -203,6 +217,8 @@ def total_ram_gb():
             m.dwLength = ctypes.sizeof(m)
             ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
             return m.ullTotalPhys / 1024 ** 3
+        if MAC:
+            return mac_memory()[0] / 1024 ** 3
         with open("/proc/meminfo") as f:
             for line in f:
                 if line.startswith("MemTotal:"):
@@ -210,3 +226,41 @@ def total_ram_gb():
     except (OSError, ValueError, AttributeError):
         pass
     return 0
+
+
+def mac_memory():
+    """(all, free) bytes of memory of this Mac. Free counts what macOS gives back when asked."""
+    total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    free = 0
+    try:
+        out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=10).stdout
+        for line in out.splitlines():
+            what, _, n = line.partition(":")
+            if what in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"):
+                free += int(n.strip(" .")) * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return total, free
+
+
+_ports = {}
+
+
+def mac_ports():
+    """{"en0": "Wi-Fi", "bridge0": "Thunderbolt Bridge"…}: what this Mac's network connections are."""
+    import time
+    if not _ports or time.monotonic() - _ports["at"] > 60:
+        found, name = {}, ""
+        try:
+            out = subprocess.run(["networksetup", "-listallhardwareports"], capture_output=True, text=True,
+                                 timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        for line in out.splitlines():
+            key, _, value = line.partition(": ")
+            if key == "Hardware Port":
+                name = value.strip()
+            elif key == "Device":
+                found[value.strip()] = name
+        _ports.update(at=time.monotonic(), found=found)
+    return _ports["found"]

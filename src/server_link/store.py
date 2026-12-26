@@ -8,12 +8,18 @@ import time
 
 
 def load(path, default=None):
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        return data if default is None or isinstance(data, type(default)) else default
-    except (OSError, ValueError):
-        return default
+    for _ in range(50):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            return data if default is None or isinstance(data, type(default)) else default
+        except PermissionError:  # on Windows a file that's being replaced can't be read for a moment
+            if os.name != "nt":
+                break
+            time.sleep(0.02)
+        except (OSError, ValueError):
+            break
+    return default
 
 
 def _replace(tmp, path):

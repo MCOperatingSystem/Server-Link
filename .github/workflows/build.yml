@@ -2,8 +2,8 @@
 # server-link-server, which marks a machine as a server run by the network's admin),
 # each as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and Arch package, and the Windows
 # installer (server-link-VERSION-windows-setup.exe, and -windows-arm64-setup.exe for ARM
-# computers; a checkbox in it makes a server) and the
-# Android app (server-link-VERSION.apk: joins a network, MCOS Messenger, text and files). Every merge to main publishes all six as a new release by itself: the newest
+# computers; a checkbox in it makes a server), the Mac app (server-link-VERSION-mac-CHIP-untested.dmg) and the
+# Android app (server-link-VERSION.apk: joins a network, MCOS Messenger, text and files). Every merge to main publishes all of them as a new release by itself: the newest
 # release's version with its last number raised (v0.1.0 -> v0.1.1). To start a bigger
 # version, make that release on GitHub's Releases page (e.g. v0.2.0); the packages are
 # added to it. The MCOS Store lists both apps from these releases (see mcos-store.json).
@@ -250,6 +250,50 @@ jobs:
           name: server-link-windows-${{ matrix.arch }}
           path: out/*.exe
 
+  # Nobody has tried the Mac version on a real desk: its file name, its first start and the
+  # release all say it isn't tested
+  mac:
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - chip: apple-silicon
+            runner: macos-15
+          - chip: intel
+            runner: macos-15-intel
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: ffmpeg and speech to text
+        env:
+          WHISPER: v1.9.6
+        run: packaging/mac/tools.sh
+      - name: Test on Mac
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install --disable-pip-version-check -q PyQt6 zeroconf cryptography qrcode pyobjc-framework-Quartz
+          PATH="$PWD/tools:$PATH" python -m unittest -v tests.test_mac tests.test_admins tests.test_home tests.test_network tests.test_share
+      - uses: Kinggregv2/MCOS-store/mac-kit@main
+        with:
+          name: Server Link
+          slug: server-link
+          version: ${{ needs.version.outputs.version }}
+          pip: PyQt6 zeroconf cryptography qrcode
+          spec: packaging/mac/server-link.spec
+      - name: Try its command line and its background service
+        run: packaging/mac/try.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-link-mac-${{ matrix.chip }}
+          path: out/*.dmg
+
   android:
     needs: version
     runs-on: ubuntu-latest
@@ -355,8 +399,20 @@ jobs:
           git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "emulator-screenshots-${{ matrix.api }}"
 
   release:
-    if: github.event_name == 'push'
-    needs: [version, test, test-arm, rpm, arch, deb, windows, android]
+    # (GitHub sometimes has no Mac free for hours and gives up: the rest is released without it then)
+    if: >-
+      ${{ github.event_name == 'push' &&
+      !cancelled() &&
+      needs.mac.result != 'failure' &&
+      needs.version.result == 'success' &&
+      needs.test.result == 'success' &&
+      needs.test-arm.result == 'success' &&
+      needs.rpm.result == 'success' &&
+      needs.arch.result == 'success' &&
+      needs.deb.result == 'success' &&
+      needs.windows.result == 'success' &&
+      needs.android.result == 'success' }}
+    needs: [version, test, test-arm, rpm, arch, deb, windows, mac, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -367,10 +423,11 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTE: "**Mac:** the Mac version (.dmg) is not tested. Nobody has tried it on a real Mac, so parts of it may not work."
         run: |
           ls -l out
-          # both Linux packages in all three kinds, the Windows installers (x64 and ARM) and the Android APK
-          test "$(ls out | wc -l)" -eq 9
+          # both Linux packages in all three kinds, the Windows installers (x64 and ARM), the Mac apps (both chips) and the Android APK
+          test "$(ls out | wc -l)" -eq 11
           tag=v${{ needs.version.outputs.version }}
           # a release made on GitHub's Releases page already exists: add the packages to it
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -378,5 +435,5 @@ jobs:
           else
             # (the tag is made by GitHub's own token, which doesn't start this workflow again)
             gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "Server Link $tag" --generate-notes --latest
+              --title "Server Link $tag" --notes "$NOTE" --generate-notes --latest
           fi

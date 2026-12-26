@@ -164,6 +164,9 @@ def specs():
 
 def _basic_specs():
     out = {"cpu_threads": os.cpu_count() or 1, "gpus": []}
+    if osdep.MAC:
+        total, free = osdep.mac_memory()
+        out.update(ram_total=total, ram_available=free)
     try:
         with open("/proc/meminfo") as f:
             mem = {k: int(v.split()[0]) * 1024 for k, v in (line.split(":", 1) for line in f)}

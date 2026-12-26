@@ -29,6 +29,7 @@ import signal
 import socketserver
 import ssl
 import subprocess
+import sys
 import threading
 import time
 
@@ -41,6 +42,7 @@ class Node:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.reloading = threading.RLock()
         self.port = None
         self.context = None
         self.stamps = None
@@ -49,6 +51,16 @@ class Node:
         self.reload()
 
     def reload(self):
+        with self.reloading:  # (two at once would write and read the same certificate files)
+            return self._reload()
+
+    def reload_if_changed(self):
+        with self.reloading:
+            if state.stamps() != self.stamps:
+                self._reload()
+
+    def _reload(self):
+        stamps = state.stamps()  # (first: a change during the rest is noticed next time)
         ident = state.identity()
         net = state.network()
         cert = net["cert"] if net else ident["cert"]
@@ -58,7 +70,7 @@ class Node:
             context = crypto.server_context(os.path.join(state.tls_folder(), "alone"), cert, ident["key"])
         # (the fingerprint of the certificate this context shows: joining proofs cover it)
         self.context = (context, crypto.fingerprint_der(ssl.PEM_cert_to_DER_cert(cert)))
-        self.stamps = state.stamps()
+        self.stamps = stamps
         return net
 
     def props(self):
@@ -404,6 +416,11 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = not osdep.WINDOWS  # (there it would let two programs share a port)
 
+    def server_bind(self):
+        # (HTTPServer asks the network for this computer's full name here: on a Mac that can take a minute)
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "", self.server_address[1]
+
     def __init__(self, address, handler, node):
         self.node = node
         super().__init__(address, handler)
@@ -415,8 +432,7 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
     def finish_request(self, request, client_address):
         try:
-            if state.stamps() != self.node.stamps:
-                self.node.reload()  # (a network made or joined a moment ago)
+            self.node.reload_if_changed()  # (a network made or joined a moment ago)
             context, fp = self.node.context
             wrapped = context.wrap_socket(request, server_side=True)
             wrapped.shown_fingerprint = fp
@@ -678,9 +694,9 @@ def main(host="0.0.0.0", announce=None):
     started_version = paths.version()
 
     def upkeep():
-        n = 0
+        n = gone = 0
         while not stop.wait(tick):
-            if n % 10 == 9 and paths.version() != started_version:
+            if n % 10 == 9 and paths.version() not in (started_version, "dev"):
                 # Server Link was updated: carry on as the new version
                 print("Server Link: updated, restarting", flush=True)
                 media.stop()
@@ -692,6 +708,12 @@ def main(host="0.0.0.0", announce=None):
                     subprocess.Popen(argv)
                     os._exit(0)
                 os.execv(argv[0], argv)
+            if osdep.MAC and osdep.FROZEN and n % 30 == 29:
+                gone = 0 if os.path.exists(sys.executable) else gone + 1
+                if gone > 3 and not paths.slot():  # (longer than putting a new version in its place takes)
+                    from ..ui import system
+                    system.mac_forget()
+                    os._exit(0)
             try:
                 if share.left_behind():  # (this network was taken off this computer)
                     bye()

@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from . import protocol
+from . import osdep, protocol
 
 try:
     import ifaddr
@@ -23,7 +23,7 @@ except ImportError:  # the app still works with an address typed in
 
 VIRTUAL = ("lo", "docker", "veth", "virbr", "br-", "podman", "tun", "tap", "wg", "tailscale", "zt", "vmnet",
            "vboxnet", "virtualbox", "waydroid", "lxc", "lxd", "incus", "cni", "flannel", "kube", "vethernet",
-           "hyper-v", "vmware", "nordlynx", "proton", "utun", "ham")
+           "hyper-v", "vmware", "nordlynx", "proton", "utun", "ham", "awdl", "llw", "bridge1", "feth")
 
 
 def default_address():
@@ -50,7 +50,7 @@ def _kind(name, title=""):
             return "wifi"
         driver = os.path.basename(os.path.realpath(os.path.join(base, "device", "driver")))
         return "cable" if driver.startswith(CABLES) or name.startswith(("thunderbolt", "usb")) else "wired"
-    title = title.lower()
+    title = (osdep.mac_ports().get(name, title) if osdep.MAC else title).lower()
     if any(w in title for w in ("wi-fi", "wifi", "wireless", "802.11", "wlan")):
         return "wifi"
     return "cable" if any(w in title for w in ("usb4", "thunderbolt", "ndis", "ncm host", "tether")) else "wired"

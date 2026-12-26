@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Speech for the Text to speech and Speech to text nodes, all on this computer.
 
-Text to speech: espeak-ng (installed with Server Link); on Windows, Windows' own voices.
+Text to speech: espeak-ng (installed with Server Link); on Windows and Mac, their own voices.
 Speech to text: Whisper. Uses whisper.cpp's whisper-cli when it's installed; otherwise
 Server Link sets up faster-whisper once, by itself, in its own folder (about 300 MB with
-the model), the first time the node is used. On Windows whisper.cpp comes with Server Link
+the model), the first time the node is used. On Windows and Mac whisper.cpp comes with Server Link
 and the model (about 150 MB) is downloaded the first time."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,7 @@ class SpeechError(Exception):
 # ---------------------------------------------------------------------- text to speech
 
 WINDOWS = sys.platform == "win32"
+MAC = sys.platform == "darwin"
 
 _SAPI_VOICES = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer)" \
                ".GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }"
@@ -54,6 +56,15 @@ def voices():
             return out + [(v, v) for v in _ps(_SAPI_VOICES, timeout=20).stdout.splitlines() if v.strip()]
         except (OSError, subprocess.SubprocessError):
             return out
+    if MAC:
+        try:
+            said = subprocess.run(["say", "-v", "?"], capture_output=True, encoding="utf-8", errors="replace",
+                                  timeout=20).stdout
+        except (OSError, subprocess.SubprocessError):
+            return out
+        # ("Daniel (English (UK))  en_GB    # Hello! My name is Daniel.")
+        found = (re.match(r"(.+?)\s+([a-z]{2,3}_\w+)\s+#", line) for line in said.splitlines())
+        return out + [(m[1], f"{m[1]} ({m[2]})") for m in found if m]
     if not shutil.which("espeak-ng"):
         return out
     try:
@@ -73,6 +84,8 @@ def synthesize(text, voice="", speed=170):
     """Mono 16-bit PCM at TTS_RATE."""
     if WINDOWS:
         return _sapi(text, voice, speed)
+    if MAC:
+        return _say(text, voice, speed)
     if not shutil.which("espeak-ng"):
         raise SpeechError("Text to speech needs espeak-ng (install the espeak-ng package).")
     argv = ["espeak-ng", "--stdout", "-s", str(int(speed))]
@@ -111,6 +124,28 @@ def _sapi(text, voice, speed):
             return _pcm(f)
     except (OSError, subprocess.SubprocessError) as e:
         raise SpeechError(f"Windows couldn't say that: {e}") from None
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _say(text, voice, speed):
+    """(Mac) one of the Mac's own voices."""
+    fd, path = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    try:
+        argv = ["say", "-o", path, "--file-format=WAVE", f"--data-format=LEI16@{TTS_RATE}", "-r", str(int(speed)),
+                *(["-v", voice] if voice else [])]
+        r = subprocess.run(argv, input=text[:5000].encode(), capture_output=True, timeout=120)
+        if r.returncode != 0 or not os.path.getsize(path):
+            raise SpeechError("The Mac couldn't say that: " + (r.stderr.decode(errors="replace").strip()[-200:]
+                                                               or "no sound came out"))
+        with open(path, "rb") as f:
+            return _pcm(f)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SpeechError(f"The Mac couldn't say that: {e}") from None
     finally:
         try:
             os.remove(path)
@@ -163,7 +198,7 @@ class Transcriber:
                 w.setframerate(STT_RATE)
                 w.writeframes(pcm)
             cli = shutil.which("whisper-cli") or shutil.which("whisper-cpp")
-            if cli and WINDOWS and not _cpp_model():
+            if cli and (WINDOWS or MAC) and not _cpp_model():
                 _download_model()
             if cli and _cpp_model():
                 return self._cpp(cli, path)
@@ -196,7 +231,7 @@ MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base
 
 
 def _download_model():
-    """(Windows) whisper.cpp's model, once (about 150 MB)."""
+    """(Windows and Mac) whisper.cpp's model, once (about 150 MB)."""
     import urllib.request
     with Transcriber.lock:
         if _cpp_model():
@@ -222,7 +257,7 @@ def _cpp_model():
 
 
 def _start_worker():
-    if WINDOWS:
+    if WINDOWS or getattr(sys, "frozen", False):
         raise SpeechError("Speech to text is missing from this Server Link: install it again.")
     home = _home()
     venv = os.path.join(home, "venv")
