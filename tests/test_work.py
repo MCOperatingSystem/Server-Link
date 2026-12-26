@@ -3,7 +3,10 @@
 take along, how the pieces are shared out, what a server gives to whom. (tests/e2e_work.py does it
 for real.)"""
 
+import gzip
 import os
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -42,6 +45,17 @@ class LookTest(Folder):
             self.assertEqual(work.blend_version(self.file("a.blend", head)), series)
         with self.assertRaisesRegex(worker.WorkerError, "isn't a Blender file"):
             work.blend_version(self.file("a.blend", b"PNG" * 20))
+
+    @unittest.skipUnless(shutil.which("zstd"), "needs zstd")
+    def test_compressed(self):
+        """As Blender saves with "Compress File"."""
+        path = self.file("big.blend", b"BLENDER17-01v0503REND" + os.urandom(100_000))
+        subprocess.run(["zstd", "-q", path, "-o", path + ".zst"], check=True)
+        os.replace(path + ".zst", path)
+        self.assertEqual(work.blend_version(path), "5.3")
+        with open(path, "rb") as f:
+            data = gzip.compress(b"BLENDER-v292RENDH" + f.read())
+        self.assertEqual(work.blend_version(self.file("old.blend", data)), "3.6")
 
     def test_projects(self):
         self.file("one/CMakeLists.txt")

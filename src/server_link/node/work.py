@@ -93,9 +93,8 @@ def blend_version(path):
             with gzip.open(f) as g:
                 head = g.read(32)
         elif head[:4] == b"\x28\xb5\x2f\xfd":
-            f.seek(0)
-            head = _unzstd(f)
-            if head is None:
+            head = _unzstd(path)
+            if not head:
                 return None
     m = re.match(rb"BLENDER(?:\d\d)?[-_](?:\d\d)?[vV](\d{3,4})", head)
     if not m:
@@ -104,17 +103,19 @@ def blend_version(path):
     return f"{v // 100}.{v % 100}"
 
 
-def _unzstd(f):
-    """The first bytes of a zstd file, or None when nothing here can read it."""
+def _unzstd(path):
+    """The first bytes of a zstd file, or nothing when it can't be read here."""
     try:
         from compression import zstd
-        with zstd.open(f) as z:
+        with zstd.open(path) as z:
             return z.read(32)
-    except ImportError:
+    except ImportError:      # (before Python 3.14)
         pass
+    except (zstd.ZstdError, EOFError):
+        return None
     if not shutil.which("zstd"):
         return None
-    with subprocess.Popen(["zstd", "-dc"], stdin=f, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+    with subprocess.Popen(["zstd", "-dc", "--", path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
         head = p.stdout.read(32)
         p.kill()
     return head
@@ -997,7 +998,9 @@ class Build(Job):
                 time.sleep(1)
         finally:
             if self.head is hand:
-                self.head_wire = None
+                wire, self.head_wire = self.head_wire, None
+                if wire:
+                    _hang_up(wire)
 
     # -------------------------------------------------------------- the computer that builds
     def do(self, hand, tasks):
@@ -1073,7 +1076,7 @@ class Build(Job):
     # -------------------------------------------------------------- the others compile for it
     def connect(self, hand):
         """The build machine's end of the tunnel: what comes out goes to the helper it's for."""
-        hand.sh("mkdir -p ~/.distcc; echo localhost > ~/.distcc/hosts")
+        hand.sh("pkill -f '[t]unnel.py head'; mkdir -p ~/.distcc; echo localhost > ~/.distcc/hosts")
         hand.compiler = hand.sh("gcc -dumpfullversion; g++ -dumpfullversion")
         wire = hand.c.pipe(hand.device, hand.mid, f"exec python3 {self.inside}/tunnel.py head {HELPERS} {PORT}")
         self.head_wire = wire
@@ -1122,7 +1125,7 @@ class Build(Job):
         if version != getattr(self.head, "compiler", version):
             raise WorkerError(f"Its compiler is another version than on {self.head.name_}. Delete its \"Renders and compiling\" machine "
                               "(Network tab) and it gets the new one.")
-        hand.sh("pkill -x distccd; sleep 0.3; rm -f ~/distccd.log; distccd --daemon --listen 127.0.0.1 --port 3632 --allow 127.0.0.1 "
+        hand.sh("pkill -x distccd; pkill -f '[t]unnel.py helper'; sleep 0.3; rm -f ~/distccd.log; distccd --daemon --listen 127.0.0.1 --port 3632 --allow 127.0.0.1 "
                 f"--enable-tcp-insecure --jobs {hand.cores + 2} --log-file ~/distccd.log --log-level notice")
         i = next(k for k in range(HELPERS) if k not in self.wires)
         head = self.head
