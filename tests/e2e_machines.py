@@ -92,7 +92,7 @@ try:
     print(f"made in {took:.0f} s", flush=True)
     time.sleep(15)
     assert picture("1-desktop") == (1280, 800)
-    out = run("cat /etc/os-release; whoami; nproc; sudo id -u; echo $WAYLAND_DISPLAY; curl -sI https://deb.debian.org | head -1")
+    out = run("cat /etc/os-release; uname -r; whoami; nproc; sudo id -u; echo $WAYLAND_DISPLAY; curl -sI https://deb.debian.org | head -1")
     print(out)
     assert out["code"] == 0 and "\nai\n2\n0\nwayland-" in out["out"] and "HTTP" in out["out"], out
     # this computer and the rest of the home stay out of reach
