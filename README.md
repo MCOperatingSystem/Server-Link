@@ -78,13 +78,20 @@ A few clicks for everything, no wiring:
 
 download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the MCOS Store)
 
-## Windows and Android
+## Windows, Mac and Android
 
 - **Windows**: `server-link-VERSION-windows-setup.exe` from the release (`-windows-arm64-setup.exe` for ARM computers). (Windows may say it
   "protected your PC" because the installer isn't signed: click **More info**, then **Run anyway**.) It starts Server Link's
   service when you sign in, lets it through the firewall for machines on the same network, and brings
   ffmpeg along. Virtual machines need QEMU for Windows installed; the virtual camera and
   app sound aren't on Windows.
+- **Mac (not tested)**: `server-link-VERSION-mac-apple-silicon-untested.dmg` from the release, or `mac-intel` for an
+  Intel Mac. Nobody has tried it on a real Mac, so parts of it may not work. macOS 14 or newer. The first time, macOS
+  says it can't check the app: close that message, open System Settings, Privacy & Security, scroll down and click
+  **Open Anyway**. macOS keeps Server Link's service going from the first time you open it, and asks you before it uses
+  the local network, the screen, the microphone or the camera. Virtual machines need QEMU installed. The virtual camera,
+  the virtual microphone and app sound aren't on a Mac. A Mac becomes a server (the admin decides its setup) when the
+  file `/Library/Application Support/Server Link/server` exists.
 - **Android**: `server-link-VERSION.apk` from the release (the phone asks once to allow installing
   apps from the browser or file manager). Join with the network code; the
   phone gets text and file channels, MCOS Messenger and notifications, and live video and

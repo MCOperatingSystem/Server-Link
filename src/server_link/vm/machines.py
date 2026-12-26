@@ -56,13 +56,15 @@ HOST = ARM if platform.machine().lower() in ("aarch64", "arm64") else X86
 KIND = {X86: "Intel/AMD", ARM: "ARM"}
 
 # The start-up program (UEFI) of ARM machines and its settings: Fedora and Arch, Debian,
-# QEMU's own copy (also in QEMU's folder on Windows)
+# QEMU's own copy (also in QEMU's folder on Windows), Homebrew
 ARM_FIRMWARE = (
     ("/usr/share/edk2/aarch64/QEMU_EFI-pflash.raw", "/usr/share/edk2/aarch64/vars-template-pflash.raw"),
     ("/usr/share/edk2/aarch64/QEMU_CODE.fd", "/usr/share/edk2/aarch64/QEMU_VARS.fd"),
     ("/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd", "/usr/share/AAVMF/AAVMF_VARS.fd"),
     ("/usr/share/AAVMF/AAVMF_CODE.fd", "/usr/share/AAVMF/AAVMF_VARS.fd"),
     ("/usr/share/qemu/edk2-aarch64-code.fd", "/usr/share/qemu/edk2-arm-vars.fd"),
+    ("/opt/homebrew/share/qemu/edk2-aarch64-code.fd", "/opt/homebrew/share/qemu/edk2-arm-vars.fd"),
+    ("/usr/local/share/qemu/edk2-aarch64-code.fd", "/usr/local/share/qemu/edk2-arm-vars.fd"),
 )
 
 
@@ -122,6 +124,8 @@ def can_run(arch=HOST):
     if not qemu(f"qemu-system-{arch}"):
         if osdep.WINDOWS:
             return "Virtual machines need QEMU: install it from qemu.org (Windows), then open Server Link again."
+        if osdep.MAC:
+            return "Virtual machines need QEMU: install it with Homebrew (brew.sh): brew install qemu"
         if arch != HOST:
             return (f"This ISO is for {KIND[arch]} computers. To run it here, install the "
                     f"qemu-system-{'arm' if arch == ARM else 'x86'} package (Arch: qemu-system-{arch}).")
@@ -275,6 +279,10 @@ class Running:
         if osdep.WINDOWS:
             audio = "dsound,id=snd0"  # (its sound plays here)
             qmp = f"tcp:127.0.0.1:{_free_port(4450)},server=on,wait=off"
+        elif osdep.MAC:
+            audio = "coreaudio,id=snd0"  # (its sound plays here)
+            # (a socket's path may only be 104 characters long there)
+            qmp = f"tcp:127.0.0.1:{_free_port(4450)},server=on,wait=off"
         else:
             audio = (f"pa,id=snd0,out.name={sink},in.name={source}.monitor" if len(self.modules) == 2
                      else "none,id=snd0")  # (no PipeWire/Pulse: it runs without sound)
@@ -293,6 +301,8 @@ class Running:
             argv += ["-cpu", "max"]  # (another kind of processor: every instruction is translated, so it's slow)
         elif kvm():
             argv += ["-enable-kvm", "-cpu", "host"]
+        elif osdep.MAC:
+            argv += ["-accel", "hvf", "-accel", "tcg", *(["-cpu", "max"] if arch == ARM else [])]  # (macOS' own)
         elif arch == ARM:
             argv += ["-cpu", "max"]
         elif osdep.WINDOWS:

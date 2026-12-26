@@ -678,9 +678,9 @@ def main(host="0.0.0.0", announce=None):
     started_version = paths.version()
 
     def upkeep():
-        n = 0
+        n = gone = 0
         while not stop.wait(tick):
-            if n % 10 == 9 and paths.version() != started_version:
+            if n % 10 == 9 and paths.version() not in (started_version, "dev"):
                 # Server Link was updated: carry on as the new version
                 print("Server Link: updated, restarting", flush=True)
                 media.stop()
@@ -692,6 +692,12 @@ def main(host="0.0.0.0", announce=None):
                     subprocess.Popen(argv)
                     os._exit(0)
                 os.execv(argv[0], argv)
+            if osdep.MAC and osdep.FROZEN and n % 30 == 29:
+                gone = 0 if os.path.exists(sys.executable) else gone + 1
+                if gone > 3 and not paths.slot():  # (longer than putting a new version in its place takes)
+                    from ..ui import system
+                    system.mac_forget()
+                    os._exit(0)
             try:
                 if share.left_behind():  # (this network was taken off this computer)
                     bye()

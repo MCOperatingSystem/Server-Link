@@ -4,7 +4,8 @@ a Mouse & keyboard channel on stdin and moves this computer's mouse and presses 
 
 Wayland (KDE, GNOME…): through the desktop's Remote Desktop portal, so the desktop asks
 the person at this computer before anything is controlled (once; it remembers).
-X11: through xdotool. Windows: SendInput."""
+X11: through xdotool. Windows: SendInput. Mac: Core Graphics events (macOS asks the person
+once, under Accessibility)."""
 
 import asyncio
 import json
@@ -12,6 +13,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 import os
 
 from .. import paths, store
@@ -200,8 +202,71 @@ def _windows(lines):
     return 0
 
 
+# X11 keysyms -> Mac key codes
+MAC_KEYS = {0xFF08: 51, 0xFF09: 48, 0xFF0D: 36, 0xFF8D: 76, 0xFF1B: 53, 0xFFFF: 117, 0xFF50: 115, 0xFF57: 119,
+            0xFF55: 116, 0xFF56: 121, 0xFF51: 123, 0xFF52: 126, 0xFF53: 124, 0xFF54: 125, 0xFF63: 114,
+            0xFFE1: 56, 0xFFE2: 60, 0xFFE3: 59, 0xFFE4: 62, 0xFFE9: 58, 0xFFEA: 61, 0xFE03: 61, 0xFFEB: 55,
+            0xFFEC: 54, 0xFFE5: 57, 0x20: 49, 0xFF67: 110}
+MAC_KEYS.update(zip(range(0xFFBE, 0xFFCA), (122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111)))  # (F1…F12)
+MAC_LETTERS = {c: n for n, c in enumerate("asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.") if c != "\0"}
+# what each held key adds to the ones pressed with it: Shift, Control, Option, Command
+MAC_HELD = {56: 1 << 17, 60: 1 << 17, 59: 1 << 18, 62: 1 << 18, 58: 1 << 19, 61: 1 << 19, 55: 1 << 20, 54: 1 << 20}
+
+
+def _mac(lines):
+    import Quartz as Q
+    if not Q.CGPreflightPostEventAccess():
+        Q.CGRequestPostEventAccess()  # (macOS' own question; the next try works once it's allowed)
+        raise RuntimeError("Allow Server Link in System Settings, Privacy & Security, Accessibility. Then try again.")
+    source = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
+    buttons = {1: (Q.kCGMouseButtonLeft, Q.kCGEventLeftMouseDown, Q.kCGEventLeftMouseUp, Q.kCGEventLeftMouseDragged),
+               2: (Q.kCGMouseButtonCenter, Q.kCGEventOtherMouseDown, Q.kCGEventOtherMouseUp, Q.kCGEventOtherMouseDragged),
+               4: (Q.kCGMouseButtonRight, Q.kCGEventRightMouseDown, Q.kCGEventRightMouseUp, Q.kCGEventRightMouseDragged)}
+    held, keys, last = 0, set(), (0.0, None, 0)  # (last: when, where and how many clicks, for double clicks)
+
+    def send(event):
+        Q.CGEventSetFlags(event, sum({MAC_HELD[k] for k in keys if k in MAC_HELD}))
+        Q.CGEventPost(Q.kCGHIDEventTap, event)
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("t") == "move":
+            screen = Q.CGDisplayBounds(Q.CGMainDisplayID())
+            at = (screen.origin.x + max(0.0, min(1.0, float(ev["x"]))) * (screen.size.width - 1),
+                  screen.origin.y + max(0.0, min(1.0, float(ev["y"]))) * (screen.size.height - 1))
+            b = int(ev.get("b", 0))
+            drag = next((buttons[bit] for bit in (1, 4, 2) if held & bit), None)
+            send(Q.CGEventCreateMouseEvent(source, drag[3] if drag else Q.kCGEventMouseMoved, at, drag[0] if drag else 0))
+            for bit, (button, down, up, _) in buttons.items():
+                if (b ^ held) & bit:
+                    if b & bit:
+                        near = last[1] and abs(at[0] - last[1][0]) < 5 and abs(at[1] - last[1][1]) < 5
+                        last = (time.time(), at, last[2] + 1 if near and time.time() - last[0] < 0.4 else 1)
+                    event = Q.CGEventCreateMouseEvent(source, down if b & bit else up, at, button)
+                    Q.CGEventSetIntegerValueField(event, Q.kCGMouseEventClickState, last[2])
+                    send(event)
+            if b & 24:
+                send(Q.CGEventCreateScrollWheelEvent(source, Q.kCGScrollEventUnitLine, 1, 3 if b & 8 else -3))
+            held = b & 7
+        elif ev.get("t") == "key":
+            k, down = int(ev["k"]), bool(ev.get("d"))
+            code = MAC_KEYS.get(k)
+            ch = chr(k & 0xFFFFFF if k >= 0x01000000 else k) if code is None else ""
+            event = Q.CGEventCreateKeyboardEvent(source, MAC_LETTERS.get(ch.lower(), 0) if code is None else code, down)
+            if code in MAC_HELD:
+                (keys.add if down else keys.discard)(code)
+            elif ch and not any(MAC_HELD[c] != 1 << 17 for c in keys if c in MAC_HELD):
+                Q.CGEventKeyboardSetUnicodeString(event, len(ch.encode("utf-16-le")) // 2, ch)  # (any keyboard layout)
+            send(event)
+    return 0
+
+
 def main(argv):
     try:
+        if sys.platform == "darwin":
+            return _mac(sys.stdin)
         if sys.platform == "win32":
             return _windows(sys.stdin)
         if os.environ.get("WAYLAND_DISPLAY"):

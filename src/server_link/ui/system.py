@@ -9,6 +9,9 @@ import time
 
 UNIT = "server-link.service"
 WINDOWS = sys.platform == "win32"
+MAC = sys.platform == "darwin"
+MAC_LABEL = "io.github.mcoperatingsystem.server-link.background"
+MAC_FIREWALL = "/usr/libexec/ApplicationFirewall/socketfilterfw"
 
 
 def _service_info():
@@ -57,6 +60,50 @@ def _win_stop():
             time.sleep(0.2)
 
 
+def _mac_plist():
+    return os.path.expanduser(f"~/Library/LaunchAgents/{MAC_LABEL}.plist")
+
+
+def _mac_job():
+    return f"gui/{os.getuid()}/{MAC_LABEL}"
+
+
+def _mac_start(again=False):
+    """Has macOS keep the service going: from now on, after every sign-in and when it ends."""
+    import plistlib
+    from .. import osdep
+    log = os.path.expanduser("~/Library/Logs/Server Link.log")
+    want = {"Label": MAC_LABEL, "ProgramArguments": osdep.command("--daemon"), "RunAtLoad": True, "KeepAlive": True,
+            "ProcessType": "Interactive", "StandardOutPath": log, "StandardErrorPath": log,
+            "AssociatedBundleIdentifiers": "io.github.mcoperatingsystem.server-link"}
+    try:
+        with open(_mac_plist(), "rb") as f:
+            have = plistlib.load(f)
+    except (OSError, ValueError):
+        have = None
+    if have != want:  # (the first time, or the app was moved to another folder)
+        os.makedirs(os.path.dirname(_mac_plist()), exist_ok=True)
+        with open(_mac_plist(), "wb") as f:
+            plistlib.dump(want, f)
+        _run("launchctl", "bootout", _mac_job())
+    _run("launchctl", "enable", _mac_job())
+    for _ in range(20):  # (one that was just taken away needs a moment to go)
+        if _run("launchctl", "print", _mac_job()).returncode == 0:
+            break
+        _run("launchctl", "bootstrap", f"gui/{os.getuid()}", _mac_plist())
+        time.sleep(0.25)
+    _run("launchctl", "kickstart", *(["-k"] if again else []), _mac_job())
+
+
+def mac_forget():
+    """The app was thrown away: macOS doesn't start its service anymore. Ends the service."""
+    try:
+        os.remove(_mac_plist())
+    except OSError:
+        pass
+    _run("launchctl", "bootout", _mac_job())
+
+
 def _run(*cmd, timeout=30):
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -67,6 +114,8 @@ def _run(*cmd, timeout=30):
 def running():
     if WINDOWS:
         return _win_running()
+    if MAC:
+        return "state = running" in _run("launchctl", "print", _mac_job()).stdout
     return _run("systemctl", "--user", "is-active", UNIT).stdout.strip() in ("active", "activating")
 
 
@@ -78,6 +127,8 @@ def start():
     if WINDOWS:
         if not _win_running():
             _win_start()
+    elif MAC:
+        _mac_start()
     else:
         _run("systemctl", "--user", "enable", "--now", UNIT)
     info = store.load(os.path.join(paths.state(), "service.json"), {})
@@ -90,19 +141,22 @@ def restart():
         _win_stop()
         _win_start()
         return
+    if MAC:
+        _mac_start(again=True)
+        return
     _run("systemctl", "--user", "restart", UNIT)
 
 
 def linger():
-    if WINDOWS:
-        return True  # (it starts with Windows: the installer puts it in Startup)
+    if WINDOWS or MAC:
+        return True  # (it starts at sign-in: the installer, or _mac_start(), sees to that)
     return os.path.exists(f"/var/lib/systemd/linger/{os.environ.get('USER') or ''}")
 
 
 def set_linger(on):
     """Keeps the service (and Minecraft servers) running after a restart with nobody logged
     in. Normally allowed without a password for one's own account."""
-    if WINDOWS:
+    if WINDOWS or MAC:
         return True
     return _run("loginctl", "enable-linger" if on else "disable-linger").returncode == 0
 
@@ -117,7 +171,7 @@ def firewall_blocks():
     if time.time() - _blocks[0] < 60:
         return _blocks[1]
     try:
-        r = _win_firewall_blocks() if WINDOWS else _linux_firewall_blocks()
+        r = (_win_firewall_blocks if WINDOWS else _mac_firewall_blocks if MAC else _linux_firewall_blocks)()
     except (OSError, subprocess.SubprocessError, ValueError):
         r = False
     _blocks = (time.time(), r)
@@ -152,6 +206,22 @@ def _linux_firewall_blocks():
     if not on:
         return False
     return _run("systemctl", "is-active", "server-link-firewall.service", timeout=10).stdout.strip() != "active"
+
+
+def _mac_firewall_blocks():
+    """Mac: off unless the person switched the firewall on; then it asks about Server Link once,
+    and remembers a "Deny"."""
+    if not getattr(sys, "frozen", False) or "enabled" not in _run(MAC_FIREWALL, "--getglobalstate").stdout.lower():
+        return False
+    said = _run(MAC_FIREWALL, "--getappblocked", sys.executable).stdout.lower()
+    return "is blocked" in said or "are blocked" in said
+
+
+def _mac_open_firewall():
+    tell = 'do shell script (item 1 of a) & " --add " & quoted form of (item 2 of a) & " && " & (item 1 of a) & ' \
+           '" --unblockapp " & quoted form of (item 2 of a) with administrator privileges'
+    return _run("osascript", "-e", "on run a", "-e", tell, "-e", "end run", MAC_FIREWALL, sys.executable,
+                timeout=300).returncode == 0
 
 
 def _win_programs():
@@ -197,5 +267,7 @@ def open_firewall():
     _blocks = (0.0, False)
     if WINDOWS:
         return _win_open_firewall()
+    if MAC:
+        return _mac_open_firewall()
     return _run("pkexec", "/usr/lib/server-link/open-firewall", timeout=300).returncode == 0
 

@@ -5,11 +5,12 @@ import os
 import sys
 
 WINDOWS = sys.platform == "win32"
+MAC = sys.platform == "darwin"
 
 # the server package adds this file: the machine is a server (its admin decides for it)
 SERVER_MARK = os.environ.get("SERVER_LINK_SERVER_MARK") or (
     os.path.join(os.environ.get("PROGRAMDATA") or "C:\\ProgramData", "Server Link", "server") if WINDOWS
-    else "/usr/share/server-link/server")
+    else "/Library/Application Support/Server Link/server" if MAC else "/usr/share/server-link/server")
 
 
 def _xdg(var, default, windows):
@@ -78,6 +79,8 @@ def is_server():
 
 def version():
     here = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else ""
+    if here and MAC:
+        here = sys._MEIPASS
     for p in ([os.path.join(here, "VERSION")] if here else []) + [
             "/usr/share/server-link/version", os.path.join(os.path.dirname(__file__), "..", "..", "VERSION")]:
         try:

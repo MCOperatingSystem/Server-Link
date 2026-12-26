@@ -16,6 +16,7 @@ and on the graphics card's encoder where there is one."""
 
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import time
 
 LINUX = sys.platform.startswith("linux")
 WINDOWS = sys.platform.startswith("win")
+MAC = sys.platform == "darwin"
 
 
 class Opt:
@@ -111,14 +113,36 @@ def dshow_list(kind):
     return list(_dshow.get(kind, []))
 
 
+_avf = {}
+
+
+def avf_list(kind):
+    """(Mac) [(name, name)] of the "audio" or "video" devices ffmpeg can open."""
+    if "t" not in _avf or time.time() - _avf["t"] > 30:
+        _avf.clear()
+        _avf["t"] = time.time()
+        try:
+            text = subprocess.run(["ffmpeg", "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=10).stderr
+        except (OSError, subprocess.SubprocessError):
+            text = ""
+        section = None
+        for line in text.splitlines():
+            if "AVFoundation" in line and "devices:" in line:
+                section = "video" if "video" in line else "audio"
+            elif section and (m := re.search(r"\] \[\d+\] (.+)$", line)):
+                _avf.setdefault(section, []).append((m[1], m[1]))
+    return list(_avf.get(kind, []))
+
+
 def microphones():
-    if WINDOWS:
-        return [("", "Default microphone")] + dshow_list("audio")
+    if WINDOWS or MAC:
+        return [("", "Default microphone")] + (dshow_list if WINDOWS else avf_list)("audio")
     return [("", "Default microphone")] + pulse_list("sources")
 
 
 def speakers():
-    if WINDOWS:
+    if not LINUX:
         return [("", "Default speakers")]
     return [("", "Default speakers")] + pulse_list("sinks")
 
@@ -128,6 +152,9 @@ def _mic_args(p):
         dev = p.get("device") or next(iter(n for n, _ in dshow_list("audio")), "")
         return {"args": ["-f", "dshow", "-audio_buffer_size", "40", "-i", f"audio={dev}"], "needs": dev,
                 "missing": "No microphone found on this computer."}
+    if MAC:
+        return {"args": ["-f", "avfoundation", "-i", ":" + (p.get("device") or "default")],
+                "needs": avf_list("audio"), "missing": "No microphone found on this computer."}
     return {"args": ["-f", "pulse", "-fragment_size", "1920", "-i", p.get("device") or "default"]}
 
 
@@ -137,6 +164,9 @@ def _camera_args(p):
     if WINDOWS:
         return {"args": ["-f", "dshow", "-rtbufsize", "200M", "-framerate", fps, "-video_size", size,
                          "-i", f"video={dev}"], "needs": dev, "missing": "No camera found on this computer."}
+    if MAC:
+        return {"args": ["-f", "avfoundation", "-framerate", fps, "-video_size", size, "-i", f"{dev}:none"],
+                "needs": dev, "missing": "No camera found on this computer."}
     return {"args": ["-f", "v4l2", "-framerate", fps, "-video_size", size, "-input_format", "mjpeg", "-i", dev],
             "needs": dev, "missing": "No camera found on this computer."}
 
@@ -145,6 +175,8 @@ def cameras():
     out = []
     if WINDOWS:
         out = dshow_list("video")
+    if MAC:
+        out = [d for d in avf_list("video") if not d[0].startswith("Capture screen")]
     if LINUX:
         base = "/sys/class/video4linux"
         for dev in sorted(os.listdir(base)) if os.path.isdir(base) else []:
@@ -207,10 +239,11 @@ def video_encoder():
     tries = [("h264_nvenc", ["-preset", "p1", "-tune", "ll"]),
              ("h264_qsv", ["-preset", "veryfast"]),
              ("h264_amf", ["-usage", "ultralowlatency"]),
+             ("h264_videotoolbox", ["-realtime", "1"]),  # (Mac)
              ("libx264", ["-preset", "veryfast", "-tune", "zerolatency"]),
              ("libopenh264", [])]  # (Fedora's own ffmpeg has this one, not x264)
     for name, extra in tries:
-        if name.endswith(("nvenc", "qsv", "amf")) and os.environ.get("SERVER_LINK_SOFTWARE_VIDEO"):
+        if name.endswith(("nvenc", "qsv", "amf", "videotoolbox")) and os.environ.get("SERVER_LINK_SOFTWARE_VIDEO"):
             continue
         r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
                             "testsrc2=s=256x144:d=0.2", "-c:v", name, *extra, "-f", "null", "-"],
@@ -278,6 +311,9 @@ def _screen(p):
     if WINDOWS:
         return {"args": ["-f", "gdigrab", "-framerate", fps, "-draw_mouse", "1" if on(p, "cursor", True) else "0",
                          "-i", "desktop"]}
+    if MAC:  # (macOS asks the person once whether Server Link may see the screen)
+        return {"args": ["-f", "avfoundation", "-framerate", fps, "-capture_cursor", "1" if on(p, "cursor", True) else "0",
+                         "-i", "Capture screen 0:none"]}
     if LINUX and os.environ.get("WAYLAND_DISPLAY"):
         # Wayland: the desktop asks which screen to share (portal), PipeWire gives the picture
         return {"portal": True, "fps": fps, "cursor": on(p, "cursor", True)}
@@ -506,8 +542,9 @@ def _sinks():
     return {
         "out": dict(title="Speakers / virtual mic", group="Outputs", ins=A,
                     opts=[Opt("device", "Play on", "choice", "", choices=lambda: speakers() + (
-                        [] if WINDOWS else [("@mic", "Server Link microphone (other apps can pick it)")]))],
+                        [("@mic", "Server Link microphone (other apps can pick it)")] if LINUX else []))],
                     sink=lambda p: {"to": "player", "args": ["-f", "s16le", "-ar", "48000", "-ac", "2"]} if WINDOWS else
+                    {"to": "speakers", "args": ["-f", "audiotoolbox", "-"]} if MAC else
                     {"to": "virtual-mic" if p.get("device") == "@mic" else "pulse",
                                     "args": ["-f", "pulse", "-buffer_duration", "40"] +
                                     (["-device", "server_link_mic" if p.get("device") == "@mic" else p.get("device")]
@@ -516,8 +553,9 @@ def _sinks():
                      sink=lambda p: {"to": "vcam", "args": ["-f", "v4l2", "-pix_fmt", "yuv420p", loopback_camera() or "/dev/null"],
                                      "needs": loopback_camera()}),
         "preview": dict(title="Preview window", group="Outputs", ins=V,
-                        opts=[Opt("full", "Full screen", "toggle", "0"), Opt("#title", "Window name", "text", "Server Link")],
-                        sink=lambda p: {"to": "window", "args": ["-pix_fmt", "yuv420p", "-f", "sdl2"] +
+                        opts=[*([] if MAC else [Opt("full", "Full screen", "toggle", "0")]), Opt("#title", "Window name", "text", "Server Link")],
+                        # (on a Mac only a program's main part may open a window, which ffmpeg's video isn't)
+                        sink=lambda p: {"to": "control"} if MAC else {"to": "window", "args": ["-pix_fmt", "yuv420p", "-f", "sdl2"] +
                                         (["-window_fullscreen", "1"] if on(p, "full") else []) + [p.get("#title") or "Server Link"]}),
         "control": dict(title="Control window", group="Outputs", ins=V, outs=[("Mouse & keyboard", "input")],
                         opts=[Opt("size", "Size", "choice", "1080", choices=lambda: SIZES[1:4]),
@@ -539,7 +577,7 @@ def _sinks():
 
 
 def _record_path(p, ext):
-    folder = os.path.expanduser(p.get("folder") or os.path.join("~", "Videos" if ext == "mkv" else "Music", "Server Link"))
+    folder = os.path.expanduser(p.get("folder") or os.path.join("~", ("Movies" if MAC else "Videos") if ext == "mkv" else "Music", "Server Link"))
     os.makedirs(folder, exist_ok=True)
     key = "_file_" + ext
     if not p.get(key) or os.path.dirname(p[key]) != folder:
