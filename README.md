@@ -24,12 +24,22 @@ A few clicks for everything, no wiring:
   that ends up with anything else is closed, on computers and phones), and an admin signs every change to the
   network (a machine checks that the creator made that admin). The code itself never crosses the network.
 - Video goes at up to **4K**, on the graphics card's encoder where there is one.
-- **Chip in with compute**: every computer is asked once whether AI agents in the network may use a
+- **Chip in with compute**: every computer is asked once whether the network (renders, compiling, AI agents) may use a
   part of it, from 2 cores up to half of them. MCOS AI then makes virtual machines there (Debian, Fedora
   or CachyOS, all with KDE), works in them with commands, mouse and keyboard, and copies files in and out. Every machine is
   in the list on the Network tab: open it to watch live, click or type in it to take over. At most half
   the memory is used, and machines nobody uses for an hour are switched off. Linux computers with
   virtualization (KVM) only. How it works: `src/server_link/node/compute.py`.
+- **Heavy work**: drop a .blend or a folder with code in the *Heavy work* tab and every computer that chips in
+  works on it at once (`server-link render`, `server-link build`). Animations are split by frame, one Cycles
+  picture into strips (noise removal and compositing happen after they're put together, so there are no
+  seams), C and C++ with distcc. Eevee pictures and other languages go to one computer. Files are rendered with
+  the Blender version they were saved with. Physics nobody baked is worked out once, for all computers. A
+  computer that goes away gives its part to the others. The result is in *Server Link/Finished*.
+- **Servers and compute**: everything chipped in runs in virtual machines, except on computers with the server
+  package. Their admin sets how much everyone gets (up to 100%), an admin's own work always gets 100%, and
+  renders run on the server itself, shut in a sandbox (bubblewrap: no network, none of its files), so they
+  can use its graphics card. A virtual machine can't: on ordinary computers renders use the processor.
 - **Virtual machines** from any ISO, on computers and servers alike. Each VM is its own
   machine in the network, with its own channels and its own inside setup, where its
   screen, sound, microphone and mouse & keyboard are nodes. "Open its window" is like

@@ -16,7 +16,7 @@ Package: server-link
 Version: $version-1
 Architecture: all
 Maintainer: MC OS <noreply@github.com>
-Depends: python3, python3-pyqt6, python3-zeroconf, python3-cryptography, python3-qrcode, ffmpeg, systemd, pkexec | policykit-1, qemu-system-x86, qemu-utils, espeak-ng, passt, iproute2, openssh-client, xorriso
+Depends: python3, python3-pyqt6, python3-zeroconf, python3-cryptography, python3-qrcode, ffmpeg, systemd, pkexec | policykit-1, qemu-system-x86, qemu-utils, espeak-ng, passt, iproute2, openssh-client, xorriso, zstd
 Recommends: qemu-system-arm, qemu-efi-aarch64, libnotify-bin, wl-clipboard, python3-venv, pulseaudio-utils, pipewire-bin, python3-dbus-next, gstreamer1.0-pipewire, gstreamer1.0-tools
 Suggests: xdotool
 Section: net
@@ -38,7 +38,8 @@ Package: server-link-server
 Version: $version-1
 Architecture: all
 Maintainer: MC OS <noreply@github.com>
-Depends: server-link (= $version-1)
+Depends: server-link (= $version-1), bubblewrap, util-linux
+Recommends: libx11-6, libxi6, libxxf86vm1, libxfixes3, libxrender1, libxkbcommon0, libsm6, libice6, libgl1, libegl1
 Section: net
 Priority: optional
 Homepage: https://github.com/MCOperatingSystem/Server-Link

@@ -24,7 +24,10 @@ channels are plugged into (the inside setup).
   server-link vm list | create NAME ISO [disk=GB ram=GB cpus=N] | extra NAME | start|stop|window|delete VM | join VM [CODE]
                                    virtual machines, and extra machines without a VM:
                                    each is its own machine in the network
-  server-link compute [CORES|no]   chip in with compute: the most cores AI agents may use here
+  server-link compute [CORES|no]   chip in with compute: the most cores the network may use here
+  server-link render FILE.blend [frame=N | animation [first=N last=N]]   render on every computer that chips in
+  server-link build FOLDER [COMMAND] [packages="A B"]   compile on every computer that chips in
+  server-link jobs [stop|again|delete ID]   renders and builds
   server-link machines             the machines agents work in, in the whole network
   server-link --messenger           MCOS Messenger (message anyone in the network)
   server-link --daemon             the background service itself (server-link.service)
