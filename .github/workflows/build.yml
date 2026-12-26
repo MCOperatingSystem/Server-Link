@@ -399,7 +399,19 @@ jobs:
           git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "emulator-screenshots-${{ matrix.api }}"
 
   release:
-    if: github.event_name == 'push'
+    # (GitHub sometimes has no Mac free for hours and gives up: the rest is released without it then)
+    if: >-
+      ${{ github.event_name == 'push' &&
+      !cancelled() &&
+      needs.mac.result != 'failure' &&
+      needs.version.result == 'success' &&
+      needs.test.result == 'success' &&
+      needs.test-arm.result == 'success' &&
+      needs.rpm.result == 'success' &&
+      needs.arch.result == 'success' &&
+      needs.deb.result == 'success' &&
+      needs.windows.result == 'success' &&
+      needs.android.result == 'success' }}
     needs: [version, test, test-arm, rpm, arch, deb, windows, mac, android]
     runs-on: ubuntu-latest
     steps:
