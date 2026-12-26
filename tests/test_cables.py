@@ -141,6 +141,8 @@ class CableTest(unittest.TestCase):
                 cls.phone.do(f"found {m.device} {WIFI[n]} {m.port}")
         cls.laptop.py("from server_link.node import nas; nas.set_here(True)")
         wait(lambda: cls.knows(cls.pc, cls.laptop.device) and cls.knows(cls.laptop, cls.pc.device), 60)
+        # (the pc hears that the laptop is a NAS at its next round)
+        wait(lambda: "there" in cls.pc.py("from server_link.node import nasfiles; nasfiles.listing(''); print('there')"), 60)
 
     @classmethod
     def start_phone(cls):
