@@ -194,16 +194,19 @@ try:
     def shared(j, least=1):
         assert len(j["helpers"]) == 2 and all(h["count"] >= least for h in j["helpers"]), j["helpers"]
 
-    # the first jobs are done by whoever is ready; machines still being made or getting Blender go on for the next one
-    for _ in range(4 if mode != "boxes" else 0):
-        j = job(path=f"{project}/picture.blend", what="picture")
-        if len(j["helpers"]) == 2 and all(h["count"] for h in j["helpers"]):
-            break
+    def made():
         end = time.time() + 1500
         while any(m["state"] == "making" for m in c.call("GET", "/machines")["machines"]):
             assert time.time() < end
             time.sleep(2)
         print([(m["place_name"], m["state"], m["note"]) for m in c.call("GET", "/machines")["machines"]], flush=True)
+
+    # the first jobs are done by whoever is ready; machines still being made or getting Blender go on for the next one
+    for _ in range(4 if mode != "boxes" else 0):
+        j = job(path=f"{project}/picture.blend", what="picture")
+        if len(j["helpers"]) == 2 and all(h["count"] for h in j["helpers"]):
+            break
+        made()
 
     # one picture, in strips
     j = job(path=f"{project}/picture.blend", what="picture")
@@ -256,6 +259,9 @@ bpy.ops.render.render(write_still=True)
     else:
         with open(f"{code}/CMakeLists.txt", "w") as f:
             f.write("cmake_minimum_required(VERSION 3.10)\nproject(calc CXX)\nfile(GLOB S *.cpp)\nadd_executable(calc ${S})\n")
+    if mode == "server":   # (the server rendered without a machine: its first one is made now)
+        job(path=code)
+        made()
     j = job(path=code)
     print(j["helpers"])
     assert any(h["count"] >= 5 for h in j["helpers"] if h["note"].startswith(("Compiling", "Done"))), j["helpers"]

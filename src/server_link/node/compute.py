@@ -200,7 +200,7 @@ _lock = threading.RLock()     # every change of a machine.json
 _threads = {}                 # id -> the thread that makes or starts it
 _used = {}                    # id -> when it was last used
 _busy = {}                    # id -> requests in it right now
-_resting = set()             # work machines whose jobs are all done
+_resting = set()              # work machines whose jobs are all done: they go off when there's need for the room
 _hands = {}                   # id -> when a person last clicked or typed in it
 _vms = {}
 
@@ -237,8 +237,23 @@ BUSY = ("making", "on")       # states in which a machine holds its cores and me
 
 def in_use():
     """(cores, GB of memory) the machines that are on hold, over all this computer's networks."""
-    on = [c for c in all_machines(True).values() if c.get("state") in (*BUSY, "stopping")]
+    on = [c for m, c in all_machines(True).items() if c.get("state") in (*BUSY, "stopping") and not rests(m, c)]
     return sum(c.get("cores", LEAST) for c in on), sum(c.get("ram_gb", 4) for c in on)
+
+
+def rests(mid, cfg):
+    return mid in _resting and cfg.get("state") == "on"
+
+
+def make_room(keep=None):
+    """Switches the work machines off that have no work, for one that has. (Not with _lock held.)"""
+    with _lock:
+        going = [m for m, c in all_machines().items() if m != keep and rests(m, c)]
+        for m in going:
+            switch_off(m)
+    end = time.time() + 25
+    while time.time() < end and any(config(m).get("state") == "stopping" for m in going):
+        time.sleep(0.1)
 
 
 def free(who=None):
@@ -248,6 +263,7 @@ def free(who=None):
 def ram_free(who=None):
     """GB of memory a new machine could get now: half of it all at most (an admin's on a server: 85%)."""
     everything, left = memory()
+    left += sum(c.get("ram_gb", 4) for m, c in all_machines().items() if rests(m, c) and not c.get("native"))
     most_ram = everything * (0.85 if server() and who and is_admin(who) else 0.5)
     return min(most_ram - in_use()[1], left - 1)
 
@@ -306,6 +322,7 @@ def shown(mid, cfg=None):
 def new(owner, name="", system="debian", want=0):
     if system not in worker.systems():
         raise WorkerError(f"There's no machine with {system} here. There is: {', '.join(worker.systems())}.")
+    make_room()
     with _lock:
         if problem := worker.missing():
             raise WorkerError(problem)
@@ -328,10 +345,12 @@ def new(owner, name="", system="debian", want=0):
 def work_machine(owner, app):
     """OWNER's machine here for renders or compiling: made the first time, then used again. It gets
     everything that's free. Renders on a server run on the computer itself."""
+    box = app in BOXED and native()
+    make_room(next((m for m, c in all_machines().items() if c.get("work") and c.get("owner") == owner and
+                    bool(c.get("native")) == box and c.get("state") in BUSY), None))
     with _lock:
         if app not in apps():
             raise WorkerError("This computer can't do that kind of work." if cores(owner) else full(who=owner))
-        box = app in BOXED and native()
         mine = {m: c for m, c in all_machines().items() if c.get("work") and c.get("owner") == owner and bool(c.get("native")) == box}
         for mid, cfg in mine.items():
             if cfg.get("state") in BUSY:
@@ -557,6 +576,8 @@ def serve(h, method, path, who):
             return _send_json(h, 200, shown(mid, cfg))
         if what in ("on", "off", "delete") and method == "POST":
             _drain(h)
+            if what == "on":
+                make_room(mid)
             {"on": switch_on, "off": switch_off, "delete": delete}[what](mid)
             return _send_json(h, 200, {"ok": True})
         if what == "rest" and method == "POST":     # (a work machine without work)
@@ -807,7 +828,7 @@ def new_somewhere(name="", system="debian", want=0, place=None):
         try:
             if p["device"] == me:
                 return shown(new(me, name, system, want))
-            return dict(peers.call(p["device"], "POST", "/compute/new", {"name": name, "system": system, "cores": want}),
+            return dict(peers.call(p["device"], "POST", "/compute/new", {"name": name, "system": system, "cores": want}, timeout=45),
                         place=p["device"], place_name=p["name"])
         except (peers.PeerError, WorkerError) as e:
             why = e

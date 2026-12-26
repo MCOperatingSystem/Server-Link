@@ -188,10 +188,17 @@ class ServerTest(Folder):
             self.assertEqual(compute.allowance(), 16)
             with self.assertRaisesRegex(worker.WorkerError, "in use"):
                 compute.work_machine("sis", "render")
-            compute.change(a, state="off")
-            self.assertEqual(compute.allowance(), 4)
+            compute.change(a, state="on")
+            compute._resting.add(a)                     # (its jobs are done: it makes room for another one)
+            self.addCleanup(compute._resting.discard, a)
+            self.assertEqual(compute.free("sis"), 4)
+            self.assertEqual(compute.work_machine("boss", "render"), a)
+            self.assertEqual(compute.free("sis"), 0)    # (…and works again)
+            compute._resting.add(a)
             b = compute.work_machine("sis", "render")
             self.assertNotEqual(a, b)
+            self.assertEqual(compute.config(a)["state"], "off")
+            self.assertEqual(compute.allowance(), 4)
             self.assertEqual(compute.config(b)["cores"], 4)
 
 
