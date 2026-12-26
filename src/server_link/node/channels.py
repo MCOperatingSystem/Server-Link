@@ -209,7 +209,7 @@ class LocalHandler(socketserver.StreamRequestHandler):
             remote, done = got
         else:
             try:
-                remote = peers.open_stream(ch["other"], cid)
+                remote = peers.open_stream(ch["other"], cid, bulk=ch.get("type") == "files")
             except peers.Refused as e:
                 return self.say({"error": str(e), "refused": True})
             except peers.PeerError as e:

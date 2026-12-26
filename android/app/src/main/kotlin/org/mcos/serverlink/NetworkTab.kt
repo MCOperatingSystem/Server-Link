@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.mcos.serverlink.core.Node
 import org.mcos.serverlink.core.Spares
+import org.mcos.serverlink.core.Ways
 import org.mcos.serverlink.core.asBool
 import org.mcos.serverlink.core.asMap
 import org.mcos.serverlink.core.asStr
@@ -126,6 +128,7 @@ fun NetworkTab(open: (String) -> Unit) {
         }
         item { Hero(machines, admin) { addDevice = true } }
         item { Box(Modifier.padding(horizontal = 16.dp)) { AsksCard(node) } }
+        item { Column(Modifier.padding(horizontal = 16.dp)) { CableCard() } }
         item {
             SectionTitle("What it does", Modifier.padding(start = 16.dp))
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -216,6 +219,29 @@ private fun RoleTile(icon: ImageVector, color: Color, title: String, text: Strin
         Text(title, style = MaterialTheme.typography.titleMedium)
         Text(text, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant,
             maxLines = if (wide) 3 else 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** On a computer's USB cable: Android only lets data for apps through it with USB tethering on. */
+fun cableUnused(context: android.content.Context): Boolean {
+    val usb = context.registerReceiver(null, android.content.IntentFilter("android.hardware.usb.action.USB_STATE"))
+    return usb?.getBooleanExtra("connected", false) == true && Ways.adapters().none { it.kind == "cable" }
+}
+
+@Composable
+private fun CableCard() {
+    val context = LocalContext.current
+    App.app.version.intValue  // (looked at again on every change)
+    if (!cableUnused(context)) return
+    Spacer(Modifier.height(12.dp))
+    InfoCard {
+        Text("Use the USB cable too", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Muted("Files then go over the cable and Wi-Fi at the same time. Turn on USB tethering on the next screen, and leave Wi-Fi on.")
+        Button(onClick = {
+            try { context.startActivity(Intent("android.settings.TETHER_SETTINGS")) }
+            catch (e: Exception) { context.startActivity(Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS)) }
+        }, shape = RoundedCornerShape(14.dp), modifier = Modifier.padding(top = 10.dp)) { Text("Open the setting") }
     }
 }
 
@@ -336,6 +362,8 @@ private fun MachineSheet(node: Node, m: Machine, close: () -> Unit) {
             }
             Spacer(Modifier.height(18.dp))
             Group {
+                val over = if (m.me || !m.online) "" else node.waysText(m.id)
+                if (over.isNotEmpty()) Item("Files go over", over + if ("+" in over) ", at the same time" else "", icon = Icons.Rounded.Usb, tint = Mint)
                 Item("Messenger", "Can message everyone", icon = Icons.Rounded.Forum, tint = Sky)
                 if (m.kind != "phone") Item("NAS", if (m.nas) "Keeps a copy of the shared folder" else "Off (turned on in Server Link there)",
                     icon = Icons.Rounded.Storage, tint = if (m.nas) Mint else c.onSurfaceVariant)

@@ -3,8 +3,13 @@
 printers use), so nobody has to know an address. Every machine announces its device id,
 name, kind, port and the network it's in (and whether it's that network's admin)."""
 
+import collections
+import json
+import os
 import socket
+import sys
 import threading
+import time
 
 from . import protocol
 
@@ -31,20 +36,59 @@ def default_address():
         return None
 
 
+Adapter = collections.namedtuple("Adapter", "name ip prefix kind")
+# drivers of what is a cable between two devices: Thunderbolt/USB4, USB link cables, a phone's USB tethering
+CABLES = ("thunderbolt", "plusb", "cdc_subset", "rndis_host", "cdc_ncm", "cdc_ether", "cdc_eem")
+_adapters = (0.0, [])
+
+
+def _kind(name, title=""):
+    """wifi, wired or cable (a USB or Thunderbolt cable between two devices)."""
+    base = os.path.join("/sys/class/net", name)
+    if sys.platform.startswith("linux"):
+        if os.path.exists(os.path.join(base, "wireless")) or os.path.exists(os.path.join(base, "phy80211")):
+            return "wifi"
+        driver = os.path.basename(os.path.realpath(os.path.join(base, "device", "driver")))
+        return "cable" if driver.startswith(CABLES) or name.startswith(("thunderbolt", "usb")) else "wired"
+    title = title.lower()
+    if any(w in title for w in ("wi-fi", "wifi", "wireless", "802.11", "wlan")):
+        return "wifi"
+    return "cable" if any(w in title for w in ("usb4", "thunderbolt", "ndis", "ncm host", "tether")) else "wired"
+
+
+def adapters():
+    """This computer's connections to networks: [Adapter]. Not loopback, containers, VMs or VPNs."""
+    global _adapters
+    if os.environ.get("SERVER_LINK_ADAPTERS"):  # (for the tests)
+        return [Adapter(*a) for a in json.loads(os.environ["SERVER_LINK_ADAPTERS"])]
+    when, out = _adapters
+    if time.monotonic() - when < 1 and when:
+        return out
+    out = []
+    for adapter in ifaddr.get_adapters() if AVAILABLE else ():
+        title = adapter.nice_name or ""
+        if title.lower().startswith(VIRTUAL):
+            continue
+        name = adapter.name.decode(errors="replace") if isinstance(adapter.name, bytes) else str(adapter.name)
+        ips = [ip for ip in adapter.ips if isinstance(ip.ip, str) and not ip.ip.startswith("127.")
+               and ip.network_prefix < 32]
+        kind = _kind(name, title) if ips else ""
+        # (an address a connection gave itself only counts when it has no other: two machines on a cable)
+        good = [ip for ip in ips if not ip.ip.startswith("169.254.")] or (ips if kind != "wifi" else [])
+        out += [Adapter(name, ip.ip, ip.network_prefix, kind) for ip in good]
+    _adapters = (time.monotonic(), out)
+    return out
+
+
 def lan_addresses():
     """This computer's IPv4 addresses on its networks (not loopback, containers, VMs or VPNs),
-    the one its default route uses first: a phone that resolves only one tries that one."""
-    out = []
-    if AVAILABLE:
-        for adapter in ifaddr.get_adapters():
-            name = (adapter.nice_name or "").lower()
-            if name.startswith(VIRTUAL):
-                continue
-            for ip in adapter.ips:
-                if isinstance(ip.ip, str) and not ip.ip.startswith(("127.", "169.254.")):
-                    out.append(ip.ip)
+    the one its default route uses first: a phone that resolves only one tries that one. Cables
+    to a single device come last."""
+    all_ = adapters()
+    cables = [a.ip for a in all_ if a.kind == "cable" or a.ip.startswith("169.254.")]
+    out = [a.ip for a in all_ if a.ip not in cables] + cables
     first = default_address()
-    if first and not first.startswith("127."):
+    if first and not first.startswith("127.") and (first not in cables or first == out[0]):
         out = [first] + [a for a in out if a != first]
     return list(dict.fromkeys(out))
 
@@ -87,6 +131,13 @@ class Announcer:
         if props == self.props and addresses == self.addresses:
             return
         self.props = props
+        if addresses != self.addresses:  # (a cable was plugged in, another Wi-Fi: be heard there too)
+            try:
+                self.stop()
+                self.start()
+            except Exception:
+                pass
+            return
         self.addresses = addresses
         old, self.info = self.info, self._info()
         try:
@@ -114,10 +165,21 @@ class Browser:
         self.names = {}
         self.lock = threading.Lock()
         self.zc = None
+        self.addresses = []
+
+    def update(self):
+        """Listens on connections that came since (a cable, another Wi-Fi) too."""
+        if self.zc and lan_addresses() != self.addresses:
+            try:
+                self.stop()
+                self.start()
+            except Exception:
+                pass
 
     def start(self):
         if not AVAILABLE:
             return False
+        self.addresses = lan_addresses()
         self.zc = Zeroconf(ip_version=IPVersion.V4Only)
         ServiceBrowser(self.zc, protocol.SERVICE_TYPE, handlers=[self._changed])
         return True

@@ -1,0 +1,21 @@
+# Server Link: a USB4 or Thunderbolt cable between two computers.
+# Two computers on such a cable have nobody who hands out addresses, so each takes one by itself.
+# Only for that cable: it's never used for the internet, and a connection you make yourself for
+# it in the network settings goes first.
+[connection]
+id=Cable to another computer (USB4)
+uuid=5f0b6f0e-7a51-4b0e-9c0e-3d1c6a0c7a01
+type=ethernet
+autoconnect-priority=-100
+multi-connect=3
+
+[match]
+interface-name=thunderbolt*;
+
+[ipv4]
+method=link-local
+never-default=true
+
+[ipv6]
+method=link-local
+never-default=true

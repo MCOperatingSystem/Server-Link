@@ -111,6 +111,13 @@ def see(*words, timeout=90):
                 a, b = text.lower(), w.lower()
                 if a == b or (b.endswith("*") and a.startswith(b[:-1])):
                     return at
+        # (Android's own home screen can hang on a slow emulator, and its question covers the app: wait
+        # for it. One of our apps hanging still fails the test: its name isn't in this list)
+        stuck = [t for t, _ in seen if t in ("Pixel Launcher isn't responding", "System UI isn't responding")]
+        wait_at = [at for t, at in seen if t == "Wait"]
+        if stuck and wait_at:
+            print(stuck[0], "- waiting for it", flush=True)
+            adb("shell", "input", "tap", *map(str, wait_at[0]))
         crash = adb("logcat", "-b", "crash", "-d").decode(errors="replace")
         if LINK in crash or MCOS in crash:
             raise AssertionError("An app crashed:\n" + crash)

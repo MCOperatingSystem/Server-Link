@@ -30,8 +30,9 @@ def free_port():
 
 
 class Machine:
-    def __init__(self, name, server=False, src=SRC):
+    def __init__(self, name, server=False, src=SRC, prefix=(), env=None):
         self.name, self.src = name, src
+        self.prefix = list(prefix)  # (what runs its programs: "ip netns exec …" in test_cables)
         self.home = os.path.join(TMP, name)
         os.makedirs(self.home)
         self.port = free_port()
@@ -43,14 +44,14 @@ class Machine:
                         SERVER_LINK_CHANNEL_PORT=str(self.chan_port), SERVER_LINK_NO_DISCOVERY="1",
                         SERVER_LINK_TICK="0.3", SERVER_LINK_SOFTWARE_VIDEO="1",
                         SERVER_LINK_SERVER_MARK=os.path.join(self.home, "server-mark" if server else "no-mark"),
-                        PYTHONPATH=src)
+                        PYTHONPATH=src, **(env or {}))
         if server:
             open(os.path.join(self.home, "server-mark"), "w").close()
         self.device = self.py("from server_link.node import state; print(state.identity()['device'])").strip()
         self.start()
 
     def start(self):
-        self.proc = subprocess.Popen([sys.executable, os.path.join(self.src, "server-link"), "--daemon"], env=self.env,
+        self.proc = subprocess.Popen([*self.prefix, sys.executable, os.path.join(self.src, "server-link"), "--daemon"], env=self.env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def ready(self):
@@ -61,14 +62,14 @@ class Machine:
         wait(answers, timeout=60)
 
     def cli(self, *args, ok=True):
-        r = subprocess.run([sys.executable, os.path.join(self.src, "server-link"), *args], env=self.env,
+        r = subprocess.run([*self.prefix, sys.executable, os.path.join(self.src, "server-link"), *args], env=self.env,
                            capture_output=True, text=True, timeout=60)
         if ok and r.returncode != 0:
             raise AssertionError(f"{self.name} {args}: {r.stderr}")
         return r
 
     def py(self, code):
-        r = subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run([*self.prefix, sys.executable, "-c", code], env=self.env, capture_output=True, text=True, timeout=60)
         if r.returncode != 0:
             raise AssertionError(r.stderr)
         return r.stdout
