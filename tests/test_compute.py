@@ -122,6 +122,7 @@ sys.path.insert(0, {src!r})
 from server_link.node import compute, daemon
 from server_link.vm import worker
 compute.cannot = lambda: None
+worker.missing = lambda: None
 compute.total_cores = lambda: 8
 compute.memory = lambda: (32.0, 32.0)
 compute.disk_free = lambda: 500.0

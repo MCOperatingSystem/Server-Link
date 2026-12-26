@@ -4,7 +4,7 @@
 Everyone can message everyone (MCOS Messenger is always on). On top of that each computer can
 be a NAS (shared space, the NAS computers keep copies of each other's files) and/or the
 network's connected AI (the other computers' MCOS AI uses it by itself), and it can chip in with
-compute: AI agents then make their virtual machines there (machines.py). Servers have
+compute: renders, compiling and AI agents then use a part of it (machines.py, work.py). Servers have
 nobody at their screen: an admin flips their switches."""
 
 import os
@@ -92,8 +92,8 @@ class HomePage(QWidget):
         lay.addWidget(self.ai)
         from .machines import Cores, Machines
         self.compute = Role("🧮", "Chip in with compute",
-                            "AI agents in the network may use a part of this computer for their virtual machines. They "
-                            "can't touch your files there, and your own programs go first.", self.toggle_compute)
+                            "Renders, compiling and AI agents in the network may use a part of this computer, in "
+                            "virtual machines. They can't touch your files there, and your own programs go first.", self.toggle_compute)
         self.cores = Cores(changed=self.set_cores)
         self.compute.layout().itemAt(1).layout().addWidget(self.cores)
         lay.addWidget(self.compute)
@@ -133,7 +133,7 @@ class HomePage(QWidget):
 
     def toggle_compute(self, on):
         compute.decide(self.cores.value() if on else 0)
-        self.page.status.setText("This computer chips in now. MCOS AI can use it in a few seconds." if on else
+        self.page.status.setText("This computer chips in now. The network can use it in a few seconds." if on else
                                  "This computer doesn't chip in any more. Machines on it are switched off.")
         self.refresh(force=True)
 
@@ -200,6 +200,11 @@ class HomePage(QWidget):
         self.compute.set_on(bool(gives))
         self.compute.button.setVisible(state.kind() == "pc")  # (a server's admin decides)
         self.compute.button.setEnabled(bool(gives) or not cannot)
+        if compute.server():
+            self.compute.text.setText("Renders, compiling and AI agents in the network may use a part of this server. An admin sets how "
+                                      "much. Renders run on the server itself, graphics card included, and an admin's own work "
+                                      "always gets all of it.")
+            self.cores.slider.setRange(1, compute.total_cores())
         self.cores.setVisible(bool(gives))
         if gives and not self.cores.slider.isSliderDown():
             self.cores.slider.blockSignals(True)
@@ -235,7 +240,8 @@ class HomePage(QWidget):
             if (i.get("ai") or {}).get("on"):
                 tags.append("🤖 connected AI")
             if (i.get("compute") or {}).get("on"):
-                tags.append(f"🧮 {i['compute'].get('cores')} cores for agents")
+                c = i["compute"]
+                tags.append(f"🧮 chips in {c.get('cores')} cores" + (f" ({c['share']}%)" if c.get("share") else ""))
             online = i.get("online") or did == me
             dot = "<span style='color:#3fb950'>●</span> online" if online else \
                 "<span style='color:#888'>●</span> off or out of reach"
@@ -273,9 +279,13 @@ class HomePage(QWidget):
                          lambda: self.page.change(ai.set_for, did, not roles.get("ai"))))
             gives = info.get("compute") or {}
             if gives.get("on") or gives.get("can") or roles.get("compute"):
-                acts.append(("Stop chipping in with compute" if roles.get("compute") else
-                             "Chip in with compute (half its cores)",
-                             lambda: self.page.change(compute.set_for, did, not roles.get("compute"))))
+                # (an older Server Link there only knows "half")
+                for n in (25, 50, 75, 100) if gives.get("share") or gives.get("shares") or m.get("roles", {}).get("compute_share") else (50,):
+                    if not roles.get("compute") or (roles.get("compute_share") or 50) != n:
+                        acts.append((f"Chip in with compute: {n}% for everyone, 100% for admins" if n < 100 else "Chip in with compute: 100%",
+                                     lambda n=n: self.page.change(compute.set_for, did, True, n)))
+                if roles.get("compute"):
+                    acts.append(("Stop chipping in with compute", lambda: self.page.change(compute.set_for, did, False)))
             if did != me:
                 from ..node import remote
                 acts.append(("Remote desktop (use its screen)",
@@ -302,4 +312,5 @@ class HomePage(QWidget):
 
 def _brief(v):
     return (v.get("online"), v.get("nas"), bool((v.get("ai") or {}).get("on")), (v.get("ai") or {}).get("ready"),
-            (v.get("compute") or {}).get("on"), (v.get("compute") or {}).get("cores"), (v.get("compute") or {}).get("can"))
+            (v.get("compute") or {}).get("on"), (v.get("compute") or {}).get("cores"), (v.get("compute") or {}).get("can"),
+            (v.get("compute") or {}).get("share"))

@@ -15,14 +15,18 @@ but neither to this computer nor to anything else in the home. Files only move t
 A Vm is driven through three doors: commands (SSH on 127.0.0.1), mouse, keyboard and pictures
 (QEMU's control socket), and the live screen for people (VNC on a socket file)."""
 
+import glob
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
 import socket
 import subprocess
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.request
@@ -64,14 +68,40 @@ sudo systemctl set-default graphical.target
 sync
 """
 
+# Work machines (node/work.py: renders, compiling) have no desktop: only what the work needs.
+WORK_SETUP = f"""
+mkdir -p {WORK} ~/.jobs
+sudo mkdir -p /opt/programs
+sudo chown {USER} /opt/programs
+sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+sudo systemctl disable --now apt-daily.timer apt-daily-upgrade.timer || true
+sync
+"""
+
+DEBIAN = {
+    "images": {
+        machines.X86: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2",
+        machines.ARM: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.qcow2"},
+    "sums": "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS", "hash": "sha512",
+    "install": "sudo apt-get install -y"}
+
 SYSTEMS = {
+    # (not one agents can pick: see systems())
+    "work": {
+        **DEBIAN, "name": "Debian", "version": 1, "work": True, "after": WORK_SETUP,
+        "setup": """
+export DEBIAN_FRONTEND=noninteractive
+sudo -E apt-get update
+sudo -E apt-get install -y --no-install-recommends build-essential distcc cmake ninja-build meson pkg-config \
+  autoconf automake libtool gettext bison flex git curl ca-certificates unzip zip xz-utils zstd bzip2 file rsync python3 python3-venv \
+  libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libgl1 libegl1 libgl1-mesa-dri \
+  procps
+sudo systemctl disable --now distcc || true
+sudo update-distcc-symlinks   # (it was set up before cc and c++ were there, which is what cmake uses)
+sudo apt-get clean
+"""},
     "debian": {
-        "name": "Debian", "version": 1,
-        "images": {
-            machines.X86: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2",
-            machines.ARM: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.qcow2"},
-        "sums": "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS", "hash": "sha512",
-        "install": "sudo apt-get install -y",
+        **DEBIAN, "name": "Debian", "version": 1,
         "setup": """
 export DEBIAN_FRONTEND=noninteractive
 sudo -E apt-get update
@@ -120,12 +150,17 @@ sudo sh -c 'rm -rf /var/cache/pacman/pkg/*'
 
 
 def systems():
-    """The ones there are for this computer's kind of processor."""
-    return [s for s, v in SYSTEMS.items() if machines.HOST in v["images"]]
+    """The ones agents can pick, for this computer's kind of processor."""
+    return [s for s, v in SYSTEMS.items() if machines.HOST in v["images"] and not v.get("work")]
 
 
 def root():
     return os.path.join(paths.data(), "agent-machines")
+
+
+def programs():
+    """Programs for work machines, kept here once for all of them (blender())."""
+    return os.path.join(root(), "programs")
 
 
 def folder(mid):
@@ -467,6 +502,131 @@ class Vm:
         self.qmp(*_press(["shift", "insert"]), ("sleep", 0.2))
 
 
+class Box(Vm):
+    """On a server only (see compute.native()): work that runs on the computer itself and not in a virtual
+    machine, so it reaches the graphics card. It's still shut in: a sandbox (bubblewrap) with the
+    system's programs to read, a home folder of its own, no network and nothing of the person's.
+    Driven like a machine: the same commands and files, but no screen."""
+
+    def pid(self):
+        try:
+            with open(self.p("pid")) as f:
+                pid = int(json.load(f)["child-pid"])
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return pid if self.base.encode() in f.read() else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def start(self, cores, ram_gb, seed=None):
+        if self.running():
+            return
+        os.makedirs(self.p("home", "work"), exist_ok=True)
+        os.makedirs(programs(), exist_ok=True)
+        cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))[:max(1, int(cores))]))
+        if os.path.exists(self.p("home", ".box")):
+            os.remove(self.p("home", ".box"))
+        with open(self.p("pid"), "w") as info, open(self.p("start.log"), "w") as log:
+            subprocess.Popen([*self.scope(ram_gb), "taskset", "-c", cpus, *box_argv(self.p("home"), info.fileno()),
+                              "/usr/bin/python3", "-I", "/opt/box.py", "serve", f"/home/{USER}/.box"],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=[info.fileno()], start_new_session=True)
+        for _ in range(100):
+            if self.running() and os.path.exists(self.p("home", ".box")):
+                return
+            time.sleep(0.1)
+        with open(self.p("start.log")) as f:
+            why = f.read().strip().splitlines()
+        raise WorkerError("The work couldn't be started on this server: " + (why[-1] if why else "no reason given"))
+
+    @staticmethod
+    def scope(ram_gb):
+        """All of it counts towards the cores and memory this computer gives (limit()), and it goes on
+        when Server Link restarts."""
+        from ..node import share
+        if not share._systemd():
+            return []
+        return ["systemd-run", "--user", "--scope", "--collect", "--quiet", f"--slice={SLICE}",
+                "-p", f"MemoryMax={int(ram_gb * 1024)}M", "--"]
+
+    def wait_ssh(self, timeout=300, check="true"):
+        if not self.running():
+            raise WorkerError("The work stopped while it was starting.")
+
+    def ssh_argv(self, command):
+        if not self.running():
+            raise WorkerError("The machine isn't on.")
+        return ["/usr/bin/python3", "-I", BOX, "run", self.p("home", ".box"), command]
+
+    def stop(self):
+        self.kill()
+
+    def kill(self):
+        pid = self.pid()
+        if pid:
+            try:
+                os.kill(pid, signal.SIGKILL)  # (the sandbox's first process: everything in it goes too)
+            except OSError:
+                return
+            for _ in range(50):
+                if not self.running():
+                    return
+                time.sleep(0.1)
+
+    def qmp(self, *commands):
+        raise WorkerError("This one has no screen.")
+
+
+BOX = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "work", "box.py")
+
+
+def box_argv(home, info=None):
+    """bubblewrap with what a render needs: programs and libraries (the graphics driver's too), the
+    graphics cards, and HOME as /home/ai."""
+    argv = ["bwrap", "--unshare-all", "--unshare-user", "--hostname", "work", "--new-session", "--ro-bind", "/usr", "/usr"]
+    for d in ("bin", "sbin", "lib", "lib32", "lib64"):
+        if os.path.islink(f"/{d}"):
+            argv += ["--symlink", os.readlink(f"/{d}"), f"/{d}"]
+        elif os.path.isdir(f"/{d}"):
+            argv += ["--ro-bind", f"/{d}", f"/{d}"]
+    for p in ("/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/alternatives", "/etc/fonts", "/etc/OpenCL",
+              "/etc/glvnd", "/etc/vulkan", "/opt/rocm", "/sys"):
+        argv += ["--ro-bind-try", p, p]
+    argv += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", home, f"/home/{USER}",
+             "--ro-bind-try", programs(), "/opt/programs", "--ro-bind", BOX, "/opt/box.py", "--clearenv",
+             "--setenv", "HOME", f"/home/{USER}", "--setenv", "USER", USER, "--setenv", "LANG", "C.UTF-8",
+             "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin"]
+    for d in graphics():
+        argv += ["--dev-bind-try", d, d]
+    return argv + (["--info-fd", str(info)] if info is not None else []) + ["--chdir", f"/home/{USER}"]
+
+
+def graphics():
+    """The graphics cards' files in /dev."""
+    return sorted(glob.glob("/dev/nvidia*")) + [d for d in ("/dev/dri", "/dev/kfd") if os.path.exists(d)]
+
+
+_box = {}
+
+
+def box_problem():
+    """Why work can't run in a sandbox straight on this computer, or None (looked at once an hour)."""
+    if time.time() - _box.get("t", 0) > 3600:
+        why = None
+        if not osdep.LINUX or os.geteuid() == 0:
+            why = "Only on Linux, and not as root."
+        elif lacks := [t for t in ("bwrap", "taskset") if not shutil.which(t)]:
+            why = f"The package with {lacks[0]} is missing."
+        else:
+            os.makedirs(root(), exist_ok=True)
+            try:
+                r = subprocess.run([*box_argv(root()), "true"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+                if r.returncode:
+                    why = r.stderr.decode(errors="replace").strip()[-300:] or "bubblewrap doesn't work here."
+            except (OSError, subprocess.SubprocessError) as e:
+                why = str(e)
+        _box.update(t=time.time(), why=why)
+    return _box["why"]
+
+
 def _opt(path):
     return path.replace(",", ",,")  # (QEMU's own way to have a comma in an option)
 
@@ -650,8 +810,9 @@ def ready_system(system, cores, ram_gb, progress=lambda text: None):
             vm.start(cores, ram_gb, seed=vm.p("seed.iso"))
             vm.wait_ssh(300, "cloud-init status --wait >/dev/null 2>&1; true")
             t0 = time.time()
+            what = "compilers" if s.get("work") else "KDE"
             # (what it says goes to console.log too, for when the machine itself can't tell any more)
-            jid = vm.job_start("exec > >(tee >(sudo tee /dev/console >/dev/null)) 2>&1\nset -e\n" + s["setup"] + KDE_SETUP)
+            jid = vm.job_start("exec > >(tee >(sudo tee /dev/console >/dev/null)) 2>&1\nset -e\n" + s["setup"] + s.get("after", KDE_SETUP))
             heard = time.time()
             while True:
                 try:
@@ -665,14 +826,14 @@ def ready_system(system, cores, ram_gb, progress=lambda text: None):
                     continue
                 if not j["running"]:
                     break
-                progress(f"Installing KDE in {s['name']} (only the first time, about 10 minutes): "
+                progress(f"Installing {what} in {s['name']} (only the first time, about {3 if s.get('work') else 10} minutes): "
                          f"{int(time.time() - t0) // 60} min so far")
                 if time.time() - t0 > 5400:
-                    raise WorkerError(f"Installing KDE in {s['name']} took too long. Try again.")
+                    raise WorkerError(f"Installing {what} in {s['name']} took too long. Try again.")
             if j["code"] != 0:
                 with open(os.path.join(root(), f"{system}-setup.log"), "w") as f:
                     f.write(j["out"])
-                raise WorkerError(f"Installing KDE in {s['name']} failed: " + (j["out"].strip().splitlines() or ["?"])[-1][:300])
+                raise WorkerError(f"Installing {what} in {s['name']} failed: " + (j["out"].strip().splitlines() or ["?"])[-1][:300])
             # (no first-boot setup in the machines made from it)
             vm.ssh("sudo touch /etc/cloud/cloud-init.disabled; rm -rf ~/.jobs; sync")
             vm.stop()
@@ -702,3 +863,110 @@ def limit(cores):
     if share._systemd():
         subprocess.run(["systemctl", "--user", "set-property", "--runtime", SLICE, f"CPUQuota={int(cores) * 100}%",
                         "CPUWeight=20", "IOWeight=20"], capture_output=True, timeout=20)
+
+
+# ---------------------------------------------------------------------- Blender for the work machines
+
+# blender.org turns some addresses away (HTTP 403), then the mirrors its download page offers are asked.
+BLENDER = [os.environ["SERVER_LINK_BLENDER_URL"]] if os.environ.get("SERVER_LINK_BLENDER_URL") else [
+    "https://download.blender.org/release", "https://mirror.clarkson.edu/blender/release", "https://ftp.nluug.nl/pub/graphics/blender/release"]
+_blender_lock = threading.Lock()
+
+
+def _curl(*args):
+    """curl's output."""
+    if not shutil.which("curl"):
+        raise OSError("the program curl is missing here")
+    r = subprocess.run(["curl", "-fsSL", "--retry", "3", "--connect-timeout", "30", *args], stdin=subprocess.DEVNULL, capture_output=True)
+    if r.returncode:
+        raise OSError(r.stderr.decode(errors="replace").strip()[-200:] or f"curl ended with {r.returncode}")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def _from_blender(path, *args):
+    """curl's output for PATH from the first of the BLENDER sites that has it."""
+    problem = None
+    for site in BLENDER:
+        try:
+            return _curl(*args, f"{site}/{path}")
+        except OSError as e:
+            problem = problem or e
+    raise problem
+
+
+def newest_series():
+    """The newest Blender series there is ("5.3"), for a .blend that doesn't say."""
+    try:
+        found = re.findall(r'"Blender(\d+\.\d+)/"', _from_blender(""))
+        return max(found, key=lambda v: [int(x) for x in v.split(".")])
+    except (OSError, ValueError) as e:
+        raise WorkerError(f"Blender couldn't be looked up on blender.org: {e}") from e
+
+
+def newest_blender(series):
+    """"5.3" -> "5.3.1": the newest one of that series there is."""
+    try:
+        found = re.findall(rf"blender-({re.escape(series)}\.\d+)-linux-x64\.tar\.xz", _from_blender(f"Blender{series}/"))
+    except OSError as e:
+        raise WorkerError(f"Blender {series} couldn't be looked up on blender.org: {e}") from e
+    if not found:
+        raise WorkerError(f"There's no Blender {series} on blender.org (yet).")
+    return max(found, key=lambda v: int(v.rsplit(".", 1)[1]))
+
+
+def blender(version, progress=lambda text: None):
+    """The official Blender VERSION, unpacked in programs(): its folder. Downloaded the first time."""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", str(version)):
+        raise WorkerError("Which Blender?")
+    name = f"blender-{version}-linux-x64"
+    dest = os.path.join(programs(), name)
+    with _blender_lock:
+        if os.path.isdir(dest):
+            return dest
+        os.makedirs(programs(), exist_ok=True)
+        base = f"Blender{version.rsplit('.', 1)[0]}/"
+        tmp = dest + ".part"
+        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            sums = _from_blender(f"{base}blender-{version}.sha256")
+            path = f"{base}{name}.tar.xz"
+            sizes = re.findall(r"(?im)^content-length:\s*(\d+)", _from_blender(path, "-I"))
+            with tempfile.NamedTemporaryFile(dir=programs(), prefix=".download-") as f:
+                over = threading.Event()
+
+                def watch():
+                    while sizes and int(sizes[-1]) and not over.wait(1):
+                        progress(f"Downloading Blender {version}: {os.stat(f.name).st_size * 100 // int(sizes[-1])}%")
+                threading.Thread(target=watch, daemon=True).start()
+                try:
+                    _from_blender(path, "-o", f.name)
+                finally:
+                    over.set()
+                h = hashlib.file_digest(f, "sha256")
+                if not any(line.split() == [h.hexdigest(), f"{name}.tar.xz"] for line in sums.splitlines()):
+                    raise WorkerError("The download of Blender was damaged. Try again.")
+                f.seek(0)
+                progress(f"Unpacking Blender {version}…")
+                with tarfile.open(fileobj=f, mode="r:xz") as tar:
+                    tar.extractall(tmp, filter="data")
+            os.rename(os.path.join(tmp, name), dest)
+        except (OSError, tarfile.TarError) as e:
+            raise WorkerError(f"Blender {version} couldn't be downloaded: {e}") from e
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        return dest
+
+
+def give_blender(vm, version, progress=lambda text: None):
+    """Puts Blender VERSION in a work machine. Its program there."""
+    here = blender(version, progress)
+    name = os.path.basename(here)
+    inside = f"/opt/programs/{name}"
+    if not isinstance(vm, Box) and vm.ssh(f"test -e {inside}/.whole")[0]:
+        progress("Copying Blender into the machine…")
+        with subprocess.Popen(["tar", "-C", programs(), "-cf", "-", name], stdout=subprocess.PIPE) as tar:
+            r = subprocess.run(vm.ssh_argv(f"tar -C /opt/programs -xf - && touch {inside}/.whole"), stdin=tar.stdout,
+                               capture_output=True, timeout=1800)
+        if r.returncode or tar.returncode:
+            raise WorkerError("Blender couldn't be put into the machine: " + r.stderr.decode(errors="replace").strip()[-300:])
+    return f"{inside}/blender"

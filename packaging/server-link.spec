@@ -28,6 +28,8 @@ Requires:       passt
 Requires:       iproute
 Requires:       openssh-clients
 Requires:       xorriso
+Requires:       zstd
+Requires:       /usr/bin/curl
 Recommends:     libnotify
 Recommends:     wl-clipboard
 Recommends:     pulseaudio-utils
@@ -46,6 +48,19 @@ Everything between machines is end-to-end encrypted.
 %package server
 Summary:        Makes this machine a Server Link server
 Requires:       server-link = %{version}-%{release}
+# (renders run on a server itself, in a sandbox; Blender brings everything but these)
+Requires:       bubblewrap
+Requires:       util-linux
+Recommends:     libX11
+Recommends:     libXi
+Recommends:     libXxf86vm
+Recommends:     libXfixes
+Recommends:     libXrender
+Recommends:     libxkbcommon
+Recommends:     libSM
+Recommends:     libICE
+Recommends:     libglvnd-glx
+Recommends:     libglvnd-egl
 
 %description server
 Marks this machine as a server: its Server Link network's admin decides its

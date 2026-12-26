@@ -1,8 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Chipping in with compute: the person at a computer is asked once whether AI agents in the
-network may use some of its processor, and picks the most they get (from 2 cores up to half of
-them). Agents (MCOS AI) then make whole machines with a desktop on the computers that said yes,
-work in them, and people open any of them to watch or take over.
+"""Chipping in with compute: the person at a computer is asked once whether the network may use
+some of its processor, and picks the most it gets (from 2 cores up to half of them). Agents (MCOS
+AI) then make whole machines with a desktop on the computers that said yes, work in them, and
+people open any of them to watch or take over. Renders and compiling (work.py) are split over all
+of them, in machines without a desktop.
+
+Everything runs in virtual machines, with one exception: computers with the server package. Their
+admin picks up to 100%, renders run on them directly (in a sandbox, worker.Box) so they can use
+the graphics card, and an admin's own work always gets all of a server that chips in, whatever
+share the others get.
 
 This computer's own limits, whatever is asked of it: never more cores than its person picked, half
 of its memory at most (4 GB a machine), no new machine with less than 25 GB of disk free, everything
@@ -14,6 +20,8 @@ admins. Private chats never use any of this (MCOS AI gives those no tools at all
 Between computers (daemon.py hands these to serve(), only for the network's members):
   GET  /compute                   {"on", "cores", "free", "machines": […]}
   POST /compute/new               {"name", "system", "cores"} -> the machine
+                                  {"for": "render" | "build"} -> the asker's work machine here, switched on,
+                                  with all cores and memory that are free
   GET  /compute/ID                the machine
   POST /compute/ID/on | off | delete
   POST /compute/ID/run            {"command", "wait"} -> {"job", "running", "code", "out", "used"}
@@ -23,6 +31,8 @@ Between computers (daemon.py hands these to serve(), only for the network's memb
   GET  /compute/ID/picture        its screen (PNG)
   PUT  /compute/ID/files?path=    a .tar unpacked in that folder
   GET  /compute/ID/files?path=    a file or folder as a .tar
+  POST /compute/ID/blender        {"version"} -> {"ready", "note", "program"}: gets that Blender (ask again until ready)
+  POST /compute/ID/pipe?command=  (Upgrade: server-link-screen) a command, its input and output as a raw stream
   POST /compute/ID/screen         (Upgrade: server-link-screen) its live screen, mouse and keyboard
 
 For this computer's own programs (the window, MCOS AI) the service answers on 127.0.0.1; the address
@@ -30,7 +40,8 @@ and the token are in ~/.config/server-link/compute.json, which only this user ca
   GET  /places                    {"places": […]} the computers that chip in (at once, asks nobody)
   GET  /machines                  {"places": […], "machines": […]} of the whole network
   POST /machines                  {"name", "system", "cores", "place"}: on the best computer
-  …    /on/DEVICE/compute/…       everything above, on that computer"""
+  …    /on/DEVICE/compute/…       everything above, on that computer
+  …    /work…                     renders and compiling over several computers (work.py)"""
 
 import hmac
 import http.client
@@ -47,13 +58,15 @@ import time
 import urllib.parse
 
 from .. import osdep, paths, store
-from ..vm import worker
+from ..vm import machines, worker
 from ..vm.worker import WorkerError
 from . import peers, state
 
 GB = 1024 ** 3
 LEAST = 2                    # cores
 FRESH = 60                   # seconds what another computer said counts
+WORK_IDLE = 900              # seconds without a word from whoever a work machine works for
+WORK_REST = 120              # …and after its last job: the next one often comes right away
 IDLE = float(os.environ.get("SERVER_LINK_MACHINE_IDLE") or 3600)
 MIN_DISK = float(os.environ.get("SERVER_LINK_MACHINE_DISK") or 25)   # GB free for a new machine
 LOW_DISK = min(5.0, MIN_DISK / 2)
@@ -70,6 +83,20 @@ def total_cores():
 def most():
     """The most cores this computer may give: half of them."""
     return total_cores() // 2
+
+
+def server():
+    """Is this a real server (the server package on the computer itself)? An extra machine on someone's
+    computer counts as a server too, but that computer's person decides what it gives."""
+    return state.kind() == "server" and not os.environ.get("SERVER_LINK_EXTRA") and not os.environ.get("SERVER_LINK_VM")
+
+
+BOXED = ("render",)          # what runs on a server itself. (Compiling needs the same compiler everywhere, and packages.)
+
+
+def native():
+    """May work run on this computer itself, and can it?"""
+    return server() and worker.box_problem() is None
 
 
 def percent(cores):
@@ -99,28 +126,53 @@ def disk_free():
 
 def cannot():
     """Why this computer can't chip in (a sentence), or None."""
-    if problem := worker.missing():
+    if state.kind() == "server" and not server():
+        return "This is an extra machine on another computer: that one chips in itself."
+    if (problem := worker.missing()) and not native():
         return problem
-    if most() < LEAST:
+    if (total_cores() if server() else most()) < LEAST:
         return "This computer has too few cores to share: it needs at least 4."
     if memory()[0] < 6.5:
         return "This computer has too little memory to share: it needs 8 GB."
     return None
 
 
-def cores():
-    """The most cores agents may use here now (0: this computer doesn't chip in)."""
+def role():
+    """(chips in?, percent) as the admins set it for this server."""
+    net = state.network()
+    me = ((net or {}).get("plan", {}).get("members", {}) or {}).get(state.identity()["device"], {})
+    roles = me.get("roles") or {}
+    try:
+        share = max(1, min(100, int(roles.get("compute_share") or 50)))
+    except (TypeError, ValueError):
+        share = 50
+    return bool(roles.get("compute")), share
+
+
+def is_admin(who):
+    return who in state.admins((state.network() or {}).get("plan") or {})
+
+
+def cores(who=None):
+    """The most cores the network may use here now (0: this computer doesn't chip in). An admin's
+    work (WHO) gets all of a server."""
     if state.kind() == "server":  # (nobody at its screen: an admin decides)
-        net = state.network()
-        me = ((net or {}).get("plan", {}).get("members", {}) or {}).get(state.identity()["device"], {})
-        want = most() if (me.get("roles") or {}).get("compute") else 0
-    else:
-        want = state.settings()["compute"] or 0
+        on, share = role()
+        if not on or not server():
+            return 0
+        return total_cores() if who and is_admin(who) else max(min(LEAST, total_cores()), total_cores() * share // 100)
+    want = state.settings()["compute"] or 0
     try:
         want = int(want)
     except (TypeError, ValueError):
         return 0
     return 0 if want < LEAST else min(want, most())
+
+
+def allowance():
+    """What all machines that are on now may use together."""
+    owners = {c.get("owner") for c in all_machines(True).values() if c.get("state") in BUSY}
+    return max([cores(), *(cores(o) for o in owners)])
 
 
 def undecided():
@@ -133,13 +185,13 @@ def decide(n):
     state.save_settings({"compute": 0 if not n else max(LEAST, min(int(n), most()))})
 
 
-def set_for(device, on):
-    """An admin has a server chip in, or not."""
+def set_for(device, on, share=50):
+    """An admin has a server chip in (SHARE percent of it), or not."""
     from . import admin
 
     def fn(plan):
         m = plan["members"][device]
-        m["roles"] = dict(m.get("roles") or {}, compute=bool(on))
+        m["roles"] = dict(m.get("roles") or {}, compute=bool(on), compute_share=int(share))
     admin._change(fn)
 
 
@@ -149,12 +201,13 @@ _lock = threading.RLock()     # every change of a machine.json
 _threads = {}                 # id -> the thread that makes or starts it
 _used = {}                    # id -> when it was last used
 _busy = {}                    # id -> requests in it right now
+_resting = set()              # work machines whose jobs are all done: they go off when there's need for the room
 _hands = {}                   # id -> when a person last clicked or typed in it
 _vms = {}
 
 
 def vm(mid):
-    return _vms.setdefault(mid, worker.Vm(worker.folder(mid)))
+    return _vms.get(mid) or _vms.setdefault(mid, (worker.Box if config(mid).get("native") else worker.Vm)(worker.folder(mid)))
 
 
 def config(mid):
@@ -185,37 +238,69 @@ BUSY = ("making", "on")       # states in which a machine holds its cores and me
 
 def in_use():
     """(cores, GB of memory) the machines that are on hold, over all this computer's networks."""
-    on = [c for c in all_machines(True).values() if c.get("state") in (*BUSY, "stopping")]
+    on = [c for m, c in all_machines(True).items() if c.get("state") in (*BUSY, "stopping") and not rests(m, c)]
     return sum(c.get("cores", LEAST) for c in on), sum(c.get("ram_gb", 4) for c in on)
 
 
-def free():
-    return max(0, cores() - in_use()[0])
+def rests(mid, cfg):
+    return mid in _resting and cfg.get("state") == "on"
 
 
-def full(want=LEAST):
+def make_room(keep=None):
+    """Switches the work machines off that have no work, for one that has. (Not with _lock held.)"""
+    with _lock:
+        going = [m for m, c in all_machines().items() if m != keep and rests(m, c)]
+        for m in going:
+            switch_off(m)
+    end = time.time() + 25
+    while time.time() < end and any(config(m).get("state") == "stopping" for m in going):
+        time.sleep(0.1)
+
+
+def free(who=None):
+    return max(0, cores(who) - in_use()[0])
+
+
+def ram_free(who=None):
+    """GB of memory a new machine could get now: half of it all at most (an admin's on a server: 85%)."""
+    everything, left = memory()
+    left += sum(c.get("ram_gb", 4) for m, c in all_machines().items() if rests(m, c) and not c.get("native"))
+    most_ram = everything * (0.85 if server() and who and is_admin(who) else 0.5)
+    return min(most_ram - in_use()[1], left - 1)
+
+
+def full(want=LEAST, who=None):
     """Why no machine with that many cores can be switched on here now, or None."""
-    n = cores()
+    n = cores(who)
     if not n:
         return "This computer doesn't chip in with compute."
     if problem := cannot():
         return problem
-    if free() < want:
+    if free(who) < want:
         return f"All {n} cores this computer gives are in use. Switch another machine off first."
-    everything, left = memory()
-    if in_use()[1] + ram_each() > everything / 2 or left < ram_each() + 1:
+    if ram_free(who) < ram_each():
         return "This computer's memory is too full for another machine right now."
     if disk_free() < LOW_DISK:
         return "This computer's disk is almost full."
     return None
 
 
+def apps():
+    """What work.py can have done here. (Blender has no official build for ARM computers.)"""
+    vms = worker.missing() is None
+    x86 = machines.HOST == machines.X86
+    return [a for a, ok in (("render", x86 and (vms or native())), ("build", vms)) if ok]
+
+
 def describe():
     """What this computer tells the others (in /net/state)."""
     n = cores()
     if not n:
-        return {"on": False, "can": state.kind() == "server" and cannot() is None}
-    return {"on": True, "cores": n, "free": free(), "full": full() or "", "systems": worker.systems()}
+        return {"on": False, "can": server() and cannot() is None, "shares": True}
+    more = {"share": role()[1], "admin_cores": total_cores(), "native": native(),
+            "gpu": native() and any(not d.startswith("/dev/dri") for d in worker.graphics())} if server() else {}
+    return {"on": True, "cores": n, "free": free(), "full": full() or "", "systems": worker.systems() if worker.missing() is None else [],
+            "work": apps(), "arch": machines.HOST, **more}
 
 
 def may(who, cfg):
@@ -229,7 +314,8 @@ def shown(mid, cfg=None):
     me = state.identity()["device"]
     return {"id": mid, "place": me, "place_name": peers.name_of(me),
             "hands": time.time() - _hands.get(mid, 0) < HANDS, "width": worker.WIDTH, "height": worker.HEIGHT,
-            "system_name": worker.SYSTEMS.get(cfg.get("system"), {}).get("name", "Linux"),
+            "system_name": "Directly on the server" if cfg.get("native") else worker.SYSTEMS.get(cfg.get("system"), {}).get("name", "Linux"),
+            "work": bool(cfg.get("work")), "native": bool(cfg.get("native")),
             "install": worker.SYSTEMS.get(cfg.get("system"), {}).get("install", ""),
             **{k: cfg.get(k) for k in ("name", "system", "cores", "ram_gb", "owner", "state", "note", "made")}}
 
@@ -237,10 +323,13 @@ def shown(mid, cfg=None):
 def new(owner, name="", system="debian", want=0):
     if system not in worker.systems():
         raise WorkerError(f"There's no machine with {system} here. There is: {', '.join(worker.systems())}.")
+    make_room()
     with _lock:
-        n = max(LEAST, min(int(want or 4), cores() or LEAST))
-        n = max(LEAST, min(n, free()))
-        if problem := full(n):
+        if problem := worker.missing():
+            raise WorkerError(problem)
+        n = max(LEAST, min(int(want or 4), cores(owner) or LEAST))
+        n = max(LEAST, min(n, free(owner)))
+        if problem := full(n, owner):
             raise WorkerError(problem)
         if disk_free() < MIN_DISK:
             raise WorkerError(f"This computer has less than {MIN_DISK:.0f} GB of disk free, too little for another machine.")
@@ -252,6 +341,43 @@ def new(owner, name="", system="debian", want=0):
             "state": "making", "note": "Starting…", "made": time.time()})
         _run(mid)
     return mid
+
+
+def work_machine(owner, app):
+    """OWNER's machine here for renders or compiling: made the first time, then used again. It gets
+    everything that's free. Renders on a server run on the computer itself."""
+    box = app in BOXED and native()
+    make_room(next((m for m, c in all_machines().items() if c.get("work") and c.get("owner") == owner and
+                    bool(c.get("native")) == box and c.get("state") in BUSY), None))
+    with _lock:
+        if app not in apps():
+            raise WorkerError("This computer can't do that kind of work." if cores(owner) else full(who=owner))
+        mine = {m: c for m, c in all_machines().items() if c.get("work") and c.get("owner") == owner and bool(c.get("native")) == box}
+        for mid, cfg in mine.items():
+            if cfg.get("state") in BUSY:
+                _resting.discard(mid)
+                return mid
+            if cfg.get("state") == "off":
+                switch_on(mid)
+                return mid
+        if mine:
+            raise WorkerError("The work machine is just being switched off. Try again.")
+        if problem := full(who=owner):
+            raise WorkerError(problem)
+        if disk_free() < MIN_DISK:
+            raise WorkerError(f"This computer has less than {MIN_DISK:.0f} GB of disk free, too little for another machine.")
+        mid = secrets.token_hex(4)
+        os.makedirs(worker.folder(mid))
+        store.save(os.path.join(worker.folder(mid), "machine.json"), {
+            "name": "Renders and compiling" if not box else "Renders", "system": "work", "work": True, "native": box,
+            "cores": free(owner), "ram_gb": work_ram(owner), "owner": owner, "slot": paths.slot(),
+            "state": "making", "note": "Starting…", "made": time.time()})
+        _run(mid)
+    return mid
+
+
+def work_ram(owner):
+    return max(ram_each(), int(ram_free(owner) * 4) / 4)
 
 
 def _run(mid):
@@ -271,16 +397,17 @@ def _make(mid):
         if config(mid).get("state") != "making":
             raise WorkerError("It was switched off.")
     try:
-        worker.limit(cores() or LEAST)
-        if not os.path.exists(m.p("disk.qcow2")):
+        worker.limit(allowance() or LEAST)
+        if not cfg.get("native") and not os.path.exists(m.p("disk.qcow2")):
             worker.ready_system(cfg["system"], cfg["cores"], cfg["ram_gb"], lambda text: (note(text), wanted()))
             worker.new_disk(cfg["system"], m)
         wanted()
         note("Starting…")
         m.start(cfg["cores"], cfg["ram_gb"])
         m.wait_ssh(180)
-        note("Waiting for its desktop…")
-        m.wait_ssh(180, "pgrep -x plasmashell >/dev/null")
+        if not cfg.get("work"):
+            note("Waiting for its desktop…")
+            m.wait_ssh(180, "pgrep -x plasmashell >/dev/null")
         m.ssh("mkdir -p ~/.jobs " + worker.WORK)
         wanted()
         _used[mid] = time.time()
@@ -296,10 +423,12 @@ def switch_on(mid):
         cfg = config(mid)
         if cfg.get("state") in BUSY:
             return
-        n = max(LEAST, min(cfg.get("cores", LEAST), free()))
-        if problem := full(n):
+        _resting.discard(mid)
+        who = cfg.get("owner")
+        n = free(who) if cfg.get("work") else max(LEAST, min(cfg.get("cores", LEAST), free(who)))
+        if problem := full(max(LEAST, n), who):
             raise WorkerError(problem)
-        change(mid, state="making", note="Starting…", cores=n)
+        change(mid, state="making", note="Starting…", cores=n, **({"ram_gb": work_ram(who)} if cfg.get("work") else {}))
         _run(mid)
 
 
@@ -365,11 +494,14 @@ class Keeper:
         if store.load(link_path(), {}) != link:
             store.save(link_path(), link, private=True)
         self.ask_once()
+        from . import work
+        work.sync()
         n = cores()
         on = {m: c for m, c in all_machines().items() if c.get("state") == "on"}
-        if on and n and n != self.applied:
-            worker.limit(n)
-            self.applied = n
+        most_now = allowance()
+        if on and n and most_now != self.applied:
+            worker.limit(most_now)
+            self.applied = most_now
         low = bool(on) and disk_free() < LOW_DISK
         for mid in on:
             if not vm(mid).running():
@@ -378,7 +510,8 @@ class Keeper:
                 switch_off(mid, "This computer doesn't chip in any more.")
             elif low:
                 switch_off(mid, "Switched off: this computer's disk is almost full.")
-            elif not _busy.get(mid) and time.time() - _used.setdefault(mid, time.time()) > IDLE:
+            elif not _busy.get(mid) and time.time() - _used.setdefault(mid, time.time()) > (
+                    min(IDLE, WORK_REST if mid in _resting else WORK_IDLE) if on[mid].get("work") else IDLE):
                 switch_off(mid, "Switched off: nobody used it for a while. Its files are still there.")
 
     def ask_once(self):
@@ -390,7 +523,7 @@ class Keeper:
         if undecided():
             store.save_text(mark, "")
             osdep.notify("Server Link: chip in with compute?",
-                         "AI agents in your network could use a part of this computer. Open Server Link to say yes or no.")
+                         "AI agents, renders and compiling in your network could use a part of this computer. Open Server Link to say yes or no.")
 
     def stop(self):
         if self.local:
@@ -431,6 +564,8 @@ def serve(h, method, path, who):
                                                                  if may(who, c)]))
         if path == "/compute/new" and method == "POST":
             d = h.read_json()
+            if d.get("for"):
+                return _send_json(h, 200, shown(work_machine(who, str(d["for"]))))
             return _send_json(h, 200, shown(new(who, d.get("name"), str(d.get("system") or "debian"), d.get("cores"))))
         parts = path.split("/")[2:]
         mid, what = parts[0], "/".join(parts[1:])
@@ -442,7 +577,13 @@ def serve(h, method, path, who):
             return _send_json(h, 200, shown(mid, cfg))
         if what in ("on", "off", "delete") and method == "POST":
             _drain(h)
+            if what == "on":
+                make_room(mid)
             {"on": switch_on, "off": switch_off, "delete": delete}[what](mid)
+            return _send_json(h, 200, {"ok": True})
+        if what == "rest" and method == "POST":     # (a work machine without work)
+            _drain(h)
+            _resting.add(mid)
             return _send_json(h, 200, {"ok": True})
         if cfg.get("state") != "on":
             _drain(h)
@@ -512,6 +653,21 @@ def _inside(h, method, what, mid):
             with open(f.name, "rb") as r:
                 shutil.copyfileobj(r, h.wfile, 1 << 20)
             return None
+    if what == "blender" and method == "POST":
+        return _send_json(h, 200, blender(mid, str(h.read_json().get("version") or "")))
+    if what == "pipe" and method == "POST":
+        _drain(h)
+        ours, theirs = socket.socketpair()
+        with theirs:
+            p = subprocess.Popen(m.ssh_argv((q.get("command") or ["true"])[0]), stdin=theirs, stdout=theirs, stderr=subprocess.DEVNULL)
+        _upgrade(h)
+        from .ai import _pipe
+        try:
+            _pipe(h.rfile, h.connection, ours)
+        finally:
+            p.kill()
+            p.wait()
+        return None
     if what == "screen" and method == "POST":
         _drain(h)
         out = socket.socket(socket.AF_UNIX)
@@ -526,6 +682,28 @@ def _inside(h, method, what, mid):
         return None
     _drain(h)
     return h.error(404, "Not here.")
+
+
+_blender = {}   # (machine, version) -> {"ready", "note", "program", "error"}
+
+
+def blender(mid, version):
+    with _lock:
+        got = _blender.get((mid, version))
+        if not got or got.get("error"):
+            if got:
+                del _blender[mid, version]
+                raise WorkerError(got["error"])
+            got = _blender[mid, version] = {"ready": False, "note": f"Getting Blender {version}…", "program": ""}
+
+            def run():
+                try:
+                    got["program"] = worker.give_blender(vm(mid), version, lambda text: got.update(note=text))
+                    got.update(ready=True, note="")
+                except Exception as e:  # noqa: BLE001 - told to whoever asks next
+                    got["error"] = str(e)
+            threading.Thread(target=run, daemon=True).start()
+        return {k: got[k] for k in ("ready", "note", "program")}
 
 
 def _wait(d):
@@ -612,7 +790,7 @@ def places():
             if v.get("on") and d in net["plan"]["members"] and time.time() - v.get("t", 0) < FRESH}
     all_[me] = describe()
     return [{"device": d, "name": peers.name_of(d), "here": d == me,
-             **{k: v.get(k) for k in ("cores", "free", "full", "systems")}} for d, v in all_.items() if v.get("on")]
+             **{k: v.get(k) for k in ("cores", "free", "full", "systems", "work", "arch", "share", "admin_cores", "native", "gpu")}} for d, v in all_.items() if v.get("on")]
 
 
 def network_machines():
@@ -651,7 +829,7 @@ def new_somewhere(name="", system="debian", want=0, place=None):
         try:
             if p["device"] == me:
                 return shown(new(me, name, system, want))
-            return dict(peers.call(p["device"], "POST", "/compute/new", {"name": name, "system": system, "cores": want}),
+            return dict(peers.call(p["device"], "POST", "/compute/new", {"name": name, "system": system, "cores": want}, timeout=45),
                         place=p["device"], place_name=p["name"])
         except (peers.PeerError, WorkerError) as e:
             why = e
@@ -713,6 +891,9 @@ class LocalHandler(http.server.BaseHTTPRequestHandler):
                 d = self.read_json()
                 return _send_json(self, 200, new_somewhere(d.get("name"), str(d.get("system") or "debian"),
                                                            d.get("cores"), d.get("place")))
+            if path == "/work" or path.startswith("/work/"):
+                from . import work
+                return work.serve(self, method, path)
             if path.startswith("/on/"):
                 device, _, rest = path[4:].partition("/")
                 if not (rest == "compute" or rest.startswith("compute/")):
@@ -824,8 +1005,16 @@ class Client:
 
     def screen(self, place, mid):
         """The live screen as a raw stream (VNC)."""
+        return self.stream(f"/on/{place}/compute/{mid}/screen", "Its screen can't be shown right now.")
+
+    def pipe(self, place, mid, command):
+        """A command in a machine, as a raw stream to its input and from its output."""
+        return self.stream(f"/on/{place}/compute/{mid}/pipe?" + urllib.parse.urlencode({"command": command}),
+                           "That command couldn't be started.")
+
+    def stream(self, path, problem):
         s = socket.create_connection(self.host.rsplit(":", 1), timeout=30)
-        s.sendall(f"POST /on/{place}/compute/{mid}/screen HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {self.token}\r\n"
+        s.sendall(f"POST {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {self.token}\r\n"
                   "Upgrade: server-link-screen\r\nConnection: Upgrade\r\nContent-Length: 0\r\n\r\n".encode())
         head = b""
         while not head.endswith(b"\r\n\r\n"):
@@ -835,7 +1024,7 @@ class Client:
             head += c
         if b" 101 " not in head.split(b"\r\n", 1)[0]:
             s.close()
-            raise WorkerError("Its screen can't be shown right now.")
+            raise WorkerError(problem)
         s.settimeout(None)
         return s
 

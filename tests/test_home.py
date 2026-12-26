@@ -41,7 +41,7 @@ class HomeTest(unittest.TestCase):
         self.assertIsInstance(page, app.NetworkPage)
         self.assertIs(page.tabs.currentWidget(), page.home)
         self.assertEqual([page.tabs.tabText(i) for i in range(page.tabs.count())],
-                         ["Network", "Messenger", "NAS", "Settings"])
+                         ["Network", "Messenger", "Heavy work", "NAS", "Settings"])
         self.assertFalse(page.findChildren(QTabWidget)[1:])  # (no tabs inside the tabs any more)
         home = page.home
         home.refresh(force=True)

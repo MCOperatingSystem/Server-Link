@@ -2,10 +2,11 @@
 """Server Link's window.
 
 Not in a network: make one (you're its admin) or join one found on this local network
-with its code. In a network, four tabs:
+with its code. In a network, five tabs:
   Network    (opens first) what this computer is, one click each (NAS, connected AI), and
              the machines in the network
   Messenger  MCOS Messenger's chats
+  Heavy work renders and compiling over all computers that chip in
   NAS        the shared folder (every computer can take part; each person decides)
   Settings   this computer and the network"""
 
@@ -393,6 +394,9 @@ class NetworkPage(QWidget):
         from .pages import NasPage, SettingsPage
         self.messenger = Messenger()
         self.tabs.addTab(self.messenger, "Messenger")
+        from .work import WorkPage
+        self.work = WorkPage(self)
+        self.tabs.addTab(self.work, "Heavy work")
         self.nas = NasPage(self)
         self.tabs.addTab(self.nas, "NAS")
         self.settings_page = SettingsPage(self)
@@ -442,6 +446,8 @@ class NetworkPage(QWidget):
             self.home.refresh()
         if self.tabs.currentWidget() is self.nas:
             self.nas.refresh()
+        if self.tabs.currentWidget() is self.work:
+            self.work.refresh()
         if self.tabs.currentWidget() is self.settings_page:
             self.settings_page.refresh()
         self.slow += 1

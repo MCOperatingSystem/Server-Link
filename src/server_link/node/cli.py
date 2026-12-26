@@ -49,6 +49,47 @@ def _read_setup(path):
     return setup.clean(json.loads(text))
 
 
+def _work(cmd, rest):
+    """render FILE.blend [frame=N | animation [first=N last=N]] | build FOLDER [COMMAND] [packages=…] |
+    jobs [stop|again|delete ID]"""
+    import time
+
+    from . import compute
+    c = compute.Client()
+    if cmd == "jobs":
+        if len(rest) == 2 and rest[0] in ("stop", "again", "delete"):
+            c.call("POST", f"/work/{rest[1]}/{rest[0]}", {})
+            return 0
+        for j in c.call("GET", "/work")["jobs"]:
+            print(f"{j['id']}  {j['name']}: {j['state']} {round((j['progress'] or 0) * 100)}%  {j['error'] or j['note'] or j['result'] or ''}")
+        return 0
+    if not rest:
+        print("Which file?", file=sys.stderr)
+        return 1
+    job = {"path": os.path.abspath(rest[0])}
+    words = [w for w in rest[1:] if "=" not in w or cmd == "build" and not w.startswith("packages=")]
+    job.update(w.split("=", 1) for w in rest[1:] if w not in words)
+    if cmd == "render":
+        job["what"] = "animation" if "animation" in words else "picture"
+    elif words:
+        job["command"] = " ".join(words)
+    j, said = c.call("POST", "/work", job), None
+    while j["state"] in ("waiting", "working"):
+        time.sleep(1)
+        j = next((x for x in c.call("GET", "/work")["jobs"] if x["id"] == j["id"]), None)
+        if not j:
+            return 1
+        line = f"{round((j['progress'] or 0) * 100):3d}%  " + (j["note"] or "") + "  ".join(
+            f"[{h['name']}: {h['note']}" + (f", {h['count']} done" if h["count"] else "") + "]" for h in j["helpers"])
+        if line != said:
+            print(line, flush=True)
+            said = line
+    for w in j["warnings"] or []:
+        print("Note: " + w)
+    print(j["result"] if j["state"] == "done" else j["error"] or j["state"])
+    return 0 if j["state"] == "done" else 1
+
+
 def _vm(rest):
     from ..vm import machines
     sub, rest = (rest[0], rest[1:]) if rest else ("list", [])
@@ -296,9 +337,11 @@ def main(args):
                     return 1
                 compute.decide(int(rest[0]) if rest[0].isdigit() else 0)
             n = compute.cores()
-            print(f"AI agents may use {n} of {compute.total_cores()} cores here." if n else
+            print(f"The network may use {n} of {compute.total_cores()} cores here." if n else
                   "This computer doesn't chip in with compute.")
             return 0
+        if cmd in ("render", "build", "jobs"):
+            return _work(cmd, rest)
         if cmd == "machines":
             from . import compute
             for m in compute.Client().call("GET", "/machines")["machines"]:

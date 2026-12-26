@@ -11,7 +11,7 @@ license=(GPL-3.0-or-later)
 package_server-link() {
     pkgdesc="Connect the computers at home: text, files, live video and live audio channels, end-to-end encrypted"
     depends=(python python-pyqt6 python-zeroconf python-cryptography python-qrcode ffmpeg systemd polkit qemu-desktop espeak-ng
-             passt iproute2 openssh libisoburn)
+             passt iproute2 openssh libisoburn zstd curl)
     optdepends=('qemu-system-aarch64: ARM virtual machines (needed for VMs on ARM computers)'
                 'edk2-aarch64: ARM virtual machines (needed for VMs on ARM computers)'
                 'libpulse: microphones, speakers and app sound'
@@ -31,7 +31,7 @@ package_server-link() {
 
 package_server-link-server() {
     pkgdesc="Makes this machine a Server Link server: the network's admin decides its setup"
-    depends=("server-link=$pkgver")
+    depends=("server-link=$pkgver" bubblewrap util-linux libx11 libxi libxxf86vm libxfixes libxrender libxkbcommon libsm libice libglvnd)
     local src=${SERVER_LINK_SRC:-$startdir/../..}
     "$src/packaging/install.sh" "$pkgdir" "$pkgver" server
 }

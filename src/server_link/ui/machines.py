@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Chip in with compute (the question, and its card on the Network tab) and the list of the machines
-AI agents work in: open one to watch it live or take over, move files, switch it off."""
+that run in it, AI agents' and work.py's: open one to watch it live or take over, move files, switch it off."""
 
 import os
 import subprocess
@@ -57,11 +57,11 @@ class AskDialog(QDialog):
         self.setMinimumWidth(460)
         lay = QVBoxLayout(self)
         lay.addWidget(label("Chip in with compute?", "title"))
-        lay.addWidget(label("AI agents in your network can then use a part of this computer to build and test things, in "
-                            "virtual machines that can't touch your files. Your own programs always go first."))
+        lay.addWidget(label("Renders, compiling and AI agents in your network can then use a part of this computer, in virtual "
+                            "machines that can't touch your files. Your own programs always go first."))
         self.cores = Cores()
         lay.addWidget(self.cores)
-        lay.addWidget(label(f"Memory: at most half, {compute.ram_each():.0f} GB for each machine. You can change this "
+        lay.addWidget(label("Memory: at most half. You can change this "
                             "at any time in the Network tab.", "muted"))
         row = QHBoxLayout()
         row.addStretch()
@@ -89,7 +89,7 @@ STATES = {"on": "<span style='color:#3fb950'>●</span> on", "off": "<span style
 
 
 class Machines(QWidget):
-    """The machines agents work in, wherever in the network they run."""
+    """The machines the network works in, wherever they run."""
 
     def __init__(self, page):
         super().__init__()
@@ -98,7 +98,7 @@ class Machines(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
-        top.addWidget(label("<b style='font-size:12pt'>Agents' machines</b>"), 1)
+        top.addWidget(label("<b style='font-size:12pt'>Machines in the network</b>"), 1)
         self.new_button = QPushButton("New machine")
         self.new_button.setToolTip("Agents make their own. This makes one for yourself to try.")
         menu = QMenu(self.new_button)
@@ -150,13 +150,15 @@ class Machines(QWidget):
                           f"{html(m['place_name'])} · {m['cores']} cores" + (f" · made from {html(by)}" if by else "") +
                           f" · {STATES.get(m['state'], '')}</span>" + (f"<br>{note}" if note else "")), 1)
         on = m["state"] == "on"
-        if on:
+        if on and m.get("work"):
+            pass  # (it has no desktop to see)
+        elif on:
             b = QPushButton("Open")
             b.setObjectName("big")
             b.setToolTip("See what's going on in it, live. Click or type in it to take over.")
             b.clicked.connect(lambda: open_window(m))
             h.addWidget(b)
-        elif m["state"] == "off":
+        elif m["state"] == "off" and not m.get("work"):
             b = QPushButton("Switch on")
             b.clicked.connect(lambda: self.do(m, "on"))
             h.addWidget(b)
@@ -164,7 +166,7 @@ class Machines(QWidget):
         more.setText("⋯")
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(more)
-        if on:
+        if on and not m.get("work"):
             menu.addAction("Put files in…", lambda: self.put(m))
             menu.addAction("Get its work folder", lambda: self.get(m, "~/work"))
             menu.addAction("Get another file or folder…", lambda: self.get(m))
