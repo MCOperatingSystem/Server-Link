@@ -29,6 +29,7 @@ Requires:       iproute
 Requires:       openssh-clients
 Requires:       xorriso
 Requires:       zstd
+Requires:       /usr/bin/curl
 Recommends:     libnotify
 Recommends:     wl-clipboard
 Recommends:     pulseaudio-utils

@@ -11,7 +11,7 @@ license=(GPL-3.0-or-later)
 package_server-link() {
     pkgdesc="Connect the computers at home: text, files, live video and live audio channels, end-to-end encrypted"
     depends=(python python-pyqt6 python-zeroconf python-cryptography python-qrcode ffmpeg systemd polkit qemu-desktop espeak-ng
-             passt iproute2 openssh libisoburn zstd)
+             passt iproute2 openssh libisoburn zstd curl)
     optdepends=('qemu-system-aarch64: ARM virtual machines (needed for VMs on ARM computers)'
                 'edk2-aarch64: ARM virtual machines (needed for VMs on ARM computers)'
                 'libpulse: microphones, speakers and app sound'

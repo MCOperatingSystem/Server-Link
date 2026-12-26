@@ -870,10 +870,18 @@ BLENDER = os.environ.get("SERVER_LINK_BLENDER_URL") or "https://download.blender
 _blender_lock = threading.Lock()
 
 
+def _curl(*args):
+    """curl's output. (blender.org turns Python's own downloads away, not curl's.)"""
+    if not shutil.which("curl"):
+        raise OSError("the program curl is missing here")
+    r = subprocess.run(["curl", "-fsSL", "--retry", "3", "--connect-timeout", "30", *args], stdin=subprocess.DEVNULL, capture_output=True)
+    if r.returncode:
+        raise OSError(r.stderr.decode(errors="replace").strip()[-200:] or f"curl ended with {r.returncode}")
+    return r.stdout.decode("utf-8", "replace")
+
+
 def _read(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "server-link"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return r.read().decode("utf-8", "replace")
+    return _curl(url)
 
 
 def newest_series():
@@ -911,17 +919,20 @@ def blender(version, progress=lambda text: None):
         shutil.rmtree(tmp, ignore_errors=True)
         try:
             sums = _read(f"{base}blender-{version}.sha256")
-            h = hashlib.sha256()
-            with tempfile.TemporaryFile(dir=programs()) as f:
-                req = urllib.request.Request(f"{base}{name}.tar.xz", headers={"User-Agent": "server-link"})
-                with urllib.request.urlopen(req, timeout=60) as r:
-                    total, done = int(r.headers.get("Content-Length") or 0), 0
-                    while block := r.read(1 << 20):
-                        f.write(block)
-                        h.update(block)
-                        done += len(block)
-                        if total:
-                            progress(f"Downloading Blender {version}: {done * 100 // total}%")
+            url = f"{base}{name}.tar.xz"
+            sizes = re.findall(r"(?im)^content-length:\s*(\d+)", _curl("-I", url))
+            with tempfile.NamedTemporaryFile(dir=programs(), prefix=".download-") as f:
+                over = threading.Event()
+
+                def watch():
+                    while sizes and int(sizes[-1]) and not over.wait(1):
+                        progress(f"Downloading Blender {version}: {os.stat(f.name).st_size * 100 // int(sizes[-1])}%")
+                threading.Thread(target=watch, daemon=True).start()
+                try:
+                    _curl("-o", f.name, url)
+                finally:
+                    over.set()
+                h = hashlib.file_digest(f, "sha256")
                 if not any(line.split() == [h.hexdigest(), f"{name}.tar.xz"] for line in sums.splitlines()):
                     raise WorkerError("The download of Blender was damaged. Try again.")
                 f.seek(0)
