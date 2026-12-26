@@ -42,6 +42,7 @@ class Node:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.reloading = threading.RLock()
         self.port = None
         self.context = None
         self.stamps = None
@@ -50,6 +51,16 @@ class Node:
         self.reload()
 
     def reload(self):
+        with self.reloading:  # (two at once would write and read the same certificate files)
+            return self._reload()
+
+    def reload_if_changed(self):
+        with self.reloading:
+            if state.stamps() != self.stamps:
+                self._reload()
+
+    def _reload(self):
+        stamps = state.stamps()  # (first: a change during the rest is noticed next time)
         ident = state.identity()
         net = state.network()
         cert = net["cert"] if net else ident["cert"]
@@ -59,7 +70,7 @@ class Node:
             context = crypto.server_context(os.path.join(state.tls_folder(), "alone"), cert, ident["key"])
         # (the fingerprint of the certificate this context shows: joining proofs cover it)
         self.context = (context, crypto.fingerprint_der(ssl.PEM_cert_to_DER_cert(cert)))
-        self.stamps = state.stamps()
+        self.stamps = stamps
         return net
 
     def props(self):
@@ -421,8 +432,7 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
     def finish_request(self, request, client_address):
         try:
-            if state.stamps() != self.node.stamps:
-                self.node.reload()  # (a network made or joined a moment ago)
+            self.node.reload_if_changed()  # (a network made or joined a moment ago)
             context, fp = self.node.context
             wrapped = context.wrap_socket(request, server_side=True)
             wrapped.shown_fingerprint = fp
