@@ -65,6 +65,7 @@ GB = 1024 ** 3
 LEAST = 2                    # cores
 FRESH = 60                   # seconds what another computer said counts
 WORK_IDLE = 900              # seconds without a word from whoever a work machine works for
+WORK_REST = 120              # …and after its last job: the next one often comes right away
 IDLE = float(os.environ.get("SERVER_LINK_MACHINE_IDLE") or 3600)
 MIN_DISK = float(os.environ.get("SERVER_LINK_MACHINE_DISK") or 25)   # GB free for a new machine
 LOW_DISK = min(5.0, MIN_DISK / 2)
@@ -199,6 +200,7 @@ _lock = threading.RLock()     # every change of a machine.json
 _threads = {}                 # id -> the thread that makes or starts it
 _used = {}                    # id -> when it was last used
 _busy = {}                    # id -> requests in it right now
+_resting = set()             # work machines whose jobs are all done
 _hands = {}                   # id -> when a person last clicked or typed in it
 _vms = {}
 
@@ -333,6 +335,7 @@ def work_machine(owner, app):
         mine = {m: c for m, c in all_machines().items() if c.get("work") and c.get("owner") == owner and bool(c.get("native")) == box}
         for mid, cfg in mine.items():
             if cfg.get("state") in BUSY:
+                _resting.discard(mid)
                 return mid
             if cfg.get("state") == "off":
                 switch_on(mid)
@@ -400,6 +403,7 @@ def switch_on(mid):
         cfg = config(mid)
         if cfg.get("state") in BUSY:
             return
+        _resting.discard(mid)
         who = cfg.get("owner")
         n = free(who) if cfg.get("work") else max(LEAST, min(cfg.get("cores", LEAST), free(who)))
         if problem := full(max(LEAST, n), who):
@@ -487,7 +491,7 @@ class Keeper:
             elif low:
                 switch_off(mid, "Switched off: this computer's disk is almost full.")
             elif not _busy.get(mid) and time.time() - _used.setdefault(mid, time.time()) > (
-                    min(IDLE, WORK_IDLE) if on[mid].get("work") else IDLE):
+                    min(IDLE, WORK_REST if mid in _resting else WORK_IDLE) if on[mid].get("work") else IDLE):
                 switch_off(mid, "Switched off: nobody used it for a while. Its files are still there.")
 
     def ask_once(self):
@@ -554,6 +558,10 @@ def serve(h, method, path, who):
         if what in ("on", "off", "delete") and method == "POST":
             _drain(h)
             {"on": switch_on, "off": switch_off, "delete": delete}[what](mid)
+            return _send_json(h, 200, {"ok": True})
+        if what == "rest" and method == "POST":     # (a work machine without work)
+            _drain(h)
+            _resting.add(mid)
             return _send_json(h, 200, {"ok": True})
         if cfg.get("state") != "on":
             _drain(h)

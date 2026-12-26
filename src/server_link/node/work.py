@@ -439,7 +439,7 @@ class Hand(threading.Thread):
             pass
         if off:
             try:
-                self.c.call("POST", self.on("/off"), {}, timeout=30)
+                self.c.call("POST", self.on("/rest"), {}, timeout=30)
             except WorkerError:
                 pass
 
@@ -459,7 +459,7 @@ class Job:
         self.share = None
         self.lock = threading.RLock()
         self.began = None
-        self.last = False         # (no other job waits: the machines can go off after this one)
+        self.last = False         # (no other job waits: the machines can go off soon after this one)
 
     # -------------------------------------------------------------- what's kept
     def save(self, **new):
