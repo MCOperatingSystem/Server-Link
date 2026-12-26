@@ -650,9 +650,19 @@ def ready_system(system, cores, ram_gb, progress=lambda text: None):
             vm.start(cores, ram_gb, seed=vm.p("seed.iso"))
             vm.wait_ssh(300, "cloud-init status --wait >/dev/null 2>&1; true")
             t0 = time.time()
-            jid = vm.job_start("set -e\n" + s["setup"] + KDE_SETUP)
+            # (what it says goes to console.log too, for when the machine itself can't tell any more)
+            jid = vm.job_start("exec > >(tee >(sudo tee /dev/console >/dev/null)) 2>&1\nset -e\n" + s["setup"] + KDE_SETUP)
+            heard = time.time()
             while True:
-                j = vm.job(jid, wait=5)
+                try:
+                    j = vm.job(jid, wait=5)
+                    heard = time.time()
+                except (WorkerError, ValueError):
+                    # (an upgrade replaces bash and SSH too: nothing answers for a moment)
+                    if not vm.running() or time.time() - heard > 300:
+                        raise
+                    time.sleep(3)
+                    continue
                 if not j["running"]:
                     break
                 progress(f"Installing KDE in {s['name']} (only the first time, about 10 minutes): "
