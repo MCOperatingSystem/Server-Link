@@ -24,6 +24,12 @@ A few clicks for everything, no wiring:
   that ends up with anything else is closed, on computers and phones), and an admin signs every change to the
   network (a machine checks that the creator made that admin). The code itself never crosses the network.
 - Video goes at up to **4K**, on the graphics card's encoder where there is one.
+- **Chip in with compute**: every computer is asked once whether AI agents in the network may use a
+  part of it, from 2 cores up to half of them. MCOS AI then makes virtual machines there (Debian with
+  KDE), works in them with commands, mouse and keyboard, and copies files in and out. Every machine is
+  in the list on the Network tab: open it to watch live, click or type in it to take over. At most half
+  the memory is used, and machines nobody uses for an hour are switched off. Linux computers with
+  virtualization (KVM) only. How it works: `src/server_link/node/compute.py`.
 - **Virtual machines** from any ISO, on computers and servers alike. Each VM is its own
   machine in the network, with its own channels and its own inside setup, where its
   screen, sound, microphone and mouse & keyboard are nodes. "Open its window" is like

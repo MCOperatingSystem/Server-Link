@@ -23,6 +23,11 @@ Requires:       (edk2-aarch64 if glibc(aarch-64))
 Requires:       qemu-img
 Requires:       qemu-audio-pa
 Requires:       espeak-ng
+# (machines for AI agents)
+Requires:       passt
+Requires:       iproute
+Requires:       openssh-clients
+Requires:       xorriso
 Recommends:     libnotify
 Recommends:     wl-clipboard
 Recommends:     pulseaudio-utils

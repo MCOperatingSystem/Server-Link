@@ -6,6 +6,7 @@ keyboard to it. Only what QEMU speaks: no password, raw pixels, desktop size cha
 import socket
 import struct
 import threading
+import zlib
 
 
 class RFBError(Exception):
@@ -25,10 +26,12 @@ def _read(sock, n):
 class Screen:
     """Connects to QEMU's VNC; frame() gives the newest full picture as BGRX bytes."""
 
-    RAW, DESKTOP_SIZE = 0, -223
+    RAW, ZLIB, DESKTOP_SIZE = 0, 6, -223
 
-    def __init__(self, host, port, timeout=10):
-        self.sock = socket.create_connection((host, port), timeout=timeout)
+    def __init__(self, host=None, port=None, timeout=10, sock=None, small=False):
+        """sock: a connection that leads to a screen already. small: packed pictures (over the network)."""
+        self.sock = sock or socket.create_connection((host, port), timeout=timeout)
+        self.unpack = zlib.decompressobj()
         self.lock = threading.Lock()
         version = _read(self.sock, 12)
         if not version.startswith(b"RFB "):
@@ -50,7 +53,8 @@ class Screen:
         self.resize(w, h)
         # 32 bits per pixel, little endian, B G R X in memory
         self.sock.sendall(struct.pack(">BxxxBBBBHHHBBBxxx", 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0))
-        self.sock.sendall(struct.pack(">BxHii", 2, 2, self.RAW, self.DESKTOP_SIZE))
+        kinds = [self.ZLIB] * small + [self.RAW, self.DESKTOP_SIZE]
+        self.sock.sendall(struct.pack(f">BxH{len(kinds)}i", 2, len(kinds), *kinds))
         self.ask(full=True)
 
     def resize(self, w, h):
@@ -74,9 +78,14 @@ class Screen:
                         self.resize(w, h)
                     resized = True
                     continue
-                if enc != self.RAW:
+                if enc == self.ZLIB:
+                    data = self.unpack.decompress(_read(self.sock, struct.unpack(">I", _read(self.sock, 4))[0]))
+                    if len(data) != w * h * 4:
+                        raise RFBError("A garbled picture.")
+                elif enc == self.RAW:
+                    data = _read(self.sock, w * h * 4)
+                else:
                     raise RFBError(f"Unexpected picture kind {enc}.")
-                data = _read(self.sock, w * h * 4)
                 with self.lock:
                     row = w * 4
                     for r in range(h):

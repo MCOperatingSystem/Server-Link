@@ -29,7 +29,8 @@ import threading
 from .. import crypto, paths, protocol, store
 from . import setup as setups
 
-DEFAULT_SETTINGS = {"auto_accept": True, "messenger": True, "nas": False, "nas_folder": "", "nas_limit_gb": 0, "ai": False}
+DEFAULT_SETTINGS = {"auto_accept": True, "messenger": True, "nas": False, "nas_folder": "", "nas_limit_gb": 0, "ai": False,
+                    "compute": None}  # (compute: None = not asked yet, 0 = no, else the most cores others may use)
 
 
 def _p(name):
