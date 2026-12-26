@@ -166,7 +166,7 @@ try:
     os.makedirs(project)
     os.makedirs(other)
     with open(os.path.join(TMP, "scene.py"), "w") as f:
-        f.write(SCENE.replace("MORE", "1" if mode == "boxes" else "10"))  # (long enough for a machine to start)
+        f.write(SCENE.replace("MORE", {"boxes": "1", "machines": "10", "server": "40"}[mode]))  # (long enough for a machine to start)
     r = subprocess.run([f"{given}/blender", "-b", "--factory-startup", "-P", os.path.join(TMP, "scene.py"), "--", project, other],
                        capture_output=True, text=True)
     assert os.path.exists(f"{project}/falling.blend"), r.stdout + r.stderr
@@ -194,8 +194,11 @@ try:
     def shared(j, least=1):
         assert len(j["helpers"]) == 2 and all(h["count"] >= least for h in j["helpers"]), j["helpers"]
 
-    if mode != "boxes":   # the first job is done by whoever is ready; machines still being made go on for the next one
-        job(path=f"{project}/picture.blend", what="picture")
+    # the first jobs are done by whoever is ready; machines still being made or getting Blender go on for the next one
+    for _ in range(4 if mode != "boxes" else 0):
+        j = job(path=f"{project}/picture.blend", what="picture")
+        if len(j["helpers"]) == 2 and all(h["count"] for h in j["helpers"]):
+            break
         end = time.time() + 1500
         while any(m["state"] == "making" for m in c.call("GET", "/machines")["machines"]):
             assert time.time() < end
