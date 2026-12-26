@@ -9,6 +9,7 @@ through the local port, removing a machine."""
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -20,6 +21,10 @@ import unittest
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 SRC = os.path.join(ROOT, "src")
 TMP = tempfile.mkdtemp(prefix="server-link-net-")
+RUNNING = []  # the machines whose service runs now
+# the service, but SIGUSR1 makes it say where each of its threads is
+STACKS = ("import faulthandler, runpy, signal, sys; faulthandler.register(signal.SIGUSR1); del sys.argv[0]; "
+          "runpy.run_path(sys.argv[0], run_name='__main__')")
 sys.path.insert(0, SRC)
 
 
@@ -51,8 +56,19 @@ class Machine:
         self.start()
 
     def start(self):
-        self.proc = subprocess.Popen([*self.prefix, sys.executable, os.path.join(self.src, "server-link"), "--daemon"], env=self.env,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        main = os.path.join(self.src, "server-link")
+        argv = [main, "--daemon"] if os.name == "nt" else ["-c", STACKS, main, "--daemon"]
+        with open(os.path.join(self.home, "daemon.log"), "ab") as log:
+            self.proc = subprocess.Popen([*self.prefix, sys.executable, *argv], env=self.env, stdout=log, stderr=log)
+        RUNNING.append(self)
+
+    def tell(self):
+        """What its service said and is doing, for a test that failed."""
+        if os.name != "nt" and self.proc.poll() is None and not self.prefix:
+            self.proc.send_signal(signal.SIGUSR1)
+            time.sleep(0.5)
+        with open(os.path.join(self.home, "daemon.log"), errors="replace") as f:
+            print(f"--- {self.name} (ended: {self.proc.poll()})\n{f.read()[-6000:]}", file=sys.stderr)
 
     def ready(self):
         """Wait until it answers others: starting takes a few seconds on a slow computer."""
@@ -109,6 +125,8 @@ class Machine:
     def stop(self):
         self.proc.terminate()
         self.proc.wait(10)
+        if self in RUNNING:
+            RUNNING.remove(self)
 
 
 def wait(check, timeout=20):
@@ -120,6 +138,8 @@ def wait(check, timeout=20):
         except (AssertionError, KeyError, OSError, ValueError, TypeError):
             pass
         time.sleep(0.3)
+    for m in list(RUNNING):
+        m.tell()
     raise AssertionError("waited too long")
 
 

@@ -39,6 +39,7 @@ import os
 import secrets
 import shutil
 import socket
+import socketserver
 import subprocess
 import tempfile
 import threading
@@ -665,6 +666,10 @@ def link_path():
 
 class LocalServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
+
+    def server_bind(self):  # (without asking for this computer's full name: slow on a Mac, see daemon.Server)
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "", self.server_address[1]
 
     def handle_error(self, request, client_address):
         pass
