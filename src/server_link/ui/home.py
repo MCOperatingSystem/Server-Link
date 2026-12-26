@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QInputDialog, QMenu, 
                              QToolButton, QVBoxLayout, QWidget)
 
 from .. import protocol
-from ..node import admin, ai, compute, messenger, nas, state
+from ..node import admin, ai, compute, messenger, nas, state, ways
 
 EMOJI = {"pc": "🖥", "server": "🗄", "phone": "📱"}
 
@@ -71,6 +71,7 @@ class HomePage(QWidget):
         from .app import label, scroll_page
         self.page = page
         self.key = None
+        self.cables = {}  # machine -> what its files go over, when that's more than one network
         outer_lay = QVBoxLayout(self)
         outer_lay.setContentsMargins(0, 0, 0, 0)
         outer, lay = scroll_page()
@@ -175,8 +176,9 @@ class HomePage(QWidget):
         here_ai, here_nas = ai.here_on(), nas.here_on()
         net_nas = nas.on_for_network(plan)
         uses = None if here_ai else ai.best()
+        cables = self.cables = {d: t for d in members if d != me and (info.get(d) or {}).get("online") and (t := ways.text(d))}
         key = (repr(sorted(members.items())), repr(sorted((d, _brief(v)) for d, v in info.items())),
-               here_ai, here_nas, net_nas, uses, ai.problem(), is_admin, messenger.on_for_network(plan), gives, cannot)
+               here_ai, here_nas, net_nas, uses, ai.problem(), is_admin, messenger.on_for_network(plan), gives, cannot, repr(sorted(cables.items())))
         if key == self.key and not force:
             return
         self.key = key
@@ -240,7 +242,9 @@ class HomePage(QWidget):
             name = _html(m.get("name")) + (" (this computer)" if did == me else "")
             h.addWidget(label(f"<b>{name}</b><br><span style='color:#888'>"
                               f"{protocol.KINDS.get(m.get('kind'), 'Machine')} · {dot}"
-                              + (" · " + " · ".join(tags) if tags else "") + "</span>"), 1)
+                              + (" · " + " · ".join(tags) if tags else "")
+                              + (f"<br>⚡ Files go over {_html(self.cables[did])}" + (" at the same time" if "+" in self.cables[did] else "")
+                                 if did in self.cables else "") + "</span>"), 1)
             acts = self.actions(did, m, plan, me, is_admin, i)
             if acts:
                 b = QToolButton()

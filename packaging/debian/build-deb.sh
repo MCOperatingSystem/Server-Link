@@ -28,7 +28,7 @@ Description: Connect the computers at home
  decides what the channels are plugged into: a chat, a folder, the camera,
  the microphone, the speakers, effects. End-to-end encrypted.
 CONTROL
-        printf '#!/bin/sh\nset -e\n/usr/lib/server-link/open-firewall || true\n' > "$root/DEBIAN/postinst"
+        printf '#!/bin/sh\nset -e\n/usr/lib/server-link/open-firewall || true\nnmcli connection reload >/dev/null 2>&1 || true\n' > "$root/DEBIAN/postinst"
         chmod 755 "$root/DEBIAN/postinst"
     else
         pkg=server-link-server

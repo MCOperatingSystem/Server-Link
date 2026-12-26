@@ -51,6 +51,8 @@ class Screenshots {
     /** A home network: this phone made it; two computers, a server and another phone. */
     private fun demo() {
         val app = App.app
+        @Suppress("DEPRECATION")
+        app.sendStickyBroadcast(android.content.Intent("android.hardware.usb.action.USB_STATE").putExtra("connected", true))
         val node = app.node
         node.name = "Anna's phone"
         node.create("Home")

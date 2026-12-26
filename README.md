@@ -41,6 +41,18 @@ A few clicks for everything, no wiring:
 
 - **Tabs**: **Network** (opens first: what this computer is, one click each, and the machines
   in the network), **Messenger**, **NAS** and **Settings**.
+- **USB cable and Wi-Fi at the same time**: files (Messenger, the NAS, agents' machines) go over every
+  connection two machines have at once, and the speeds add up. Pull the cable out or plug it in in the
+  middle of a file and it carries on. It also goes through a machine in the middle: PC, cable, laptop,
+  cable, phone, while the phone and the laptop take parts over their Wi-Fi. (The laptop can't read what
+  it passes on.) How it works: `src/server_link/node/bond.py` and `ways.py`. Which cable:
+  - *Two computers*: a **USB4 or Thunderbolt** cable when both have such a port, or a **USB link cable**
+    ("USB 3.0 data transfer / bridge cable", with a small box in the middle; on Linux one with a Prolific
+    PL-27A1 or PL-25A1 chip) for ordinary USB ports. An ordinary USB cable can't connect two computers.
+    Both set themselves up where NetworkManager runs.
+  - *Computer and phone*: the phone's normal USB data cable, with **USB tethering** on (Server Link on the
+    phone offers it when it's on a cable). Leave Wi-Fi on. The computer may then use the phone for
+    the internet too, which is the phone's Wi-Fi while that's on, and its mobile data otherwise.
 - **Several networks**: a computer or phone can be in more than one network ("Join or make
   another network" in the ☰ menu; a picker at the top switches). Each network has its own
   service, identity, channels and inside setup. In Settings, sliders share the computer

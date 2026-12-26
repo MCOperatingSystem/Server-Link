@@ -177,7 +177,7 @@ def download(rel, dest, progress=None):
         if d is None:
             shutil.copyfile(local_path(rel), dest)
             return dest
-        conn, r = peers.open_request(d, "GET", "/nas/file?" + urllib.parse.urlencode({"path": clean(rel)}), timeout=30)
+        conn, r = peers.open_request(d, "GET", "/nas/file?" + urllib.parse.urlencode({"path": clean(rel)}), timeout=30, bulk=True)
         try:
             if r.status >= 400:
                 raise peers.PeerError(peers._error_text(r.read(), "The NAS said no."))
@@ -206,7 +206,7 @@ def upload(src, rel):
                 write_local(rel, f, size)
                 return True
             conn, r = peers.open_request(d, "PUT", "/nas/file?" + urllib.parse.urlencode({"path": clean(rel)}),
-                                         body=f, headers={"Content-Length": str(size)}, timeout=60)
+                                         body=f, headers={"Content-Length": str(size)}, timeout=60, bulk=True)
             try:
                 raw = r.read()
                 if r.status >= 400:

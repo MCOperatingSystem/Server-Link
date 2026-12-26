@@ -14,6 +14,8 @@ sides show a certificate the network's admin signed):
   POST /net/leave                    a member leaves (admin only)
   POST /chan/ID                      a stream into a channel (Upgrade: server-link-channel)
   /compute, /compute/ID/…            machines for AI agents on this computer (see compute.py)
+  POST /bond/SID                     one more connection for a stream over several (see bond.py)
+  POST /relay/DEVICE                 on to another member next to this machine (see bond.py)
   POST /pull/ID                      a stream out of a channel, fetched by its other end when
                                      this machine can't reach it (GET /net/state's "pull" says when)
 It lets this machine's own apps plug into channels on 127.0.0.1:47850 (see channels.py),
@@ -135,6 +137,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return _send_json(self, status, answer)
             net = state.network()
             who = crypto.peer_device(self.connection)
+            from . import bond
+            if isinstance(self.connection, bond.Inside) and not path.startswith(bond.INSIDE):
+                return self.error(404, "Not here.")
             if net and who and path == "/net/plan" and method == "GET":
                 # (also to a machine taken out while it was off: the plan tells it so, and it leaves)
                 return _send_json(self, 200, {"plan": net["plan"], "signature": net["signature"]})
@@ -186,6 +191,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.channel(who, path[len("/chan/"):])
             if path.startswith("/pull/") and method == "POST":
                 return self.pull(who, path[len("/pull/"):])
+            if path.startswith("/bond/") and method == "POST":
+                return bond.serve(self, who, path[len("/bond/"):])
+            if path.startswith("/relay/") and method == "POST":
+                if path[len("/relay/"):] not in net["plan"]["members"]:
+                    return self.error(404, "That machine isn't in the network.")
+                return bond.serve_relay(self, path[len("/relay/"):])
             if path.startswith("/nas/"):
                 from . import nasfiles
                 return nasfiles.serve(self, method, path)
@@ -313,7 +324,7 @@ def describe(net, who=None):
     return {**pull, "device": state.identity()["device"], "version": net["plan"].get("version", 0),
             "order": list(state.plan_order(net["plan"], net.get("signature", ""))),
             "app_version": paths.version(), "kind": state.kind(), "suggestion": state.suggestion_state(net),
-            "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"], **_nas_space(), **_claim(), **_ai(), **_compute()}
+            "auto_accept": state.settings()["auto_accept"], "nas": state.settings()["nas"], **_nas_space(), **_claim(), **_ai(), **_compute(), **_ways()}
 
 
 def _pulls_for(who):
@@ -337,7 +348,8 @@ def start_pulls(did, cids):
 
         def run(cid=cid):
             try:
-                sock, rfile = peers.open_stream(did, cid, pull=True)
+                bulk = (state.my_channels().get(cid) or {}).get("type") == "files"
+                sock, rfile = peers.open_stream(did, cid, pull=True, bulk=bulk)
                 try:
                     channels.incoming(cid, did, rfile)
                 finally:
@@ -353,6 +365,11 @@ def _claim():
     from . import spares
     c = spares.my_claim()
     return {"claim": c} if c else {}
+
+
+def _ways():
+    from . import ways
+    return ways.describe()
 
 
 def _ai():
@@ -481,10 +498,11 @@ def sync_plans():
                 continue
             from . import nas
             nas.seen(did, got.get("nas"), got.get("nas_used"), got.get("nas_limit"))
-            from . import ai, compute, spares
+            from . import ai, compute, spares, ways
             spares.seen(did, got.get("claim"))
             ai.seen(did, got.get("ai"))
             compute.seen(did, got.get("compute"))
+            ways.seen(did, got)
             start_pulls(did, got.get("pull"))
             theirs = state.order_of(got)
             cur = state.network()
@@ -692,6 +710,7 @@ def main(host="0.0.0.0", announce=None):
                     keep_keys()
                     if announcer:
                         announcer.update(node.props())
+                        browser.update()
             except Exception as e:  # noqa: BLE001
                 print(f"Server Link: {e}", flush=True)
             n += 1

@@ -102,7 +102,7 @@ class Node(val dir: File, val events: Events = Events()) {
     fun rememberFound(device: String, address: String, port: Int, props: Map<String, Any?> = emptyMap()) = synchronized(lock) {
         val all = found()
         val old = all[device].asMap()
-        val addrs = (listOf(address) + old["addresses"].asList().map { it.asStr() }).filter { it.isNotEmpty() }.distinct().take(4)
+        val addrs = (listOf(address) + old["addresses"].asList().map { it.asStr() }).filter { it.isNotEmpty() }.distinct().take(8)
         all[device] = LinkedHashMap(old).apply {
             putAll(props)
             put("addresses", addrs)
@@ -116,7 +116,12 @@ class Node(val dir: File, val events: Events = Events()) {
 
     fun targets(device: String): List<Pair<String, Int>> {
         val f = found()[device].asMap()
-        val out = f["addresses"].asList().map { it.asStr() to f["port"].asLong(PORT.toLong()).toInt() }.toMutableList()
+        val port = f["port"].asLong(PORT.toLong()).toInt()
+        val mine = Ways.adapters()
+        fun near(ip: String) = mine.any { Ways.inside(ip, it) }
+        // the ones on a network of this phone first; a cable's address of a cable that doesn't end here never answers
+        val all = f["addresses"].asList().map { it.asStr() } + peerState(device)["addrs"].asList().map { it.asList().firstOrNull().asStr() }.filter { near(it) }
+        val out = all.filter { near(it) || !it.startsWith("169.254.") }.sortedBy { !near(it) }.map { it to port }.toMutableList()
         synchronized(good) { good[device] }?.let { out.remove(it); out.add(0, it) }
         return out.distinct()
     }
@@ -1270,8 +1275,9 @@ class Node(val dir: File, val events: Events = Events()) {
     }
 
     private fun pullFrom(did: String, cid: String, type: String) {
-        for ((host, port) in targets(did)) {
-            val s = try { connect(did, host, port, 10000) } catch (e: Exception) { continue }
+        val bonded = if (type == "files") bonded(did) else null
+        for (dial in bonded?.let { b -> listOf<() -> Socket> { b } } ?: dials(did, 10000)) {
+            val s = try { dial() } catch (e: Exception) { continue }
             s.use {
                 s.outputStream.write(("POST /pull/$cid HTTP/1.1\r\nHost: server-link\r\nUpgrade: server-link-channel\r\n" +
                     "Connection: Upgrade\r\nContent-Length: 0\r\n" + myPort().entries.joinToString("") { "${it.key}: ${it.value}\r\n" } +
@@ -1286,12 +1292,186 @@ class Node(val dir: File, val events: Events = Events()) {
         }
     }
 
+    // ------------------------------------------------------------------ every way to a machine (Bond.kt, Ways.kt)
+
+    private val badWays = HashMap<Way, Long>()
+
+    private fun failed(w: Way) { synchronized(badWays) { badWays[w] = System.currentTimeMillis() } }
+
+    private fun isBad(w: Way) = synchronized(badWays) { System.currentTimeMillis() - (badWays[w] ?: 0L) < 8000 }
+
+    private fun portOf(d: String) = found()[d].asMap()["port"].asLong(PORT.toLong()).toInt()
+
+    private fun direct(d: String): List<Way> {
+        val said = peerState(d)["addrs"].asList().map { it.asList() }.filter { it.size == 2 }.associate { it[0].asStr() to it[1].asStr() }
+        val known = if (said.isNotEmpty() && online(d)) said else said + found()[d].asMap()["addresses"].asList().associate { it.asStr() to "" }
+        return Ways.direct(known, portOf(d), ::isBad)
+    }
+
+    /** Through another machine that has a connection to it this phone isn't on. */
+    private fun through(d: String): List<Way> {
+        val mine = Ways.adapters().map { Ways.network(it.ip, it.prefix) }
+        val out = ArrayList<Way>()
+        for (r in plan()["members"].asMap().keys) {
+            if (r == device || r == d || !online(r)) continue
+            for (net in peerState(r)["near"].asMap()[d].asList().map { it.asStr() }) {
+                if (net in mine && !net.startsWith("169.254.")) continue
+                for (w in direct(r)) out.add(w.copy(host = d, port = 0, net = net, via = r to w))
+            }
+        }
+        return out.filter { !isBad(it) }
+    }
+
+    /** Best first. For the app too, which shows them. */
+    fun ways(d: String): List<Way> {
+        val near = direct(d)
+        return near.ifEmpty { targets(d).take(1).map { (h, p) -> Way("", "", h, p, "", "") }.filter { !isBad(it) } } + through(d)
+    }
+
+    fun canBond(d: String) = peerState(d)["bond"].asLong() == 1L
+
+    /** "USB cable + Wi-Fi" when files to that machine use more than one way or a cable, else "". */
+    fun waysText(d: String): String {
+        if (!canBond(d)) return ""
+        val ways = ways(d)
+        if (ways.size < 2 && ways.none { it.kind == "cable" }) return ""
+        val names = mapOf("cable" to "USB cable", "wired" to "Ethernet", "wifi" to "Wi-Fi", "" to "network")
+        return ways.map { w -> names[(w.via?.second ?: w).kind] + (w.via?.let { " through " + nameOf(it.first) } ?: "") }.distinct().joinToString(" + ")
+    }
+
+    private fun dialWay(d: String, w: Way, timeout: Int): SSLSocket {
+        val via = w.via ?: return connect(d, w.host, w.port, timeout)
+        val outer = dialWay(via.first, via.second, timeout)
+        try {
+            outer.outputStream.write(("POST /relay/$d HTTP/1.1\r\nHost: server-link\r\nUpgrade: server-link-relay\r\n" +
+                "Connection: Upgrade\r\nX-Net: ${w.net}\r\nContent-Length: 0\r\n\r\n").toByteArray())
+            outer.outputStream.flush()
+            if (Http.readHead(outer.inputStream).status != 101) throw java.io.IOException("can't pass it on")
+            // (encrypted for that machine: the one in the middle can't read it)
+            return handshake(d, context().socketFactory.createSocket(outer, d, PORT, true) as SSLSocket, timeout)
+        } catch (e: Exception) {
+            outer.close()
+            throw e
+        }
+    }
+
+    /** Ways to try one after another: its addresses, then through a machine that has a cable to it. */
+    private fun dials(d: String, timeout: Int): List<() -> Socket> =
+        targets(d).map { (host, port) -> {
+            connect(d, host, port, timeout).also { synchronized(good) { good[d] = host to port } }
+        } } + through(d).map { w -> { try { dialWay(d, w, timeout) } catch (e: Exception) { failed(w); throw e } } }
+
+    /** A stream to that machine's service over every way at once, or null (then one way has to do). */
+    private fun bonded(d: String): Socket? {
+        if (!canBond(d)) return null
+        val sid = java.math.BigInteger(1, ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }).toString(16).padStart(32, '0')
+        fun leg(w: Way, how: String): SSLSocket {
+            val s = dialWay(d, w, 10000)
+            try {
+                s.tcpNoDelay = true
+                val extra = if (w.via != null) "" else myPort().entries.joinToString("") { "${it.key}: ${it.value}\r\n" }
+                s.outputStream.write(("POST /bond/$sid HTTP/1.1\r\nHost: server-link\r\nUpgrade: server-link-bond\r\n" +
+                    "Connection: Upgrade\r\nX-Bond: $how\r\n${extra}Content-Length: 0\r\n\r\n").toByteArray())
+                s.outputStream.flush()
+                if (Http.readHead(s.inputStream).status != 101) throw java.io.IOException("said no")
+                return s
+            } catch (e: Exception) {
+                s.close()
+                throw e
+            }
+        }
+        for (w in ways(d)) {
+            val s = try { leg(w, "new") } catch (e: Exception) { failed(w); continue }
+            val b = Bond()
+            val first = b.add(s, s.inputStream, w)!!
+            Thread({ b.run(first) }, "server-link-leg").apply { isDaemon = true; start() }
+            Thread({ keepLegs(b, d) { leg(it, "join") } }, "server-link-bond").apply { isDaemon = true; start() }
+            return b.app
+        }
+        return null
+    }
+
+    /** Opens the other ways once there's enough to send, and ones that appear later (a cable plugged in). */
+    private fun keepLegs(b: Bond, d: String, open: (Way) -> SSLSocket) {
+        val begin = System.currentTimeMillis()
+        val dialing = java.util.Collections.synchronizedSet(HashSet<Way>())
+        while (!b.over) {
+            if (b.moved <= Bond.EXTRA_AFTER && b.legs().isNotEmpty() && System.currentTimeMillis() - begin < 2000) {
+                Thread.sleep(20)
+                continue
+            }
+            val legs = b.legs()
+            for (l in legs) if (Ways.gone(l.way as Way)) b.drop(l)
+            val busy = legs.filter { !it.dead }.map { it.way as Way }.toMutableSet()
+            busy.addAll(synchronized(dialing) { dialing.toList() })
+            for (w in ways(d)) if (w !in busy && busy.size < Bond.MAX_LEGS) {
+                busy.add(w)
+                dialing.add(w)
+                Thread {
+                    try {
+                        val s = open(w)
+                        val l = b.add(s, s.inputStream, w)
+                        dialing.remove(w)
+                        if (l == null) s.close() else b.run(l)
+                    } catch (e: Exception) {
+                        failed(w)
+                    } finally {
+                        dialing.remove(w)
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+            if (b.stranded() > Bond.GIVE_UP) b.fail(false)
+            Thread.sleep(1000)
+        }
+    }
+
+    private val bonds = HashMap<String, Bond>()
+
+    /** POST /bond/SID on this phone: one leg of a stream, until it ends. */
+    private fun bondLeg(sock: Socket, inp: InputStream, out: OutputStream, head: Http.Head, who: String, sid: String) {
+        if (!head.headers["upgrade"].equals("server-link-bond", true) || !Regex("[0-9a-f]{32}").matches(sid))
+            return Http.respond(out, 400, mapOf("error" to "This needs \"Upgrade: server-link-bond\"."))
+        Http.readBody(inp, head)
+        val key = "$who/$sid"
+        var fresh = false
+        val b = synchronized(bonds) {
+            bonds[key] ?: if (head.headers["x-bond"] == "new" && bonds.keys.count { it.startsWith("$who/") } < 16)
+                Bond().also { bonds[key] = it; fresh = true } else null
+        } ?: return Http.respond(out, 409, mapOf("error" to "That transfer is over."))
+        if (fresh) {
+            Thread({
+                try {
+                    val i = BufferedInputStream(b.app.getInputStream())
+                    val o = b.app.getOutputStream()
+                    b.app.soTimeout = 30000
+                    val h = Http.readHead(i)
+                    if (h.path.startsWith("/chan/") || h.path.startsWith("/pull/")) route(b.app, i, o, h, who, network() ?: throw PeerError("left"))
+                    else Http.respond(o, 404, mapOf("error" to "Not here."))
+                } catch (e: Exception) {
+                } finally {
+                    b.app.close()
+                }
+            }, "server-link-inside").apply { isDaemon = true; start() }
+            Thread({
+                while (!b.over) {
+                    Thread.sleep(1000)
+                    if (b.stranded() > Bond.GIVE_UP + 5000) b.fail(false)
+                }
+                synchronized(bonds) { bonds.remove(key) }
+            }, "server-link-bond").apply { isDaemon = true; start() }
+        }
+        out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: server-link-bond\r\nConnection: Upgrade\r\n\r\n".toByteArray())
+        out.flush()
+        b.add(sock, inp, sock.inetAddress?.hostAddress ?: "")?.let { b.run(it) }
+    }
+
     private fun openStream(other: String, cid: String): Socket {
         takeParked(cid, other)?.let { return it }
         var last: Exception? = null
-        for ((host, port) in targets(other)) {
+        val bonded = if (myChannels()[cid]?.get("type") == "files") bonded(other) else null
+        for (dial in (bonded?.let { b -> listOf<() -> Socket> { b } } ?: emptyList()) + dials(other, 10000)) {
             try {
-                val s = connect(other, host, port, 10000)
+                val s = dial()
                 val out = s.outputStream
                 out.write(("POST /chan/$cid HTTP/1.1\r\nHost: server-link\r\nUpgrade: server-link-channel\r\n" +
                     "Connection: Upgrade\r\nContent-Length: 0\r\n" + myPort().entries.joinToString("") { "${it.key}: ${it.value}\r\n" } +
@@ -1303,7 +1483,6 @@ class Node(val dir: File, val events: Events = Events()) {
                     s.close()
                     throw PeerError(errorText(body, "${nameOf(other)} said no (${head.status})."))
                 }
-                synchronized(good) { good[other] = host to port }
                 s.soTimeout = 0
                 return s
             } catch (e: PeerError) {
@@ -1433,6 +1612,15 @@ class Node(val dir: File, val events: Events = Events()) {
         val s = context().socketFactory.createSocket() as SSLSocket
         try {
             s.connect(InetSocketAddress(host, port), 3000)
+            return handshake(device, s, timeout)
+        } catch (e: Exception) {
+            s.close()
+            throw e
+        }
+    }
+
+    private fun handshake(device: String, s: SSLSocket, timeout: Int): SSLSocket {
+        try {
             s.soTimeout = timeout
             Crypto.tls13Only(s)
             s.startHandshake()
@@ -1447,9 +1635,9 @@ class Node(val dir: File, val events: Events = Events()) {
 
     fun call(device: String, method: String, path: String, data: Any?, timeout: Int = 15000): MutableMap<String, Any?> {
         var lastPeer: PeerError? = null
-        for ((host, port) in targets(device)) {
+        for (dial in dials(device, timeout)) {
             val r = try {
-                connect(device, host, port, timeout).use {
+                dial().use {
                     Http.request(it, method, path, data?.let { d -> Json.dumps(d).toByteArray() }, myPort())
                 }
             } catch (e: PeerError) {
@@ -1458,7 +1646,6 @@ class Node(val dir: File, val events: Events = Events()) {
             } catch (e: Exception) {
                 continue
             }
-            synchronized(good) { good[device] = host to port }
             if (r.status >= 400) throw PeerError(errorText(r.body, "${nameOf(device)} answered with an error (${r.status})."))
             return try { if (r.body.isEmpty()) linkedMapOf() else Json.obj(String(r.body)) } catch (e: Exception) {
                 throw PeerError("The answer was garbled. Try again.")
@@ -1494,8 +1681,9 @@ class Node(val dir: File, val events: Events = Events()) {
     /** A raw request to a NAS computer: the head is sent, then body(out), then the answer comes back to answer(head, input). */
     private fun <T> nasRaw(d: String, head: String, body: ((OutputStream) -> Unit)?, answer: (Http.Head, InputStream) -> T): T {
         var lastPeer: PeerError? = null
-        for ((host, port) in targets(d)) {
-            val s = try { connect(d, host, port, 30000) } catch (e: PeerError) { lastPeer = e; continue } catch (e: Exception) { continue }
+        val bonded = if (head.contains(" /nas/file")) bonded(d) else null
+        for (dial in bonded?.let { b -> listOf<() -> Socket> { b } } ?: dials(d, 30000)) {
+            val s = try { dial().also { it.soTimeout = 30000 } } catch (e: PeerError) { lastPeer = e; continue } catch (e: Exception) { continue }
             s.use {
                 val out = java.io.BufferedOutputStream(it.getOutputStream(), 65536)
                 val extra = myPort().entries.joinToString("") { (k, v) -> "$k: $v\r\n" }
@@ -1504,7 +1692,6 @@ class Node(val dir: File, val events: Events = Events()) {
                 out.flush()
                 val inp = java.io.BufferedInputStream(it.getInputStream(), 65536)
                 val h = Http.readHead(inp)
-                synchronized(good) { good[d] = host to port }
                 if (h.status >= 400) throw PeerError(errorText(Http.readBody(inp, h), "The NAS said no (${h.status})."))
                 return answer(h, inp)
             }
@@ -1633,6 +1820,17 @@ class Node(val dir: File, val events: Events = Events()) {
                 return Http.respond(out, 200, linkedMapOf("plan" to net["plan"], "signature" to net["signature"]))
             if (net == null || who == null || who !in net["plan"].asMap()["members"].asMap())
                 return Http.respond(out, 401, mapOf("error" to "This machine isn't (or isn't anymore) in this network."))
+            if (head.method == "POST" && path.startsWith("/bond/")) return bondLeg(sock, inp, out, head, who, path.removePrefix("/bond/"))
+            route(sock, inp, out, head, who, net)
+        } catch (e: Exception) {
+        } finally {
+            try { sock.close() } catch (e: Exception) {}
+        }
+    }
+
+    /** What a member asks (over its own connection, or inside a bond). */
+    private fun route(sock: Socket, inp: InputStream, out: OutputStream, head: Http.Head, who: String, net: Map<String, Any?>) {
+            val path = head.path.substringBefore('?')
             when {
                 head.method == "GET" && path == "/net/plan" ->
                     Http.respond(out, 200, linkedMapOf("plan" to net["plan"], "signature" to net["signature"]))
@@ -1647,6 +1845,8 @@ class Node(val dir: File, val events: Events = Events()) {
                         "suggestion" to "none", "auto_accept" to false, "nas" to false)
                     Spares.myClaim(this)?.let { st["claim"] = it }
                     st["pull"] = wants().filter { myChannels()[it]?.get("other") == who }
+                    st["bond"] = 1
+                    st["addrs"] = Ways.adapters().map { listOf(it.ip, it.kind) }
                     Http.respond(out, 200, st)
                 }
                 head.method == "POST" && path == "/net/leave" -> {
@@ -1683,10 +1883,6 @@ class Node(val dir: File, val events: Events = Events()) {
                 head.method == "POST" && path.startsWith("/pull/") -> pull(sock, inp, out, head, who, path.removePrefix("/pull/"))
                 else -> Http.respond(out, 404, mapOf("error" to "A phone doesn't answer that."))
             }
-        } catch (e: Exception) {
-        } finally {
-            try { sock.close() } catch (e: Exception) {}
-        }
     }
 
     private fun channel(sock: Socket, inp: InputStream, out: OutputStream, head: Http.Head, who: String, cid: String) {

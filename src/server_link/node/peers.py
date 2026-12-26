@@ -37,9 +37,11 @@ def remember_address(device, address, port):
     old = store.load(found_path(), {})
     f = dict(old.get(device) or {})
     addrs = [address] + [a for a in f.get("addresses") or [] if a != address]
-    if f.get("addresses", [None])[:1] == [address] and f.get("port") == port and time.time() - f.get("seen", 0) < 60:
+    if address in (f.get("addresses") or []):  # (known already: its other addresses may be the better ones)
+        addrs = f["addresses"]
+    if address in f.get("addresses", []) and f.get("port") == port and time.time() - f.get("seen", 0) < 60:
         return
-    f.update(addresses=addrs[:4], port=int(port), seen=time.time())
+    f.update(addresses=addrs[:8], port=int(port), seen=time.time())
     old[device] = f
     try:
         store.save(found_path(), old)
@@ -55,8 +57,9 @@ def found(max_age=None):
 
 
 class Connection(http.client.HTTPSConnection):
-    def __init__(self, host, port, context, expect=None, timeout=15, connect_timeout=3):
+    def __init__(self, host, port, context, expect=None, timeout=15, connect_timeout=3, raw=None):
         super().__init__(host, port, timeout=timeout, context=context)
+        self.raw = raw  # (a connection made already, see ways.py)
         self.expect = expect
         self.connect_timeout = connect_timeout
         self.fingerprint = None
@@ -64,7 +67,11 @@ class Connection(http.client.HTTPSConnection):
     def connect(self):
         wait, self.timeout = self.timeout, min(self.timeout, self.connect_timeout)
         try:
-            super().connect()
+            if self.raw:
+                self.raw.settimeout(wait)
+                self.sock = self._context.wrap_socket(self.raw)
+            else:
+                super().connect()
         finally:
             self.timeout = wait
         self.sock.settimeout(wait)
@@ -98,6 +105,8 @@ def targets(device):
     f = found().get(device)
     if f:
         out += [(a, int(f.get("port") or protocol.PORT)) for a in f.get("addresses") or []]
+    from . import ways
+    out = ways.nearest_first(out + ways.also_at(device, int((f or {}).get("port") or protocol.PORT)))
     good = _good.get(device)
     if good in out:
         out.remove(good)
@@ -118,16 +127,57 @@ def _with_port(headers):
     return dict(headers or {}, **({"X-Server-Link-Port": str(p)} if p else {}))
 
 
-def open_request(device, method, path, body=None, headers=None, timeout=15, chunked=False):
-    """(connection, response) of a request to another member: the caller reads and closes both."""
+def _bonded(device):
+    """A stream to DEVICE's service over every way at once, or None (then one way has to do)."""
+    from . import bond
+    try:
+        return bond.connect(device)
+    except (bond.Unsupported, OSError, PeerError):
+        return None
+
+
+def _connections(device, ctx, timeout):
+    """Connections to DEVICE to try one after another: its addresses, then through a machine
+    that has a cable to it."""
+    for host, port in targets(device):
+        yield Connection(host, port, ctx, expect=device, timeout=timeout)
+    from . import ways
+    for way in ways.through(device):
+        try:
+            sock = ways.dial(device, way, timeout)
+        except (OSError, PeerError, http.client.HTTPException):
+            ways.failed(way)
+            continue
+        conn = Connection(way.host, 0, ctx, expect=device, timeout=timeout, raw=sock)
+        conn.sock = sock
+        yield conn
+
+
+def open_request(device, method, path, body=None, headers=None, timeout=15, chunked=False, bulk=False):
+    """(connection, response) of a request to another member: the caller reads and closes both.
+    bulk: a lot of bytes will pass, so every way there is used at once (bond.py)."""
     ctx = _context()
     last = None
-    for host, port in targets(device):
-        conn = Connection(host, port, ctx, expect=device, timeout=timeout)
+    if bulk:
+        sock = _bonded(device)
+        if sock:
+            conn = http.client.HTTPConnection("server-link", timeout=timeout, blocksize=1 << 18)
+            conn.sock = sock
+            sock.settimeout(timeout)
+            try:
+                conn.request(method, path, body=body, headers=dict(headers or {}, Connection="close"), encode_chunked=chunked)
+                return conn, conn.getresponse()
+            except (OSError, http.client.HTTPException) as e:
+                conn.close()
+                raise PeerError(f"The connection to {name_of(device)} was lost. Try again.") from e
+    for conn in _connections(device, ctx, timeout):
+        host, port = conn.host, conn.port
         try:
-            conn.request(method, path, body=body, headers=_with_port(headers), encode_chunked=chunked)
+            conn.request(method, path, body=body, headers=headers or {} if conn.raw else _with_port(headers),
+                         encode_chunked=chunked)
             r = conn.getresponse()
-            _good[device] = (host, port)
+            if not conn.raw:
+                _good[device] = (host, port)
             return conn, r
         except (OSError, PeerError, http.client.HTTPException) as e:
             last = e
@@ -221,34 +271,48 @@ class Refused(PeerError):
     """The other machine answered, and said no (not "can't be reached")."""
 
 
-def open_stream(device, cid, timeout=10, pull=False):
+def _into_channel(sock, device, cid, pull, extra):
+    sock.sendall(f"POST /{'pull' if pull else 'chan'}/{cid} HTTP/1.1\r\nHost: server-link\r\n"
+                 f"Upgrade: server-link-channel\r\nConnection: Upgrade\r\n{extra}"
+                 f"Content-Length: 0\r\n\r\n".encode())
+    r = http.client.HTTPResponse(sock)
+    r.begin()
+    if r.status != 101:
+        raw = r.read()
+        sock.close()
+        raise Refused(_error_text(raw, f"{name_of(device)} said no ({r.status})."))
+    sock.settimeout(None)
+    if pull:  # (what the other machine wrote may already be in the response's buffer)
+        fp, r.fp = r.fp, None  # (else the response closes it when it's thrown away)
+        return sock, fp
+    return sock
+
+
+def open_stream(device, cid, timeout=10, pull=False, bulk=False):
     """A raw encrypted stream into channel CID on DEVICE (what's written arrives there).
     pull: the other way round, a stream out of channel CID on DEVICE (what it writes arrives
-    here): for when DEVICE can't reach this machine but this one can reach it."""
+    here): for when DEVICE can't reach this machine but this one can reach it.
+    bulk: files, which use every way there at once (bond.py)."""
+    if bulk:
+        sock = _bonded(device)
+        if sock:
+            sock.settimeout(timeout)
+            try:
+                return _into_channel(sock, device, cid, pull, "")
+            except (OSError, http.client.HTTPException):
+                sock.close()  # (then the usual way)
     ctx = _context()
     last = None
     extra = "".join(f"{k}: {v}\r\n" for k, v in _with_port({}).items())
-    for host, port in targets(device):
-        conn = Connection(host, port, ctx, expect=device, timeout=timeout)
+    for conn in _connections(device, ctx, timeout):
         try:
-            conn.connect()
-            sock = conn.sock
-            sock.sendall(f"POST /{'pull' if pull else 'chan'}/{cid} HTTP/1.1\r\nHost: server-link\r\n"
-                         f"Upgrade: server-link-channel\r\nConnection: Upgrade\r\n{extra}"
-                         f"Content-Length: 0\r\n\r\n".encode())
-            r = http.client.HTTPResponse(sock)
-            r.begin()
-            if r.status != 101:
-                raw = r.read()
-                conn.close()
-                raise Refused(_error_text(raw, f"{name_of(device)} said no ({r.status})."))
-            _good[device] = (host, port)
-            sock.settimeout(None)
+            if not conn.sock:
+                conn.connect()
+            got = _into_channel(conn.sock, device, cid, pull, "" if conn.raw else extra)
+            if not conn.raw:
+                _good[device] = (conn.host, conn.port)
             conn.sock = None  # (the caller owns the socket now)
-            if pull:  # (what the other machine wrote may already be in the response's buffer)
-                fp, r.fp = r.fp, None  # (else the response closes it when it's thrown away)
-                return sock, fp
-            return sock
+            return got
         except PeerError:
             raise
         except (OSError, http.client.HTTPException) as e:

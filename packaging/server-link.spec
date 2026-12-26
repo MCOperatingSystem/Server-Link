@@ -66,6 +66,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/mcos-messenger.deskto
 
 %post
 /usr/lib/server-link/open-firewall || :
+nmcli connection reload >/dev/null 2>&1 || :
 
 %files
 %license LICENSE
@@ -77,6 +78,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/mcos-messenger.deskto
 %{_unitdir}/server-link-firewall.service
 %{_unitdir}/*.wants/server-link-firewall.service
 %{_prefix}/lib/firewalld/services/server-link.xml
+%attr(600,root,root) %{_prefix}/lib/NetworkManager/system-connections/server-link-*.nmconnection
 %{_datadir}/polkit-1/actions/org.mcos.server-link.policy
 %{_datadir}/applications/server-link.desktop
 %{_datadir}/applications/mcos-messenger.desktop

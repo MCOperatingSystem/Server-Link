@@ -1,5 +1,6 @@
 post_install() {
     /usr/lib/server-link/open-firewall
+    nmcli connection reload >/dev/null 2>&1 || true
 }
 
 post_upgrade() {

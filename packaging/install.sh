@@ -26,6 +26,10 @@ case $which in
             install -dm755 "$dest/usr/lib/systemd/system/$t.wants"
             ln -sf ../server-link-firewall.service "$dest/usr/lib/systemd/system/$t.wants/server-link-firewall.service"
         done
+        # a USB cable between two computers sets itself up (NetworkManager only takes files of mode 600)
+        for f in server-link-usb4 server-link-usb-link; do
+            install -Dm600 "$src/data/$f.nmconnection" "$dest/usr/lib/NetworkManager/system-connections/$f.nmconnection"
+        done
         install -Dm644 "$src/data/server-link.firewalld.xml" "$dest/usr/lib/firewalld/services/server-link.xml"
         install -Dm644 "$src/data/org.mcos.server-link.policy" "$dest/usr/share/polkit-1/actions/org.mcos.server-link.policy"
         install -Dm644 "$src/data/server-link.desktop" "$dest/usr/share/applications/server-link.desktop"

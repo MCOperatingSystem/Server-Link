@@ -74,6 +74,9 @@ jobs:
         env:
           SERVER_LINK_COMPAT_PHONE: "1"  # (test_compat also builds earlier releases' phone core)
         run: python3 -m unittest discover -s tests -v
+      - name: A USB cable and Wi-Fi at the same time
+        # (made-up computers, a phone and cables, each its own network namespace, so it needs root)
+        run: sudo env "PATH=$PATH" python3 -m unittest -v tests.test_cables
 
   # The packages fit every processor; this checks the ones that matter most on an ARM computer:
   # Server Link's own tests, and a virtual machine (an ARM one there)

@@ -60,12 +60,18 @@ class HomeTest(unittest.TestCase):
         page.timer.stop()
         page.asking = True  # (no asking the others: this test says what they answered)
         page.info = {other: {"online": True, "ai": {"on": True, "ready": True}}}
+        # and it's on this computer's Wi-Fi and on a USB cable
+        from server_link.node import ways
+        os.environ["SERVER_LINK_ADAPTERS"] = '[["wlan0", "192.168.1.20", 24, "wifi"], ["thunderbolt0", "169.254.3.4", 16, "cable"]]'
+        self.addCleanup(os.environ.pop, "SERVER_LINK_ADAPTERS")
+        ways.seen(other, {"bond": 1, "addrs": [["192.168.1.21", "wifi"], ["169.254.8.9", "cable"]], "near": {}})
         home.refresh(force=True)
         APP.processEvents()
         self.assertIn("Gaming PC", home.ai.status.text())
         texts = " ".join(lab.text() for lab in home.findChildren(app.QLabel))
         self.assertIn("connected AI", texts)
         self.assertIn("online", texts)
+        self.assertIn("Files go over USB cable + Wi-Fi at the same time", texts)
         page.status.setText("")
         for _ in range(3):
             APP.processEvents()

@@ -132,6 +132,7 @@ fun main(args: Array<String>) {
                         "admin" -> { val q = line.split(" "); node.setAdmin(q[1], q[2] == "on"); say("ok" to true) }
                         "remove" -> { node.removeMember(p[1]); say("ok" to true) }
                         "delete" -> { node.deleteNetwork(); say("ok" to true) }
+                        "ways" -> say("ways" to node.ways(p[1]).map { (it.via?.second ?: it).kind + (it.via?.let { v -> " through " + node.nameOf(v.first) } ?: "") })
                         "ais" -> say("ais" to node.networkAis())
                         "ai" -> node.openAi(p[1]).use { s ->  // ai DEVICE PATH: one GET through that computer's AI runner
                             s.outputStream.write("GET ${p[2]} HTTP/1.1\r\nHost: ai\r\n\r\n".toByteArray())

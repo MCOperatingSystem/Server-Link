@@ -734,7 +734,7 @@ class LocalHandler(http.server.BaseHTTPRequestHandler):
         self._drained = True
         body = _Body(self.rfile, size) if size else None
         conn, r = peers.open_request(device, method, path, body, {"Content-Length": str(size)} if size else None,
-                                     timeout=3600 if "/files" in path else MAX_WAIT + 60)
+                                     timeout=3600 if "/files" in path else MAX_WAIT + 60, bulk="/files" in path)
         try:
             self.send_response(r.status)
             for k in ("Content-Type", "Content-Length"):

@@ -208,6 +208,8 @@ def is_aes256(sslsock):
 
 def peer_device(sslsock):
     """The device id in a verified peer certificate, or None."""
+    if getattr(sslsock, "bond_device", None):  # (inside a bond: each of its connections showed it, see bond.py)
+        return sslsock.bond_device
     try:
         cert = sslsock.getpeercert()
     except (ValueError, OSError):
