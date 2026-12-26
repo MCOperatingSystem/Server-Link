@@ -117,7 +117,7 @@ s.render.resolution_percentage = 50
 if hasattr(s.render.image_settings, 'media_type'):
     s.render.image_settings.media_type = 'VIDEO'
 s.render.image_settings.file_format = 'FFMPEG'
-bpy.ops.wm.save_as_mainfile(filepath=out + '/falling.blend')
+bpy.ops.wm.save_as_mainfile(filepath=out + '/falling.blend', compress=True)
 """
 
 
@@ -267,6 +267,12 @@ bpy.ops.render.render(write_still=True)
     assert any(h["count"] >= 5 for h in j["helpers"] if h["note"].startswith(("Compiling", "Done"))), j["helpers"]
     program = next(p for p in glob.glob(j["out"] + "/**/calc", recursive=True))
     assert int(subprocess.run([program], capture_output=True, text=True).stdout) == sum(range(many))
+
+    # (nothing of it is left in the machines, which stay on: the next build would talk to it)
+    wait(lambda: mode != "boxes" or subprocess.run(["pgrep", "-f", TMP + ".*[t]unnel.py"], capture_output=True).returncode, 15)
+    shutil.rmtree(j["out"])
+    j = job(path=code)
+    assert j["progress"] == 1 and glob.glob(j["out"] + "/**/calc", recursive=True), j
 
     # code with a mistake: said at once, with the line
     with open(f"{code}/part3.cpp", "a") as f:

@@ -309,9 +309,9 @@ def _no_waiting(sock):
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
 
-def _pipe(rfile, a, b):
+def _pipe(rfile, a, b, together=False):
     """Copies what comes from A (read through RFILE, which may hold some already) to B and back,
-    until both are done."""
+    until both are done, or with TOGETHER until A is."""
     def there():
         try:
             while True:
@@ -321,9 +321,9 @@ def _pipe(rfile, a, b):
                 b.sendall(block)
         except OSError:
             pass
-        if not hasattr(b, "unwrap"):  # (an encrypted one would forget its keys: it's closed at the end anyway)
+        if together or not hasattr(b, "unwrap"):  # (an encrypted one would forget its keys: it's closed at the end anyway)
             try:
-                b.shutdown(socket.SHUT_WR)
+                b.shutdown(socket.SHUT_RDWR if together else socket.SHUT_WR)
             except OSError:
                 pass
     t = threading.Thread(target=there, daemon=True)

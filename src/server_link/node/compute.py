@@ -915,7 +915,7 @@ class LocalHandler(http.server.BaseHTTPRequestHandler):
             sock = open_screen(device, path)
             _upgrade(self)
             from .ai import _pipe
-            return _pipe(self.rfile, self.connection, sock)
+            return _pipe(self.rfile, self.connection, sock, together=True)   # (else the other computer never hears that this end is gone)
         size = int(self.headers.get("Content-Length") or 0)
         self._drained = True
         body = _Body(self.rfile, size) if size else None
