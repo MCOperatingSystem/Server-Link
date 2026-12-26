@@ -114,7 +114,7 @@ sudo pacman -S --noconfirm --needed linux-cachyos plasma-desktop sddm konsole do
 sudo pacman -S --noconfirm --needed --overwrite '*' cachyos-kde-settings
 sudo pacman -Rn --noconfirm linux || true
 sudo grub-mkconfig -o /boot/grub/grub.cfg
-(set +o pipefail; yes | sudo pacman -Scc)
+sudo sh -c 'rm -rf /var/cache/pacman/pkg/*'
 """},
 }
 
