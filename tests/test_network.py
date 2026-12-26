@@ -315,12 +315,10 @@ class NetworkTest(unittest.TestCase):
                 print(m.name, m.py("from server_link.media import runner; print(runner.status())"),
                       os.listdir(heard) if os.path.isdir(heard) else None)
             raise
-        probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-                                "-of", "csv=p=0", video], capture_output=True, text=True).stdout.strip()
-        self.assertEqual(probe, "3840,2160")
-        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", sound],
-                               capture_output=True, text=True).stdout.strip()
-        self.assertEqual(probe, "audio")
+        def about(path):  # (ffprobe isn't everywhere ffmpeg is)
+            return subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-i", path], capture_output=True, text=True).stderr
+        self.assertRegex(about(video), r"Stream .*Video: .*\b3840x2160\b")
+        self.assertRegex(about(sound), r"Stream .*Audio: ")
 
         # removing her takes her out of the network
         me.py("from server_link.node import admin; admin.remove(%r)" % sister.device)
