@@ -97,6 +97,7 @@ sudo -E apt-get install -y --no-install-recommends build-essential distcc cmake 
   libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libgl1 libegl1 libgl1-mesa-dri \
   procps
 sudo systemctl disable --now distcc || true
+sudo update-distcc-symlinks   # (it was set up before cc and c++ were there, which is what cmake uses)
 sudo apt-get clean
 """},
     "debian": {

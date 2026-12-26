@@ -1015,6 +1015,7 @@ class Build(Job):
             if code and packages:
                 self.keep_log(out)
                 raise PieceFailed("Those packages couldn't be installed: " + (re.findall(r"^E: (.*)$", out, re.M) or ["?"])[0])
+            hand.sh("sudo update-distcc-symlinks || true")   # (another compiler may have come along)
         # a single archive or a folder in it is the project
         hand.sh("cd project && set -- * && if [ $# = 1 ] && [ -f \"$1\" ]; then case \"$1\" in "
                 "*.zip) unzip -q \"$1\" && rm \"$1\";; *.tar|*.tar.*|*.tgz) tar xf \"$1\" && rm \"$1\";; esac; fi\n"
