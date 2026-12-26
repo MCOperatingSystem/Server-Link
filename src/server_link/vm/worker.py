@@ -866,12 +866,14 @@ def limit(cores):
 
 # ---------------------------------------------------------------------- Blender for the work machines
 
-BLENDER = os.environ.get("SERVER_LINK_BLENDER_URL") or "https://download.blender.org/release"
+# blender.org turns some addresses away (HTTP 403), then the mirrors its download page offers are asked.
+BLENDER = [os.environ["SERVER_LINK_BLENDER_URL"]] if os.environ.get("SERVER_LINK_BLENDER_URL") else [
+    "https://download.blender.org/release", "https://mirror.clarkson.edu/blender/release", "https://ftp.nluug.nl/pub/graphics/blender/release"]
 _blender_lock = threading.Lock()
 
 
 def _curl(*args):
-    """curl's output. (blender.org turns Python's own downloads away, not curl's.)"""
+    """curl's output."""
     if not shutil.which("curl"):
         raise OSError("the program curl is missing here")
     r = subprocess.run(["curl", "-fsSL", "--retry", "3", "--connect-timeout", "30", *args], stdin=subprocess.DEVNULL, capture_output=True)
@@ -880,14 +882,21 @@ def _curl(*args):
     return r.stdout.decode("utf-8", "replace")
 
 
-def _read(url):
-    return _curl(url)
+def _from_blender(path, *args):
+    """curl's output for PATH from the first of the BLENDER sites that has it."""
+    problem = None
+    for site in BLENDER:
+        try:
+            return _curl(*args, f"{site}/{path}")
+        except OSError as e:
+            problem = problem or e
+    raise problem
 
 
 def newest_series():
     """The newest Blender series there is ("5.3"), for a .blend that doesn't say."""
     try:
-        found = re.findall(r'"Blender(\d+\.\d+)/"', _read(f"{BLENDER}/"))
+        found = re.findall(r'"Blender(\d+\.\d+)/"', _from_blender(""))
         return max(found, key=lambda v: [int(x) for x in v.split(".")])
     except (OSError, ValueError) as e:
         raise WorkerError(f"Blender couldn't be looked up on blender.org: {e}") from e
@@ -896,7 +905,7 @@ def newest_series():
 def newest_blender(series):
     """"5.3" -> "5.3.1": the newest one of that series there is."""
     try:
-        found = re.findall(rf"blender-({re.escape(series)}\.\d+)-linux-x64\.tar\.xz", _read(f"{BLENDER}/Blender{series}/"))
+        found = re.findall(rf"blender-({re.escape(series)}\.\d+)-linux-x64\.tar\.xz", _from_blender(f"Blender{series}/"))
     except OSError as e:
         raise WorkerError(f"Blender {series} couldn't be looked up on blender.org: {e}") from e
     if not found:
@@ -914,13 +923,13 @@ def blender(version, progress=lambda text: None):
         if os.path.isdir(dest):
             return dest
         os.makedirs(programs(), exist_ok=True)
-        base = f"{BLENDER}/Blender{version.rsplit('.', 1)[0]}/"
+        base = f"Blender{version.rsplit('.', 1)[0]}/"
         tmp = dest + ".part"
         shutil.rmtree(tmp, ignore_errors=True)
         try:
-            sums = _read(f"{base}blender-{version}.sha256")
-            url = f"{base}{name}.tar.xz"
-            sizes = re.findall(r"(?im)^content-length:\s*(\d+)", _curl("-I", url))
+            sums = _from_blender(f"{base}blender-{version}.sha256")
+            path = f"{base}{name}.tar.xz"
+            sizes = re.findall(r"(?im)^content-length:\s*(\d+)", _from_blender(path, "-I"))
             with tempfile.NamedTemporaryFile(dir=programs(), prefix=".download-") as f:
                 over = threading.Event()
 
@@ -929,7 +938,7 @@ def blender(version, progress=lambda text: None):
                         progress(f"Downloading Blender {version}: {os.stat(f.name).st_size * 100 // int(sizes[-1])}%")
                 threading.Thread(target=watch, daemon=True).start()
                 try:
-                    _curl("-o", f.name, url)
+                    _from_blender(path, "-o", f.name)
                 finally:
                     over.set()
                 h = hashlib.file_digest(f, "sha256")

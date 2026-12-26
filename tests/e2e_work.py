@@ -47,7 +47,8 @@ if given:   # a blender.org of our own
             pass
     site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
-    os.environ["SERVER_LINK_BLENDER_URL"] = worker.BLENDER = f"http://127.0.0.1:{site.server_address[1]}"
+    os.environ["SERVER_LINK_BLENDER_URL"] = f"http://127.0.0.1:{site.server_address[1]}"
+    worker.BLENDER = [os.environ["SERVER_LINK_BLENDER_URL"]]
 
 BOXES = f"""
 import sys
