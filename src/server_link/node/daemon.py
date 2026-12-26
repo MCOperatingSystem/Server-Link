@@ -405,6 +405,11 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = not osdep.WINDOWS  # (there it would let two programs share a port)
 
+    def server_bind(self):
+        # (HTTPServer asks the network for this computer's full name here: on a Mac that can take a minute)
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "", self.server_address[1]
+
     def __init__(self, address, handler, node):
         self.node = node
         super().__init__(address, handler)
