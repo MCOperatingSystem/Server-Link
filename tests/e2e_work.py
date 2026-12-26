@@ -72,7 +72,7 @@ import bpy, os, sys
 out, other = sys.argv[-2:]
 s = bpy.context.scene
 s.render.engine = 'CYCLES'
-s.cycles.samples = 32
+s.cycles.samples = 32 * MORE
 s.cycles.use_denoising = True
 s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage = 480, 271, 100
 img = bpy.data.images.new('t', 64, 64)
@@ -111,7 +111,7 @@ for ob, kind in ((cube, 'ACTIVE'), (floor, 'PASSIVE')):
     bpy.context.view_layer.objects.active = ob
     bpy.ops.rigidbody.object_add(type=kind)
 s.frame_start, s.frame_end = 1, 24
-s.cycles.samples = 4
+s.cycles.samples = 4 * MORE
 s.render.resolution_percentage = 50
 if hasattr(s.render.image_settings, 'media_type'):
     s.render.image_settings.media_type = 'VIDEO'
@@ -165,7 +165,7 @@ try:
     os.makedirs(project)
     os.makedirs(other)
     with open(os.path.join(TMP, "scene.py"), "w") as f:
-        f.write(SCENE)
+        f.write(SCENE.replace("MORE", "1" if mode == "boxes" else "10"))  # (long enough for a machine to start)
     r = subprocess.run([f"{given}/blender", "-b", "--factory-startup", "-P", os.path.join(TMP, "scene.py"), "--", project, other],
                        capture_output=True, text=True)
     assert os.path.exists(f"{project}/falling.blend"), r.stdout + r.stderr
@@ -192,6 +192,14 @@ try:
 
     def shared(j, least=1):
         assert len(j["helpers"]) == 2 and all(h["count"] >= least for h in j["helpers"]), j["helpers"]
+
+    if mode != "boxes":   # the first job is done by whoever is ready; machines still being made go on for the next one
+        job(path=f"{project}/picture.blend", what="picture")
+        end = time.time() + 1500
+        while any(m["state"] == "making" for m in c.call("GET", "/machines")["machines"]):
+            assert time.time() < end
+            time.sleep(2)
+        print([(m["place_name"], m["state"], m["note"]) for m in c.call("GET", "/machines")["machines"]], flush=True)
 
     # one picture, in strips
     j = job(path=f"{project}/picture.blend", what="picture")

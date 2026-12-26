@@ -430,8 +430,9 @@ class Hand(threading.Thread):
 
     def finish(self, off=True):
         """The job is over: nothing of it stays on the other computer."""
-        if self.mid is None:
-            return
+        if self.mid is None or not self.ready and not self.gone:
+            return   # (its machine is still being made, which takes minutes the first time: it's there for the
+                     # next job then. Nobody using it, it goes off by itself.)
         try:
             self.c.call("POST", self.on("/run"), {"command": f"rm -rf {self.job.inside}", "wait": 5}, timeout=30)
         except WorkerError:
