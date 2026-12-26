@@ -128,7 +128,7 @@ fun NetworkTab(open: (String) -> Unit) {
         }
         item { Hero(machines, admin) { addDevice = true } }
         item { Box(Modifier.padding(horizontal = 16.dp)) { AsksCard(node) } }
-        item { Box(Modifier.padding(horizontal = 16.dp)) { CableCard() } }
+        item { Column(Modifier.padding(horizontal = 16.dp)) { CableCard() } }
         item {
             SectionTitle("What it does", Modifier.padding(start = 16.dp))
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
