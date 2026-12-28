@@ -4,19 +4,21 @@ take along, how the pieces are shared out, what a server gives to whom. (tests/e
 for real.)"""
 
 import gzip
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
 from server_link.node import compute, work  # noqa: E402
-from server_link.vm import worker  # noqa: E402
+from server_link.vm import mac, worker  # noqa: E402
 
 
 class Folder(unittest.TestCase):
@@ -74,6 +76,57 @@ class LookTest(Folder):
         self.assertEqual((got["what"], got["name"]), ("CMake", "x-1.0"))
         with self.assertRaisesRegex(worker.WorkerError, "Drop a .blend"):
             work.look(self.file("song.mp3"))
+
+    def test_targets(self):
+        """What's suggested for the kinds of projects people have, and that it's only for a Mac when it must be."""
+        def look(target=None, **files):
+            shutil.rmtree(self.dir + "/p", ignore_errors=True)
+            for name, text in files.items():
+                self.file("p/" + name, text.encode())
+            return work.look(self.dir + "/p", target)
+        mod = look(**{"gradlew": "", "build.gradle": "plugins { id 'fabric-loom' }", "settings.gradle": "plugins { id 'dev.kikugie.stonecutter' }"})
+        self.assertEqual((mod["what"], mod["target"], mod["versions"]), ("Minecraft mod", "linux", True))
+        app = look(**{"gradlew": "", "app/build.gradle.kts": 'plugins { id("com.android.application") }'})
+        self.assertEqual((app["what"], list(app["targets"]), app["tools"]), ("Android", ["android"], ["java", "android"]))
+        self.assertIn("mingw", look("windows", **{"CMakeLists.txt": ""})["packages"])
+        self.assertEqual(look(**{"CMakeLists.txt": ""})["target"], "linux")             # (a Mac only when asked for)
+        self.assertEqual(look(**{"a.csproj": "<TargetFramework>net9.0-windows</TargetFramework><OutputType>WinExe</OutputType>"})["target"], "windows")
+        self.assertEqual(look(**{"App.xcodeproj/project.pbxproj": "SDKROOT = iphoneos;"})["target"], "ios")
+        self.assertEqual(look(**{"debian/control": "", "Makefile": ""})["what"], "Debian package")
+        self.assertEqual(look(**{"potato.ino": ""})["target"], "device")
+        self.assertIn("4.5", look(**{"project.godot": 'config/features=PackedStringArray("4.5")'})["tools"][0])
+        self.assertIn("Unity", look(**{"ProjectSettings/ProjectVersion.txt": ""})["cannot"])
+        self.assertIn("can't be built for iPhone", look("ios", **{"Cargo.toml": ""})["cannot"])
+        for kind in ("Cargo.toml", "go.mod", "build.zig", "PKGBUILD", "x.spec", "pubspec.yaml", "platformio.ini", "pom.xml", "x.pro", "Package.swift"):
+            got = look(**{kind: ""})
+            self.assertTrue(got["command"], kind)
+            for t in got["targets"].values():
+                self.assertEqual(subprocess.run(["bash", "-n", "-c", t["command"]], capture_output=True).returncode, 0, t)
+        self.assertEqual(subprocess.run(["bash", "-n", "-c", look(**{"project.yml": ""})["command"]]).returncode, 0)
+
+    def test_an_older_copy_is_brought_up_to_date(self):
+        def update(**files):
+            shutil.rmtree(self.dir + "/new", ignore_errors=True)
+            for name, text in files.items():
+                self.file("new/" + name, text.encode())
+            subprocess.run([sys.executable, os.path.join(work.HERE, "update.py"), self.dir + "/new", self.dir + "/kept", self.dir + "/list"], check=True, capture_output=True)
+        update(**{"a.c": "1", "b.c": "1", "sub/c.c": "1"})
+        for n in ("a.c", "b.c"):
+            os.utime(f"{self.dir}/kept/{n}", (1000, 1000))
+        self.file("kept/a.o", b"made")
+        update(**{"a.c": "1", "b.c": "2", "sub": "a file now"})
+        self.assertEqual(os.stat(self.dir + "/kept/a.c").st_mtime, 1000)
+        self.assertGreater(os.stat(self.dir + "/kept/b.c").st_mtime, 1000)
+        self.assertEqual(sorted(os.listdir(self.dir + "/kept")), ["a.c", "a.o", "b.c", "sub"])
+        with open(self.dir + "/list") as f:
+            self.assertEqual(sorted(json.load(f)), ["a.c", "b.c", "sub"])
+
+    def test_what_went_wrong(self):
+        self.assertEqual(work.mistake("x\nerror[E0308]: mismatched types\n --> src/main.rs:1:26\n"), "error[E0308]: mismatched types (src/main.rs:1:26)")
+        self.assertEqual(work.mistake("a.c: In function 'main':\na.c:3:5: error: 'x' undeclared\nmake: *** Error 1"), "a.c:3:5: error: 'x' undeclared")
+        self.assertIn("Could not resolve", work.mistake("FAILURE: Build failed\n* What went wrong:\nCould not resolve all files\n> x\n* Try:\n"))
+        self.assertTrue(work.NETWORK.search("Received status code 429 from server: Too Many Requests"))
+        self.assertFalse(work.NETWORK.search("Could not find com.example:thing:1.0"))
 
     def test_progress(self):
         self.assertEqual(work.progress("[ 10%] a\n[ 45%] b\n"), 0.45)
@@ -214,6 +267,76 @@ class ServerTest(Folder):
             self.assertEqual(compute.config(a)["state"], "off")
             self.assertEqual(compute.allowance(), 4)
             self.assertEqual(compute.config(b)["cores"], 4)
+
+
+TART = """#!/bin/bash
+# stands in for tart (macOS machines on a Mac): the "machine" is a folder on this computer
+d=$TART_TEST; echo "$@" >> $d/said
+case "$1" in
+  list) echo "["; s=""; for m in $d/vms/*; do [ -e "$m" ] || continue; r=false; [ -e "$m/on" ] && r=true
+        echo "$s{\\"Name\\": \\"$(basename $m)\\", \\"Running\\": $r}"; s=,; done; echo "]";;
+  clone) mkdir -p $d/vms/$3;;
+  run) touch $d/vms/$2/on; while [ -e $d/vms/$2/on ]; do sleep 0.1; done;;
+  exec) shift 3; HOME=$d/home exec "$@";;
+  stop) rm -f $d/vms/$2/on;;
+  delete) rm -rf $d/vms/$2;;
+esac
+"""
+
+
+class MacTest(Folder):
+    """A Mac that chips in, as far as that can be tried without one."""
+
+    def setUp(self):
+        super().setUp()
+        self.tart = self.file("bin/tart", TART.encode())
+        os.chmod(self.tart, 0o755)
+        os.makedirs(self.dir + "/home/work")
+        for p in (mock.patch.dict(os.environ, {"TART_TEST": self.dir}), mock.patch.object(mac, "tool", lambda name: self.dir + "/bin/" + name),
+                  mock.patch.object(mac, "ROOM", 0), mock.patch.object(mac, "PATHS", os.environ["PATH"]),
+                  mock.patch.object(mac.MacVm, "home", staticmethod(lambda t: t.replace("/home/ai", self.dir + "/home")))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_builds_in_its_own_machine(self):
+        vm = mac.MacVm(self.dir + "/machine")
+        os.makedirs(vm.base)
+        vm.make(lambda text: None)
+        with mock.patch.object(mac, "missing", return_value="no softnet"), self.assertRaisesRegex(worker.WorkerError, "no softnet"):
+            vm.start(4, 8)
+        with mock.patch.object(mac, "missing", return_value=None):
+            vm.start(4, 8)
+        self.addCleanup(vm.remove)
+        vm.wait_ssh(20)
+        self.file("code/x.txt")
+        with tarfile.open(self.dir + "/code.tar", "w") as t:
+            t.add(self.dir + "/code", "project")
+        vm.put(self.dir + "/code.tar", "/home/ai/work/j")
+        jid = vm.job_start("cd /home/ai/work/j; cat project/x.txt; echo made > out.txt; exit 3")
+        end = time.time() + 20
+        while (j := vm.job(jid, 1))["running"]:
+            self.assertLess(time.time(), end)
+        self.assertEqual((j["code"], j["out"]), (3, "x"))
+        vm.get("/home/ai/work/j/out.txt", self.dir + "/back.tar")
+        with tarfile.open(self.dir + "/back.tar") as t:
+            self.assertEqual(t.extractfile("out.txt").read(), b"made\n")
+        vm.stop()
+        self.assertFalse(vm.running())
+        with open(self.dir + "/said") as f:
+            run = next(line for line in f if line.startswith("run "))
+        self.assertIn("--net-softnet", run)       # (never on the home network)
+
+    def test_only_a_mac_takes_it(self):
+        self.file("app/App.xcodeproj/project.pbxproj", b"SDKROOT = iphoneos;")
+        pcs = [{"device": "pc", "name": "PC", "work": ["build"], "cores": 8, "arch": "x86_64"}]
+        with mock.patch.object(work.state, "network", return_value={"x": 1}), mock.patch.object(work, "_start"), \
+                mock.patch.object(compute, "places", return_value=pcs):
+            with self.assertRaisesRegex(worker.WorkerError, "No Mac chips in"):
+                work.new({"path": self.dir + "/app"})
+            pcs.append({"device": "mac", "name": "Mac", "work": ["mac"], "cores": 4, "arch": "aarch64"})
+            j = work._jobs[work.new({"path": self.dir + "/app"})["id"]]
+            j.begin()
+            self.assertEqual([j.fits(p) for p in pcs], [False, True])
 
 
 if __name__ == "__main__":

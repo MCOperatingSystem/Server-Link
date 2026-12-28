@@ -152,6 +152,28 @@ jobs:
         env:
           BLENDER_SERIES: ${{ matrix.blender }}
 
+  # Small projects of every kind, for every system, with the real tools from the internet
+  kinds:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        what:
+          - "c* meson* make* zig* go go-windows deb python maven wrong"
+          - "rust* gradle versions several again"
+          - "android flutter"
+          - "godot* dotnet* wpf"
+          - "node website electron* platformio potato rpm arch"
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-zeroconf python3-cryptography openssh-client xorriso
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - run: set -f; /usr/bin/python3 -u tests/e2e_kinds.py containers ${{ matrix.what }}
+
   rpm:
     needs: version
     runs-on: ubuntu-latest

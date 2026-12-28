@@ -20,7 +20,7 @@ admins. Private chats never use any of this (MCOS AI gives those no tools at all
 Between computers (daemon.py hands these to serve(), only for the network's members):
   GET  /compute                   {"on", "cores", "free", "machines": […]}
   POST /compute/new               {"name", "system", "cores"} -> the machine
-                                  {"for": "render" | "build"} -> the asker's work machine here, switched on,
+                                  {"for": "render" | "build" | "mac"} -> the asker's work machine here, switched on,
                                   with all cores and memory that are free
   GET  /compute/ID                the machine
   POST /compute/ID/on | off | delete
@@ -58,7 +58,7 @@ import time
 import urllib.parse
 
 from .. import osdep, paths, store
-from ..vm import machines, worker
+from ..vm import mac, machines, worker
 from ..vm.worker import WorkerError
 from . import peers, state
 
@@ -105,6 +105,8 @@ def percent(cores):
 
 def memory():
     """(all, free) in GB."""
+    if osdep.MAC:
+        return tuple(x / 1024 ** 3 for x in osdep.mac_memory())
     try:
         with open("/proc/meminfo") as f:
             m = {k: int(v.split()[0]) for k, v in (line.split(":", 1) for line in f)}
@@ -128,8 +130,10 @@ def cannot():
     """Why this computer can't chip in (a sentence), or None."""
     if state.kind() == "server" and not server():
         return "This is an extra machine on another computer: that one chips in itself."
-    if (problem := worker.missing()) and not native():
+    if (problem := mac.missing() if osdep.MAC else worker.missing()) and not native():
         return problem
+    if osdep.MAC and memory()[0] < 15:
+        return "This Mac has too little memory to build apps for others: it needs 16 GB."
     if (total_cores() if server() else most()) < LEAST:
         return "This computer has too few cores to share: it needs at least 4."
     if memory()[0] < 6.5:
@@ -207,7 +211,8 @@ _vms = {}
 
 
 def vm(mid):
-    return _vms.get(mid) or _vms.setdefault(mid, (worker.Box if config(mid).get("native") else worker.Vm)(worker.folder(mid)))
+    cfg = config(mid) if mid not in _vms else {}
+    return _vms.get(mid) or _vms.setdefault(mid, (worker.Box if cfg.get("native") else mac.MacVm if cfg.get("system") == "mac" else worker.Vm)(worker.folder(mid)))
 
 
 def config(mid):
@@ -287,6 +292,8 @@ def full(want=LEAST, who=None):
 
 def apps():
     """What work.py can have done here. (Blender has no official build for ARM computers.)"""
+    if osdep.MAC:
+        return ["mac"] if mac.missing() is None else []       # (apps for Mac and iPhone, in a macOS machine)
     vms = worker.missing() is None
     x86 = machines.HOST == machines.X86
     return [a for a, ok in (("render", x86 and (vms or native())), ("build", vms)) if ok]
@@ -314,7 +321,7 @@ def shown(mid, cfg=None):
     me = state.identity()["device"]
     return {"id": mid, "place": me, "place_name": peers.name_of(me),
             "hands": time.time() - _hands.get(mid, 0) < HANDS, "width": worker.WIDTH, "height": worker.HEIGHT,
-            "system_name": "Directly on the server" if cfg.get("native") else worker.SYSTEMS.get(cfg.get("system"), {}).get("name", "Linux"),
+            "system_name": "Directly on the server" if cfg.get("native") else "macOS" if cfg.get("system") == "mac" else worker.SYSTEMS.get(cfg.get("system"), {}).get("name", "Linux"),
             "work": bool(cfg.get("work")), "native": bool(cfg.get("native")),
             "install": worker.SYSTEMS.get(cfg.get("system"), {}).get("install", ""),
             **{k: cfg.get(k) for k in ("name", "system", "cores", "ram_gb", "owner", "state", "note", "made")}}
@@ -369,7 +376,7 @@ def work_machine(owner, app):
         mid = secrets.token_hex(4)
         os.makedirs(worker.folder(mid))
         store.save(os.path.join(worker.folder(mid), "machine.json"), {
-            "name": "Renders and compiling" if not box else "Renders", "system": "work", "work": True, "native": box,
+            "name": "Mac and iPhone apps" if app == "mac" else "Renders and compiling" if not box else "Renders", "system": "mac" if app == "mac" else "work", "work": True, "native": box,
             "cores": free(owner), "ram_gb": work_ram(owner), "owner": owner, "slot": paths.slot(),
             "state": "making", "note": "Starting…", "made": time.time()})
         _run(mid)
@@ -398,7 +405,9 @@ def _make(mid):
             raise WorkerError("It was switched off.")
     try:
         worker.limit(allowance() or LEAST)
-        if not cfg.get("native") and not os.path.exists(m.p("disk.qcow2")):
+        if cfg.get("system") == "mac":
+            m.make(lambda text: (note(text), wanted()))
+        elif not cfg.get("native") and not os.path.exists(m.p("disk.qcow2")):
             worker.ready_system(cfg["system"], cfg["cores"], cfg["ram_gb"], lambda text: (note(text), wanted()))
             worker.new_disk(cfg["system"], m)
         wanted()
@@ -456,6 +465,8 @@ def delete(mid):
         if t:
             t.join(200)
         vm(mid).kill()
+        if hasattr(vm(mid), "remove"):
+            vm(mid).remove()
         shutil.rmtree(worker.folder(mid), ignore_errors=True)
         _vms.pop(mid, None)
     threading.Thread(target=run, daemon=True).start()

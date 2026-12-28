@@ -50,7 +50,8 @@ def _read_setup(path):
 
 
 def _work(cmd, rest):
-    """render FILE.blend [frame=N | animation [first=N last=N]] | build FOLDER [COMMAND] [packages=…] |
+    """render FILE.blend [frame=N | animation [first=N last=N]] | build FOLDER [COMMAND] [packages=…]
+    [for=linux|windows|android|web|linux-arm64|device|mac|ios] |
     jobs [stop|again|delete ID]"""
     import time
 
@@ -67,8 +68,10 @@ def _work(cmd, rest):
         print("Which file?", file=sys.stderr)
         return 1
     job = {"path": os.path.abspath(rest[0])}
-    words = [w for w in rest[1:] if "=" not in w or cmd == "build" and not w.startswith("packages=")]
+    words = [w for w in rest[1:] if "=" not in w or cmd == "build" and not w.startswith(("packages=", "for="))]
     job.update(w.split("=", 1) for w in rest[1:] if w not in words)
+    if "for" in job:
+        job["target"] = job.pop("for")
     if cmd == "render":
         job["what"] = "animation" if "animation" in words else "picture"
     elif words:

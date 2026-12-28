@@ -14,14 +14,21 @@ to another one, and at the end the quick ones also try what a slow one still has
                 machines can't reach each other: everything goes through here (work/tunnel.py)
   other code    one computer builds it (the one with the most cores), or each of several commands has its own
 
-Jobs are done one after another and outlive the window and a restart of the service. For this
+  a mod for     each version is a piece
+  many versions
+How each kind of project is built, and for which systems, is in recipes.py; the tools come from work/tools.py.
+
+Work for all computers is done one after another, small builds next to it. Jobs outlive the window
+and a restart of the service. For this
 computer's own programs (compute.LocalServer):
   GET  /work                      {"jobs": […], "places": […]}
+  GET  /work/ID                   one of them
   POST /work/look {"path"}        what this would be: {"kind", "command", "packages", "note", …}
   POST /work {"path", …}          a new job (see new())
   POST /work/ID/stop | delete | again"""
 
 import glob
+import hashlib
 import json
 import os
 import platform
@@ -37,7 +44,7 @@ import time
 from .. import paths, store
 from ..vm import worker
 from ..vm.worker import WorkerError
-from . import compute, state
+from . import compute, recipes, state
 
 HERE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "work")
 IN = "/home/ai/work"               # in a machine; every job has a folder there
@@ -121,75 +128,34 @@ def _unzstd(path):
     return head
 
 
-JAVA = "openjdk-21-jdk-headless"
-
-# (file that tells, what it is, how it's built, packages, does the compiling spread over the computers?)
-KINDS = (
-    ("CMakeLists.txt", "CMake", 'cmake -S . -B build-server-link -DCMAKE_BUILD_TYPE=Release && cmake --build build-server-link -j"$JOBS"', "", True),
-    ("meson.build", "Meson", 'meson setup build-server-link --buildtype=release && meson compile -C build-server-link -j "$JOBS"', "", True),
-    ("Cargo.toml", "Rust", "cargo build --release", "cargo", False),
-    ("gradlew", "Gradle", "chmod +x gradlew && ./gradlew build", JAVA, False),
-    ("pom.xml", "Maven", "mvn -B package", f"maven {JAVA}", False),
-    ("go.mod", "Go", "mkdir -p out && go build -o out/ ./...", "golang", False),
-    ("Kbuild", "Linux kernel", 'make defconfig && make -j"$JOBS"', "libelf-dev libssl-dev bc cpio libdw-dev", True),
-    ("configure", "Configure", './configure && make -j"$JOBS"', "", True),
-    ("autogen.sh", "Autotools", './autogen.sh && ./configure && make -j"$JOBS"', "", True),
-    ("configure.ac", "Autotools", 'autoreconf -fi && ./configure && make -j"$JOBS"', "", True),
-    ("Makefile", "Make", 'make -j"$JOBS"', "", True),
-    ("makefile", "Make", 'make -j"$JOBS"', "", True),
-    ("GNUmakefile", "Make", 'make -j"$JOBS"', "", True),
-    ("package.json", "Node.js", "npm install && npm run build", "nodejs npm", False),
-    ("pyproject.toml", "Python", "python3 -m venv /tmp/v && /tmp/v/bin/pip install build && /tmp/v/bin/python -m build", "python3-dev", False),
-)
-ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst")
-
-
-def look(path):
-    """What a dropped file or folder would be: {"kind": "render" | "build", "name", "path", …}."""
+def look(path, target=None):
+    """What a dropped file or folder would be: {"kind": "render" | "build", "name", "path", …}. For code "targets"
+    says what it can be built for, and "command", "packages", "tools" and "spread" are the ones for TARGET."""
     path = os.path.abspath(os.path.expanduser(str(path or "")))
     if not os.path.exists(path):
         raise WorkerError("That file isn't there.")
     name = os.path.basename(path)
     if os.path.isfile(path) and re.search(r"\.blend\d*$", name):
         return {"kind": "render", "path": path, "name": os.path.splitext(name)[0], "blender": blend_version(path)}
-    if os.path.isfile(path) and (os.path.basename(path) in {k[0] for k in KINDS}):
+    if os.path.isfile(path) and (name in recipes.FILES or name.endswith((".sln", ".slnx", ".csproj", ".ino", ".uproject"))):
         path = os.path.dirname(path)  # (the CMakeLists.txt itself: its folder is meant)
         name = os.path.basename(path)
-    out = {"kind": "build", "path": path, "name": name, "command": "", "packages": "", "spread": False, "what": ""}
-    if os.path.isdir(path):
-        have = set(os.listdir(path))
-    elif name.endswith((".c", ".cpp", ".cc", ".cxx")):
-        cc = "gcc" if name.endswith(".c") else "g++"
-        stem = os.path.splitext(name)[0]
-        return dict(out, command=shlex.join([cc, "-O2", name, "-o", stem, "-lm"]), what="C" if cc == "gcc" else "C++", name=stem)
-    elif name.endswith(ARCHIVES):
-        have = _archive_names(path)
-        out["name"] = re.sub(r"(\.tar)?\.\w+$", "", name)
-    else:
-        raise WorkerError("Drop a .blend file to render, or a folder with code to build.")
-    for file, what, command, packages, spread in KINDS:
-        if file in have:
-            return dict(out, what=what, command=command, packages=packages, spread=spread)
-    return out  # (the person types the command)
-
-
-def _archive_names(path):
-    """The names at the top of an archive (inside its only folder, if that's all there is)."""
-    try:
-        if path.endswith(".zip"):
-            import zipfile
-            with zipfile.ZipFile(path) as z:
-                names = z.namelist()
+    out = {"kind": "build", "path": path, "name": name, "command": "", "packages": "", "tools": [], "spread": False, "what": "", "target": ""}
+    if os.path.isfile(path):
+        if name.endswith(tuple(recipes.SOURCES)):
+            out["name"] = os.path.splitext(name)[0]
+        elif name.endswith(recipes.ARCHIVES):
+            out["name"] = re.sub(r"(\.tar)?\.\w+$", "", name)
         else:
-            with tarfile.open(path) as t:
-                names = t.getnames()
-    except Exception:  # noqa: BLE001 - (.zst before Python 3.14, or broken: the person types the command)
-        return set()
-    parts = [n.removeprefix("./").strip("/").split("/") for n in names if n.strip("./")]
-    tops = {p[0] for p in parts}
-    if len(tops) == 1 and any(len(p) > 1 for p in parts):
-        return {p[1] for p in parts if len(p) > 1}
-    return tops
+            raise WorkerError("Drop a .blend file to render, or a folder with code to build.")
+    what, targets = recipes.look(path)
+    out.update(what=what, targets=targets, names={x: recipes.NAMES[x] for x in targets}, cannot=recipes.CLOSED.get(what, ""))
+    target = str(target or "") or next(iter(targets), "")
+    if target in targets:
+        out.update(targets[target], target=target)
+    elif target:
+        out.update(target=target, cannot=recipes.unknown_target(what, targets, target))
+    return out  # (without a command the person types it)
 
 
 # ---------------------------------------------------------------------- the files of a .blend
@@ -371,12 +337,14 @@ class Hand(threading.Thread):
                 raise WorkerError(m.get("note") or "Its machine was switched off.")
             self.job.check()
             time.sleep(1)
-        self.sh(f"rm -rf {IN}/* && mkdir -p {self.job.inside}")
+        # (what jobs that were cut off left behind. Others may be at work in there.)
+        others = " ".join(f"! -name {j}" for j in {*_running, self.job.id})
+        self.sh(f"find {IN} -mindepth 1 -maxdepth 1 {others} -exec rm -rf {{}} +; mkdir -p {self.job.inside}")
 
     def run_(self, command, heard=None, cancel=None):
         """Runs a command in the machine to its end. HEARD gets what it says ({…} of its SL: lines)
         and its whole output so far. (code, output)."""
-        j = self.call("POST", self.on("/run"), {"command": f"cd {self.job.inside}\n{command}", "wait": 1})
+        j = self.call("POST", self.on("/run"), {"command": f"cd {self.job.inside} 2>/dev/null\n{command}", "wait": 1})
         seen = set()
         while True:
             for line in re.findall(r"^SL:(\{.*\})$", j["out"], re.M):
@@ -449,6 +417,7 @@ class Hand(threading.Thread):
 
 class Job:
     app = ""
+    wide = True               # it uses every computer: only one of those at a time
 
     def __init__(self, jid):
         self.id = jid
@@ -475,7 +444,7 @@ class Job:
     def shown(self):
         with self.lock:
             out = {k: self.cfg.get(k) for k in ("id", "kind", "name", "path", "what", "state", "note", "error", "out", "made",
-                                                "started", "ended", "warnings", "progress", "result", "log")}
+                                                "started", "ended", "warnings", "progress", "result", "log", "target", "by")}
         hands = [h.shown() for h in self.hands.values()] if self.cfg.get("state") in ACTIVE else self.cfg.get("helpers") or []
         left = None
         p = self.cfg.get("progress") or 0
@@ -524,15 +493,18 @@ class Job:
                 t.start()
             for t in threads:
                 t.join(60)
-            for name in ("coming", *(["strips"] if self.cfg["state"] == "done" else []), "files.tar", "first.tar", "more.tar", "strips.tar", "film"):
+            for name in ("coming", *(["strips"] if self.cfg["state"] == "done" else []), "files.tar", "first.tar", "more.tar", "strips.tar", "film", "update.tar"):
                 p = os.path.join(self.base, name)
                 shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.path.exists(p) and os.remove(p)
 
     def last_one(self):
-        return not any(j.cfg.get("state") == "waiting" and j is not self for j in list(_jobs.values()))
+        return not any(j.cfg.get("state") in ACTIVE and j is not self for j in list(_jobs.values()))
 
     def fits(self, place):
         return self.app in (place.get("work") or [])
+
+    def alone(self):
+        """All computers are taken: it makes do with one, if it can."""
 
     def gather(self):
         """Puts every computer that chips in to work, also ones that turn up later, until it's done."""
@@ -540,17 +512,18 @@ class Job:
         while not self.over():
             self.check()
             for p in compute.places():
-                h = self.hands.get(p["device"])
-                if h and (not h.ended or not h.gone or time.time() - h.ended < 20 or h.tries >= 3):
-                    continue
-                if not self.fits(p):
-                    continue
-                new = Hand(self, p)
-                # (a computer that only had no room is asked again and again)
-                new.tries = h.tries + (not re.search(r"in use|too full", h.gone or "")) if h else 1
-                new.count = h.count if h else 0
-                self.hands[p["device"]] = new
-                new.start()
+                with _picking:     # (two jobs that start at once don't pick the same computer)
+                    h = self.hands.get(p["device"])
+                    if h and (not h.ended or not h.gone or time.time() - h.ended < 20 or h.tries >= 3):
+                        continue
+                    if not self.fits(p):
+                        continue
+                    new = Hand(self, p)
+                    # (a computer that only had no room is asked again and again)
+                    new.tries = h.tries + (not re.search(r"in use|too full", h.gone or "")) if h else 1
+                    new.count = h.count if h else 0
+                    self.hands[p["device"]] = new
+                    new.start()
             hands = list(self.hands.values())
             alive = [h for h in hands if not h.gone]
             if alive:
@@ -569,6 +542,8 @@ class Job:
 
     def nobody(self):
         """Why no computer helps yet."""
+        if self.app == "mac":
+            return NO_MAC
         if any(p for p in compute.places()):
             return ("The computers that chip in can't do this kind of work yet: update Server Link on them (or for renders: "
                     "ARM computers can't).")
@@ -635,8 +610,8 @@ class Job:
     def folder(self):
         """Where the result goes (made once)."""
         if not self.cfg.get("out") or not os.path.isdir(self.cfg["out"]):
-            out = _free_name(os.path.join(finished_folder(), re.sub(r'[\\/:*?"<>|]', "_", self.cfg["name"])))
-            os.makedirs(out)
+            out = os.path.join(self.base, "made") if self.cfg.get("by") and not self.cfg.get("finished") else _free_name(os.path.join(finished_folder(), re.sub(r'[\\/:*?"<>|]', "_", self.cfg["name"])))
+            os.makedirs(out, exist_ok=True)
             self.save(out=out)
         return self.cfg["out"]
 
@@ -912,6 +887,10 @@ class Render(Job):
 
 # ---------------------------------------------------------------------- code
 
+NO_MAC = ("No Mac chips in, and Apple only lets a Mac build this. On a Mac with Apple silicon turn on \"Chip in with compute\" in the "
+          "Network tab.")
+
+
 class Build(Job):
     """Building a project. A piece is one of its commands (mostly there's only one)."""
     app = "build"
@@ -920,6 +899,11 @@ class Build(Job):
         super().__init__(jid)
         self.commands = [c for c in self.cfg.get("commands") or []]
         self.spread = bool(self.cfg.get("spread")) and len(self.commands) == 1
+        self.versions = bool(self.cfg.get("versions")) and len(self.commands) == 1   # (not split up yet)
+        self.wide = self.spread or self.versions or len(self.commands) > 1
+        if self.cfg.get("target") in recipes.APPLE:
+            self.app = "mac"
+        self.key = self.cfg.get("keep") or ""      # the copy that stays in the machine, for a quick next build
         self.head = None          # the computer the build runs on, when the others compile for it
         self.wires = {}           # helper number -> stream to its machine
         self.head_wire = None
@@ -927,16 +911,29 @@ class Build(Job):
         self.hosts = {}           # helper number -> cores
         self.log = os.path.join(self.base, "log.txt")
         self.outs = {}
+        self.broken = False
+        self.parts = []           # a mod's versions, when they're shared out
 
     def fits(self, place):
-        if not super().fits(place) or place.get("arch") != self.arch:
+        if not super().fits(place) or place.get("arch") != self.arch and self.app != "mac":
             return False
-        if self.spread or len(self.commands) > 1:
+        if self.wide:
             return True
-        # (one computer does it all: only the biggest is asked, and the next one if that doesn't work)
-        others = [p for p in compute.places() if super(Build, self).fits(p) and p.get("arch") == self.arch and
+        # (one computer does it all: the one where it gets the most, and the next one if that doesn't work)
+        if any(not h.gone for d, h in self.hands.items() if d != place["device"]):
+            return False
+        others = [p for p in compute.places() if super(Build, self).fits(p) and (p.get("arch") == self.arch or self.app == "mac") and
                   not (p["device"] in self.hands and self.hands[p["device"]].gone)]
-        return not others or place["device"] == max(others, key=lambda p: (self.gets(p), p["device"]))["device"]
+        return not others or place["device"] == max(others, key=self.worth)["device"]
+
+    def alone(self):
+        if len(self.commands) == 1:
+            self.spread = self.versions = self.wide = False
+
+    def worth(self, place):
+        """How good a computer is for this build. (One that has built it before only compiles what changed.)"""
+        again = 2 if self.key and _kept().get(self.key) == place["device"] else 1
+        return self.gets(place) * again / (1 + busy(place["device"], self)), place["device"]
 
     def gets(self, place):
         """The cores this computer's work would get there."""
@@ -946,22 +943,31 @@ class Build(Job):
         own = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine())
         archs = [p.get("arch") for p in compute.places() if super(Build, self).fits(p)]
         self.arch = own if own in archs or not archs else archs[0]   # (code is built for one kind of processor)
-        path = self.cfg["path"]
-        if os.path.isdir(path):
-            self.pack(path)
-        else:
-            self.tar("files.tar", [(path, "project/" + os.path.basename(path))])
-        self.tar("first.tar", [(os.path.join(HERE, n), n) for n in ("collect.py", "tunnel.py")])
+        if "android" in (self.cfg.get("tools") or []):
+            self.arch = worker.machines.X86                          # (Google has no build tools for others)
+        if self.key and any(j.key == self.key for j in list(_running.values()) if j is not self and isinstance(j, Build)):
+            self.key = ""     # (the same project twice at once: this one starts from nothing)
+        self.pack(self.cfg["path"])
+        self.tar("first.tar", [(os.path.join(HERE, n), n) for n in ("collect.py", "tunnel.py", "tools.py", "update.py")])
         self.since = time.time()
-        self.share = Share(range(len(self.commands)), again=False)
+        if not self.versions:
+            self.share = Share(range(len(self.commands)), again=False)
 
     def pack(self, folder):
-        """The project without what a build or a package manager leaves behind."""
-        skip = {"node_modules", "target", ".gradle", "__pycache__", ".venv", "build-server-link"}
+        """The project as it is now, without what a build or a package manager leaves behind."""
         path = os.path.join(self.base, "files.tar")
-        with tarfile.open(path, "w") as t:
-            t.add(folder, "project", filter=lambda i: None if os.path.basename(i.name) in skip and i.isdir() or
-                  not (i.isreg() or i.isdir() or i.issym() or i.islnk()) else i)
+        if os.path.exists(path):      # (made when it was asked for: it may have changed since)
+            return
+        if not os.path.exists(folder):
+            raise WorkerError("The project isn't there any more.")
+        skip = {"node_modules", "target", ".gradle", "__pycache__", ".venv", "build-server-link", "build-windows", "build-arm64", "build-mac"}
+        with tarfile.open(path + ".part", "w") as t:
+            if os.path.isdir(folder):
+                t.add(folder, "project", filter=lambda i: None if os.path.basename(i.name) in skip and i.isdir() or
+                      not (i.isreg() or i.isdir() or i.issym() or i.islnk()) else i)
+            else:
+                t.add(folder, "project/" + os.path.basename(folder))
+        os.replace(path + ".part", path)
 
     def prepare(self, hand):
         hand.send(os.path.join(self.base, "first.tar"))
@@ -980,7 +986,19 @@ class Build(Job):
             return self.head is hand
 
     def help(self, hand):
-        if len(self.commands) > 1:
+        if self.versions:      # (all get ready at the same time, and the first one looks which versions there are)
+            self.setup(hand)
+            while self.versions:
+                with self.wire_lock:
+                    if self.head is None or self.head.gone:
+                        self.head = hand
+                if self.head is hand:
+                    self.split(hand)
+                    break
+                self.check()
+                hand.note = "Waiting"
+                time.sleep(0.5)
+        if self.share.all > 1:
             return super().help(hand)
         try:
             while not self.over():
@@ -1003,54 +1021,114 @@ class Build(Job):
                     _hang_up(wire)
 
     # -------------------------------------------------------------- the computer that builds
-    def do(self, hand, tasks):
-        n = tasks[0]
+    def setup(self, hand):
+        """The code and the tools for it, in a computer's machine."""
+        if getattr(hand, "set_up", False):
+            return
         hand.note = "Getting the code…"
-        hand.sh("rm -rf project out before.json")
+        hand.sh("rm -rf project out before.json env.sh")
         hand.send(os.path.join(self.base, "files.tar"))
-        packages = str(self.cfg.get("packages") or "").split()
-        if packages or os.path.isfile(os.path.join(self.cfg["path"], "debian", "control")):
-            hand.note = "Installing what it needs…"
-            install = "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends " + shlex.join(packages) if packages else \
-                "sudo DEBIAN_FRONTEND=noninteractive apt-get build-dep -y --no-install-recommends ./project"
-            code, out = hand.run_("sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/*.sources 2>/dev/null; "
-                                  f"sudo apt-get update -q && {install}")
-            if code and packages:
-                self.keep_log(out)
-                raise PieceFailed("Those packages couldn't be installed: " + (re.findall(r"^E: (.*)$", out, re.M) or ["?"])[0])
-            hand.sh("sudo update-distcc-symlinks || true")   # (another compiler may have come along)
-        # a single archive or a folder in it is the project
+        # a single archive or a folder in it is the project. One that's built again and again has a copy that stays.
         hand.sh("cd project && set -- * && if [ $# = 1 ] && [ -f \"$1\" ]; then case \"$1\" in "
                 "*.zip) unzip -q \"$1\" && rm \"$1\";; *.tar|*.tar.*|*.tgz) tar xf \"$1\" && rm \"$1\";; esac; fi\n"
                 f"cd {self.inside}/project; set -- *; if [ $# = 1 ] && [ -d \"$1\" ]; then ln -sfn \"project/$1\" ../source; "
-                "else ln -sfn project ../source; fi")
-        jobs, path, spread = "$(nproc)", "", self.spread and len(self.places_for()) > 1
+                "else ln -sfn project ../source; fi\n" + (f"cd {self.inside}; k=~/kept/{self.key}; mkdir -p $k && touch $k && "
+                                                          "python3 update.py project $k/project before.json && ln -sfn $k/project source\n" if self.key else ""))
+        if self.key:
+            _kept(self.key, hand.device)
+        if self.app == "mac":      # (Xcode and Homebrew are there)
+            hand.sh(": > env.sh")
+            hand.set_up = True
+            return
+        hand.note = "Getting ready to build…"
+
+        def heard(said, _):
+            hand.note = said.get("note") or hand.note
+        for tries in range(3):
+            code, out = hand.run_(f"SL_KEEP={self.key} SL_PACKAGES={shlex.quote(str(self.cfg.get('packages') or ''))} "
+                                  f"python3 tools.py source {shlex.join(self.cfg.get('tools') or [])}", heard)
+            if not code or not NETWORK.search(out):
+                break
+            time.sleep(10)
+        if code:
+            self.keep_log(re.sub(r"^SL:.*\n", "", out, flags=re.M))
+            raise PieceFailed(mistake(out))
+        hand.set_up = True
+
+    def split(self, hand):
+        """A mod for many versions of Minecraft: each version is a piece, and every computer takes some."""
+        projects = []
+        if len(self.places_for()) > 1:
+            hand.note = "Looking which versions there are…"
+            for tries in range(3):
+                code, out = hand.run_(". ./env.sh; cd source/ && chmod +x gradlew && ./gradlew -I ~/tools/list.gradle help")
+                found = re.search(r"^SL-PROJECTS (.*)$", out, re.M)
+                if found or not NETWORK.search(out):
+                    break
+            projects = found[1].split() if found else []
+            if len(projects) < 3 or not all(re.fullmatch(r"[:\w.\-]*:\d+\.\d[\w.\-]*", p) for p in projects):
+                projects = []        # (something else: built in one go)
+        self.parts = projects
+        self.spread = False
+        self.head = None if projects else hand
+        self.share = Share(range(max(1, len(projects))), again=False)
+        self.versions = False
+
+    def at_once(self, hand):
+        if not self.parts:
+            return 1
+        with self.share.cond:
+            left = len(self.share.todo)
+        helpers = sum(1 for h in self.hands.values() if not h.gone)
+        return max(1, min(-(-left // (2 * max(1, helpers))), max(2, hand.cores)))
+
+    def do(self, hand, tasks):
+        if self.broken:      # (it doesn't build: nobody has to try again, and the log stays the one that says why)
+            raise Stopped()
+        self.setup(hand)
+        n = tasks[0]
+        command = self.commands[n] if not self.parts else \
+            "chmod +x gradlew && ./gradlew --configure-on-demand --continue " + " ".join(f"{self.parts[i]}:build" for i in tasks)
+        with _picking:
+            others = busy(hand.device, self)
+        jobs, path, spread = f"$(( ($({'sysctl -n hw.ncpu' if self.app == 'mac' else 'nproc'}) + {others}) / {others + 1} ))", "", self.spread and len(self.places_for()) > 1
         if spread:
             self.connect(hand)
             jobs = str(sum(self.gets(p) for p in self.places_for()) + 2)
             path = "export PATH=/usr/lib/distcc:$PATH DISTCC_FALLBACK=1 DISTCC_IO_TIMEOUT=600\n"
-        hand.note = "Building" + (f" ({n + 1} of {len(self.commands)})" if len(self.commands) > 1 else "")
+        hand.note = "Building" + (" " + ", ".join(self.parts[i].strip(":") for i in tasks[:3]) + (" and more" if len(tasks) > 3 else "") if self.parts else
+                                  f" ({n + 1} of {len(self.commands)})" if len(self.commands) > 1 else "")
         self.say("")
         started = time.time()
 
         def heard(_, out):
-            self.keep_log(out, n)
+            if not self.broken:
+                self.keep_log(out, n)
             p = progress(out)
-            if p and len(self.commands) == 1:
+            if p and self.share.all == 1:
                 self.step(p * 0.98, 1)
-        script = (f"python3 collect.py before source/ before.json\n{path}export JOBS={jobs}\nexport MAKEFLAGS=-j$JOBS\ncd source/ || exit 1\n"
-                  f"( {self.commands[n]}\n)\ncode=$?\ncd {self.inside}\n[ $code = 0 ] && python3 collect.py after source/ before.json out\nexit $code")
-        code, out = hand.run_(script, heard)
-        self.keep_log(out, n)
+        first = not getattr(hand, "built", False)
+        hand.built = True
+        script = (("" if self.key and first else "python3 collect.py before source/ before.json\n") + f"rm -rf out\n. ./env.sh\n{path}export JOBS={jobs}\n"
+                  f"export MAKEFLAGS=-j$JOBS\ncd source/ || exit 1\n( {command}\n)\ncode=$?\ncd {self.inside}\n"
+                  "[ $code = 0 ] && python3 collect.py after source/ before.json out\nexit $code")
+        for tries in range(6):
+            code, out = hand.run_(script, heard)
+            self.keep_log(out, n)
+            if not code or tries == 5 or not NETWORK.search(out):
+                break
+            hand.note = "A download didn't work: trying again…"
+            time.sleep(15 * (tries + 1))
         if code:
-            errors = re.findall(r"^.*(?:\berror\b|\bError\b|not found|No such file).*$", out, re.M)
-            raise PieceFailed(f"The build ended with an error: {(errors or out.strip().splitlines() or ['?'])[0].strip()[:300]}")
+            self.broken = True
+            raise PieceFailed(f"The build ended with an error: {mistake(out)}")
         got = hand.fetch("out")
         with self.lock:
             Render.bring(got, self.folder())
             shutil.rmtree(got, ignore_errors=True)
-        hand.count += 1
-        self.share.finish(hand.device, n)
+        for i in tasks:
+            hand.count += 1
+            self.share.finish(hand.device, i)
         self.step(len(self.share.done), self.share.all)
         self.save(took=time.time() - started)
 
@@ -1121,6 +1199,9 @@ class Build(Job):
 
     def assist(self, hand):
         """This computer compiles what the build machine sends it, until the build is over."""
+        if "-linux-gnu" in str(self.cfg.get("packages")) or "mingw" in str(self.cfg.get("packages")):
+            hand.note = "Installing the compiler…"      # (for Windows or ARM: this one compiles for it too)
+            hand.sh(f"mkdir -p none; SL_PACKAGES={shlex.quote(' '.join(x for x in self.cfg['packages'].split() if x.startswith(('gcc-', 'g++-'))))} python3 tools.py none")
         version = hand.sh("gcc -dumpfullversion; g++ -dumpfullversion")
         if version != getattr(self.head, "compiler", version):
             raise WorkerError(f"Its compiler is another version than on {self.head.name_}. Delete its \"Renders and compiling\" machine "
@@ -1184,6 +1265,32 @@ def _hang_up(sock):
             pass
 
 
+# what a build says when a server on the internet was busy or away for a moment
+NETWORK = re.compile(r"status code (?:429|50[0234])|HTTP (?:Error )?(?:429|50[0234])|Too Many Requests|Connection (?:reset|timed out|refused by)|Read timed out|"
+                     r"connect timed out|Temporary failure (?:in name resolution|resolving)|UnknownHostException|Remote host terminated the handshake|"
+                     r"ETIMEDOUT|ECONNRESET|EAI_AGAIN|spurious network error|the download was cut off", re.I)
+
+
+def mistakes(out):
+    """The lines of a build's output that say what's wrong, the first ones first."""
+    lines = [x.strip() for x in out.splitlines()]
+    sure = [x for x in lines if re.search(r"(?:^|[\s:])(?:fatal )?error(?:\[\w+\]|\s+\w+\d+)?:|^e: |: error |^E: |not found$|No such file|undefined reference|^SyntaxError|cannot find symbol", x, re.I)
+            and not re.search(r"^warning|level=warning|0 error", x, re.I)]
+    mine = [x[1:].strip() for x in lines if x.startswith("⨯")]      # (electron-builder; the programs it runs say a lot)
+    sure = mine or sure
+    if not sure and "* What went wrong:" in lines:      # (Gradle)
+        i = lines.index("* What went wrong:")
+        sure = [" ".join(x for x in lines[i + 1:i + 5] if x and not x.startswith("*"))]
+    return sure or [x for x in lines if re.search(r"error|fail", x, re.I)] or [x for x in lines if x][-1:] or ["?"]
+
+
+def mistake(out):
+    """The first one, with its place (Rust says it in the next line)."""
+    first = mistakes(out)[0]
+    place = re.search(re.escape(first) + r"\s*\n\s*-->\s*(\S+)", out)
+    return (re.sub(r"^error:\s*", "", first) + (f" ({place[1]})" if place else ""))[:300]
+
+
 def progress(out):
     """How far a build says it is (0 to 1), or None: "[ 45%]" (CMake) or "[12/340]" (Ninja)."""
     last = None
@@ -1221,14 +1328,64 @@ def _start():
             _worker["thread"].start()
 
 
+_running = {}                 # the jobs at work now
+_picking = threading.RLock()
+
+
+def busy(device, but=None):
+    """How many builds of other jobs a computer has right now."""
+    return sum(1 for j in list(_running.values()) if j is not but and isinstance(j, Build) for d, h in list(j.hands.items())
+               if d == device and not h.gone and not h.ended and (not j.wide or j.head is h or j.parts))
+
+
+def _room():
+    """How many builds that need one computer each may run at once: one for every 4 cores."""
+    return sum(max(1, p.get("cores", 0) // 4) for p in compute.places() if p.get("work"))
+
+
 def _work():
+    """Starts jobs: one that uses all computers at a time, and as many small builds next to it as there's room for."""
     while True:
-        waiting = sorted((j for j in list(_jobs.values()) if j.cfg.get("state") == "waiting" and not j.stopping),
+        waiting = sorted((j for i, j in list(_jobs.items()) if j.cfg.get("state") == "waiting" and not j.stopping and i not in _running),
                          key=lambda j: j.cfg.get("made", 0))
-        if not waiting:
-            time.sleep(1)
-            continue
-        waiting[0].go()
+        for j in waiting:
+            now = list(_running.values())
+            if j.wide and any(x.wide for x in now) and sum(not x.wide for x in now) < _room():
+                j.alone()      # (better on one computer now than on all of them later)
+            if j.wide and any(x.wide for x in now) or not j.wide and now and sum(not x.wide for x in now) >= _room():
+                continue
+            _running[j.id] = j
+            threading.Thread(target=_one, args=(j,), daemon=True).start()
+        time.sleep(0.5)
+
+
+def _one(j):
+    try:
+        j.go()
+    finally:
+        _running.pop(j.id, None)
+        _tidy()
+
+
+def _tidy(keep=20):
+    """Of what the AI had built the last ones stay: nobody would ever remove hundreds."""
+    old = sorted((j for j in list(_jobs.values()) if j.cfg.get("by") and j.cfg.get("state") not in ACTIVE and j.id not in _running),
+                 key=lambda j: j.cfg.get("ended") or 0)
+    for j in old[:-keep]:
+        _jobs.pop(j.id, None)
+        shutil.rmtree(j.base, ignore_errors=True)
+
+
+def _kept(key=None, device=None):
+    """Which computer has the copy of a project from last time."""
+    path = os.path.join(root(), "kept.json")
+    with _picking:
+        all_ = store.load(path, {})
+        if key and all_.get(key) != device:
+            all_.pop(key, None)
+            all_[key] = device
+            store.save(path, dict(list(all_.items())[-200:]))
+        return all_
 
 
 def sync():
@@ -1240,11 +1397,14 @@ def sync():
 def new(d):
     """A job from what the window or the command line asks: {"path", for a .blend: "what": "picture" |
     "animation", "frame" | "first", "last"; for code: "command" (several lines), "each" (every line is a
-    build of its own, on its own computer), "packages", "spread"}."""
+    build of its own, on its own computer), "packages", "tools", "spread", "target" (one of look()'s "targets"),
+    "keep" (true: the machine keeps a copy, so building it again only compiles what changed; or a name for the project
+    when its folder isn't always the same), "by" (who asked, when it wasn't the person: the result stays with the job
+    then, unless "finished" is true)}."""
     if not state.network():
         raise WorkerError("This computer isn't in a network. Make one or join one first.")
     _load()
-    info = look(d.get("path"))
+    info = look(d.get("path"), d.get("target"))
     jid = os.urandom(4).hex()
     cfg = {"id": jid, "kind": info["kind"], "name": info["name"], "path": info["path"], "state": "waiting", "note": "Waiting for its turn",
            "made": time.time(), "progress": 0}
@@ -1259,15 +1419,24 @@ def new(d):
     else:
         command = str(d.get("command") or info["command"]).strip()
         if not command:
-            raise WorkerError("How is it built? Type the command.")
+            raise WorkerError(info["cannot"] or "How is it built? Type the command.")
+        own = command == info["command"].strip()
+        if info["target"] in recipes.APPLE and not any("mac" in (p.get("work") or []) for p in compute.places()):
+            raise WorkerError(NO_MAC)
         lines = [c.strip() for c in command.splitlines() if c.strip()]
         spread = d.get("spread")
         cfg.update(what=info["what"], commands=lines if d.get("each") else [command],
                    packages=str(info["packages"] if d.get("packages") is None else d["packages"]).replace(",", " "),
+                   tools=[str(x) for x in (info["tools"] if d.get("tools") is None else d["tools"])],
+                   target=info["target"], versions=own and bool(info.get("versions")), by=str(d.get("by") or "")[:60],
+                   keep=hashlib.sha256(f"{info['path'] if d.get('keep') is True else d.get('keep')}|{info['target']}".encode()).hexdigest()[:16]
+                   if d.get("keep") and os.path.isdir(info["path"]) else "", finished=bool(d.get("finished")),
                    spread=bool(info["spread"] or command != info["command"] and re.search(r"make|ninja|meson|\bg?cc\b|g\+\+", command))
                    if spread is None else bool(spread))
         os.makedirs(base)
     store.save(os.path.join(base, "job.json"), cfg)
+    if cfg["kind"] == "build" and d.get("by"):
+        Build(jid).pack(info["path"])      # (whoever asked goes on changing it)
     j = _jobs[jid] = (Render if cfg["kind"] == "render" else Build)(jid)
     _start()
     return j.shown()
@@ -1316,12 +1485,14 @@ def serve(h, method, path):
         _load()
         return _send_json(h, 200, {"jobs": [j.shown() for j in sorted(_jobs.values(), key=lambda j: -j.cfg.get("made", 0))],
                                    "places": compute.places()})
+    if path.count("/") == 2 and method == "GET":
+        return _send_json(h, 200, _find(path.rsplit("/", 1)[1]).shown())
     if method == "POST":
         d = h.read_json(1 << 20)
         if path == "/work":
             return _send_json(h, 200, new(d))
         if path == "/work/look":
-            return _send_json(h, 200, look(d.get("path")))
+            return _send_json(h, 200, look(d.get("path"), d.get("target")))
         parts = path.split("/")[2:]
         if len(parts) == 2 and parts[1] in ("stop", "delete", "again"):
             {"stop": stop, "delete": delete, "again": again}[parts[1]](parts[0])

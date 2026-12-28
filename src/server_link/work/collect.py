@@ -13,7 +13,8 @@ import sys
 SKIP = {".git", "CMakeFiles", "node_modules", ".gradle", "deps", "incremental", ".fingerprint", "meson-private", "meson-info",
         "__pycache__", ".venv", ".cache", "tmp", "caches", "autom4te.cache", ".deps"}
 MADE = (".so", ".a", ".jar", ".deb", ".rpm", ".exe", ".dll", ".apk", ".aab", ".whl", ".appimage", ".zst", ".xz", ".gz", ".zip", ".pdf",
-        ".wasm", ".iso", ".img", ".bin", ".elf", ".hex", ".uf2", ".ko")
+        ".wasm", ".iso", ".img", ".bin", ".elf", ".hex", ".uf2", ".ko", ".ipa", ".dmg", ".pck",
+        ".msi", ".crate", ".nupkg")
 
 
 def files(folder):
@@ -36,7 +37,9 @@ def product(path):
     if name.endswith((".o", ".lo", ".obj", ".rmeta", ".rlib")) or not os.path.isfile(path):
         return False
     with open(path, "rb") as f:
-        return f.read(4) == b"\x7fELF"
+        head = f.read(4)
+    # (programs for Linux and Mac have no ending)
+    return head in (b"\x7fELF", b"\xcf\xfa\xed\xfe") or head == b"\xca\xfe\xba\xbe" and not name.endswith(".class")
 
 
 what, folder, listed = sys.argv[1:4]

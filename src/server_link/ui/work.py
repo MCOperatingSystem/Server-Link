@@ -6,7 +6,7 @@ import os
 
 from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QLineEdit, QMenu, QMessageBox,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QLineEdit, QMenu, QMessageBox,
                              QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSpinBox, QToolButton, QVBoxLayout, QWidget)
 
 from ..node import compute
@@ -133,26 +133,36 @@ class BuildDialog(QDialog):
         self.setMinimumWidth(560)
         lay = QVBoxLayout(self)
         lay.addWidget(label(f"Build {html(info['name'])}", "title"))
-        if info["what"]:
-            text = f"This is a {html(info['what'])} project. " + (
-                "Its C and C++ files are compiled on all computers at once." if info["spread"] else
-                "This kind of code can't be split over computers, so the one with the most cores builds it.")
-        else:
-            text = "No build file that Server Link knows is in there. Type the command that builds it."
-        lay.addWidget(label(text))
+        self.info, self.targets = info, info.get("targets") or {}
+        self.about = label("")
+        lay.addWidget(self.about)
+        self.target = QComboBox()
+        for name in self.targets:
+            self.target.addItem(info["names"][name], name)
+        row = QHBoxLayout()
+        what = label("Build it for:")
+        what.setWordWrap(False)
+        row.addWidget(what)
+        row.addWidget(self.target)
+        row.addStretch()
+        if len(self.targets) > 1:
+            lay.addLayout(row)
+        self.suggested = info["command"]
         lay.addWidget(label("Command:"))
         self.command = QPlainTextEdit(info["command"])
         self.command.setMaximumHeight(90)
         lay.addWidget(self.command)
         self.each = QCheckBox("Every line is a build of its own: give each to a different computer")
         self.each.setVisible(False)
-        self.command.textChanged.connect(lambda: self.each.setVisible(len(self.command.toPlainText().strip().splitlines()) > 1))
+        self.command.textChanged.connect(lambda: self.each.setVisible(
+            self.command.toPlainText() != self.suggested and len(self.command.toPlainText().strip().splitlines()) > 1))
         lay.addWidget(self.each)
         lay.addWidget(label("Debian packages it needs (leave it as it is if you don't know):"))
         self.packages = QLineEdit(info["packages"])
         self.packages.setPlaceholderText("libsdl2-dev libpng-dev")
         lay.addWidget(self.packages)
-        lay.addWidget(label("It's built on Debian 13 in virtual machines. Your folder isn't changed.", "muted"))
+        self.where = label("", "muted")
+        lay.addWidget(self.where)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.go = buttons.addButton("Build", QDialogButtonBox.ButtonRole.AcceptRole)
         self.go.setDefault(True)
@@ -161,9 +171,32 @@ class BuildDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
+        self.show_target()
+        self.target.currentIndexChanged.connect(self.show_target)
+
+    def show_target(self, *_):
+        """How it's built for the system that's picked."""
+        info = dict(self.info, **self.targets.get(self.target.currentData(), {}))
+        from .app import html
+        apple = self.target.currentData() in ("mac", "ios")
+        if info["what"] and not info.get("cannot"):
+            how = "Apple only lets a Mac build this, so a Mac that chips in does it." if apple else \
+                "Its C and C++ files are compiled on all computers at once." if info["spread"] else \
+                "If it's for many versions of Minecraft, the computers share them." if info.get("versions") else \
+                "This kind of code can't be split over computers, so one with many free cores builds it."
+            text = f"This is a {html(info['what'])} project. " + html(info.get("note") or "") + " " + how
+        else:
+            text = html(info.get("cannot") or "No build file that Server Link knows is in there. Type the command that builds it.")
+        self.about.setText(text)
+        self.suggested = info["command"]
+        self.command.setPlainText(info["command"])
+        self.packages.setText(info["packages"])
+        self.packages.setEnabled(not apple)
+        self.where.setText("It's built in a macOS virtual machine. Nobody has tested this on a real Mac yet. Your folder isn't changed." if apple else
+                           "It's built on Debian 13 in virtual machines, and what it needs is installed there. Your folder isn't changed.")
 
     def answer(self):
-        return {"command": self.command.toPlainText(), "packages": self.packages.text(),
+        return {"command": self.command.toPlainText(), "packages": self.packages.text(), "target": self.target.currentData(),
                 "each": not self.each.isHidden() and self.each.isChecked()}
 
 
@@ -202,6 +235,8 @@ class JobCard(QFrame):
         self.key, self.job = repr(j), j
         state, active = j["state"], j["state"] in ("waiting", "working")
         kind = {"picture": "Picture", "animation": "Animation"}.get(j["what"]) if j["kind"] == "render" else f"{html(j['what'])} build".strip()
+        system = {"windows": "Windows", "android": "Android", "web": "the web", "linux-arm64": "Linux on ARM", "mac": "Mac", "ios": "iPhone and iPad"}.get(j.get("target"))
+        kind += (f" for {system}" if system and j["kind"] == "build" else "") + (f" · asked by {html(j['by'])}" if j.get("by") else "")
         time_ = (j.get("ended") or 0) - (j.get("started") or 0)
         after = {"done": f"done in {minutes(time_)}", "failed": "didn't work", "stopped": "stopped"}.get(state) or (
             f"about {minutes(j['left'])} left" if j.get("left") else "waiting" if state == "waiting" else "working")
