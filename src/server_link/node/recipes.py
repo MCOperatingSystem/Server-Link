@@ -287,9 +287,10 @@ def _platformio(p):
 
 def _arduino(p):
     return "Arduino", {"device": t(
-        # (the folder has to have the main file's name, and here it's called something else)
-        's=$(grep -lE "void +setup *\\(" *.ino | head -1); d=$(mktemp -d) && ln -s "$(pwd -P)" "$d/${s%.ino}" && '
-        'arduino-cli compile -b "${BOARD:-arduino:avr:uno}" --output-dir out "$d/${s%.ino}"', "", ["arduino"],
+        # (the folder has to have the main file's name, and a link to it isn't enough)
+        's=$(grep -lE "void +setup *\\(" *.ino | head -1); d="$(dirname "$(pwd -P)")/sketch/${s%.ino}" && '
+        'rm -rf "$d" && mkdir -p "$d" && cp -a . "$d" && rm -rf "$d/out" && '
+        'arduino-cli compile -b "${BOARD:-arduino:avr:uno}" --output-dir out "$d"', "", ["arduino"],
                                    note="For an Arduino Uno. For another board put BOARD=… in front (BOARD=esp32:esp32:esp32).")}
 
 
