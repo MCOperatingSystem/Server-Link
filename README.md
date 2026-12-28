@@ -33,9 +33,17 @@ A few clicks for everything, no wiring:
 - **Heavy work**: drop a .blend or a folder with code in the *Heavy work* tab and every computer that chips in
   works on it at once (`server-link render`, `server-link build`). Animations are split by frame, one Cycles
   picture into strips (noise removal and compositing happen after they're put together, so there are no
-  seams), C and C++ with distcc. Eevee pictures and other languages go to one computer. Files are rendered with
-  the Blender version they were saved with. Physics nobody baked is worked out once, for all computers. A
+  seams), C and C++ with distcc, a mod for many versions of Minecraft by version. Eevee pictures and other
+  languages go to one computer, several builds next to each other. Files are rendered with the Blender version they were saved with. Physics nobody baked is worked out once, for all computers. A
   computer that goes away gives its part to the others. The result is in *Server Link/Finished*.
+- **Builds of every kind, for every system**: Minecraft mods, Android apps, C, C++, Rust, Go, Zig, .NET, Java, Node.js,
+  Electron, Tauri, Flutter, Godot, Python, Debian, Fedora and Arch packages, Arduino and other microcontrollers. The
+  right compilers, SDKs and Java versions are downloaded in the virtual machine (`src/server_link/work/tools.py`), and what
+  a project can be built for (Linux, Windows, ARM, Android, the web, …) is picked from a list (`server-link build FOLDER
+  for=windows`). Unity and Unreal projects need their own editors. MCOS AI's coders use the same (`build_project`).
+- **Apps for Mac and iPhone** are only built when they're picked, on a Mac with Apple silicon and macOS 26 or newer that
+  chips in: in a macOS virtual machine ([tart](https://tart.run), shut off from the home network with softnet). iPhone apps come
+  out unsigned: an iPhone only takes them signed with somebody's Apple account. **Nobody has tested this on a real Mac.**
 - **Servers and compute**: everything chipped in runs in virtual machines, except on computers with the server
   package. Their admin sets how much everyone gets (up to 100%), an admin's own work always gets 100%, and
   renders run on the server itself, shut in a sandbox (bubblewrap: no network, none of its files), so they
