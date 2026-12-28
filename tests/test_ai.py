@@ -9,6 +9,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -111,6 +112,13 @@ class AiTest(unittest.TestCase):
                 lines = [json.loads(x) for x in r.read().splitlines() if x.strip()]
             self.assertEqual("".join(x.get("message", {}).get("content", "") for x in lines), "Hello from the big PC")
             self.assertEqual(FakeOllama.asked[-1][0], "/api/chat")
+            # and on an address of its own, for teams of AIs that use several computers
+            with open(os.path.join(os.path.dirname(link), "ai-computers.json")) as f:
+                rows = json.load(f)["computers"]
+            self.assertEqual([(r["name"], r["server"]) for r in rows], [("Bigpc", big.device)])
+            self.assertNotEqual(rows[0]["host"], data["host"])
+            with direct.open(f"http://{rows[0]['host']}/api/version", timeout=20) as r:
+                self.assertEqual(json.load(r)["version"], "9.9.9")
             self.kept_ready()
             # what the assistant doesn't need isn't passed on
             try:
@@ -127,6 +135,36 @@ class AiTest(unittest.TestCase):
             for m in (big, laptop):
                 m.stop()
             runner.shutdown()
+
+    def test_several_ai_computers(self):
+        """Each gets its own address and is called there; one that goes away leaves the list."""
+        home = tempfile.mkdtemp()
+        on = {"b": {"ready": True, "specs": {"cpu_threads": 8}}, "a": {"ready": True, "specs": {}},
+              "slow": {"ready": False}}
+        called = []
+
+        def no(self, device):
+            called.append(device)
+            raise ai.peers.PeerError("off")
+        with mock.patch.object(ai, "network_ais", lambda: on), mock.patch.object(ai, "name_of", str.upper), \
+                mock.patch.object(ai.paths, "config", lambda: home), mock.patch.object(ai.Ready, "take", no):
+            c = ai.Computers()
+
+            def rows():
+                c.keep()
+                with open(c.path()) as f:
+                    return json.load(f)["computers"]
+            first = rows()
+            self.assertEqual([(r["name"], r["specs"]) for r in first], [("A", {}), ("B", {"cpu_threads": 8})])
+            self.assertEqual(rows(), first, "the addresses stay")
+            for r in first:
+                with self.assertRaises(urllib.error.HTTPError):
+                    direct.open(f"http://{r['host']}/api/version", timeout=10)
+            self.assertEqual(called, ["a", "b"])
+            del on["a"]
+            self.assertEqual(rows(), first[1:])
+            on.clear()
+            self.assertEqual(rows(), [])
 
     def kept_ready(self):
         """A connection kept for the next call is used, and one that died meanwhile isn't."""

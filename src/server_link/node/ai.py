@@ -9,7 +9,10 @@ runner calls the assistant needs).
 On every other computer: the service answers on 127.0.0.1:11436 like an Ollama would and passes
 each call on to the network's AI, and it writes ~/.config/server-link/local-ai.json, which the
 MCOS AI reads: it then runs its models on that computer, with no pairing (a private chat
-still never leaves the computer it's typed on: the assistant keeps those on its own)."""
+still never leaves the computer it's typed on: the assistant keeps those on its own).
+
+A network can have several AI computers. Each has an address of its own here too, listed in
+~/.config/server-link/ai-computers.json, so that MCOS AI can spread a team of AIs over them."""
 
 import json
 import os
@@ -392,10 +395,11 @@ class Ready:
 
 
 class Proxy:
-    """127.0.0.1:11436 on this computer, answering like an Ollama: every call goes to the network's AI."""
+    """127.0.0.1:11436 on this computer, answering like an Ollama: every call goes to the network's AI,
+    or to one particular computer's (then on any free port)."""
 
-    def __init__(self):
-        self.sock, self.port = None, None
+    def __init__(self, device=None):
+        self.device, self.sock, self.port = device, None, None
         self.ready = Ready()
 
     def start(self):
@@ -404,13 +408,14 @@ class Proxy:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if not osdep.WINDOWS:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        for port in (int(os.environ.get("SERVER_LINK_AI_PORT") or PROXY_PORT), 0):
+        first = [] if self.device else [int(os.environ.get("SERVER_LINK_AI_PORT") or PROXY_PORT)]
+        for port in (*first, 0):
             try:
                 s.bind(("127.0.0.1", port))
                 break
             except OSError:
                 continue
-        s.listen(16)
+        s.listen(128)
         self.sock, self.port = s, s.getsockname()[1]
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -436,11 +441,12 @@ class Proxy:
             _no_waiting(c)
             c.settimeout(60)
             head = _read_head(f)
-            device = best()
             if head is None:
                 return
+            device = self.device if self.device in network_ais() else None if self.device else best()
             if not device:
-                return _answer(c, 503, "No computer in the network is a connected AI right now.")
+                return _answer(c, 503, f"{name_of(self.device)}'s AI isn't on right now." if self.device else
+                               "No computer in the network is a connected AI right now.")
             try:
                 remote = self.ready.take(device)
             except peers.PeerError as e:
@@ -519,6 +525,38 @@ def keep_link(proxy):
             os.remove(path)
         except OSError:
             pass
+
+
+class Computers:
+    """Every AI computer of the network on an address of its own, for a team of AIs. This is also there on
+    a computer that is an AI itself. MCOS AI reads the list from ai-computers.json."""
+
+    def __init__(self):
+        self.proxies = {}
+
+    @staticmethod
+    def path():
+        return os.path.join(paths.config(), "ai-computers.json")
+
+    def keep(self):
+        ais = {d: v for d, v in network_ais().items() if v.get("ready")}
+        for d in [d for d in self.proxies if d not in ais]:
+            self.proxies.pop(d).stop()
+        rows = []
+        for d, info in sorted(ais.items()):
+            p = self.proxies.get(d)
+            if p is None:
+                p = Proxy(d)
+                try:
+                    p.start()
+                except OSError:
+                    continue
+                self.proxies[d] = p
+            rows.append({"server": d, "name": name_of(d), "host": f"127.0.0.1:{p.port}",
+                         "specs": info.get("specs") or {}})
+        new = {"by": "server-link", "computers": rows}
+        if store.load(self.path(), {"by": "server-link", "computers": []}) != new:
+            store.save(self.path(), new)
 
 
 def _detached():
