@@ -18,6 +18,8 @@ A few clicks for everything, no wiring:
   `~/.config/server-link/local-ai.json`, which the assistant reads. On the AI computer the
   service keeps the assistant's AI runner going (`mcos-local-ai --start-runner`) or uses an
   Ollama already there. A private chat never leaves the computer it's typed on.
+  Several computers can be switched on: each also has an address of its own, listed in
+  `~/.config/server-link/ai-computers.json`, so MCOS AI can spread a team of AIs over them.
 - **Encrypted end to end**: every network has its own key (on the admins' machines). It
   signs a certificate for each machine that joins with the code; machines only talk to
   each other over TLS 1.3 with those certificates, always with **AES-256** (GCM; a connection

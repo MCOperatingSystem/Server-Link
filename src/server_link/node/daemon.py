@@ -672,7 +672,7 @@ def main(host="0.0.0.0", announce=None):
     from ..vm.machines import Keeper
     vms = Keeper()
     from . import ai
-    ai_proxy = ai.Proxy()
+    ai_proxy, ai_computers = ai.Proxy(), ai.Computers()
     try:
         ai_proxy.start()
     except OSError as e:
@@ -727,6 +727,7 @@ def main(host="0.0.0.0", announce=None):
                 if n % 5 == 0:
                     sync_plans()
                     ai.keep_link(ai_proxy)
+                    ai_computers.keep()
                     if ai.here_on():
                         threading.Thread(target=ai.keep_runner, daemon=True).start()
                     keep_keys()
