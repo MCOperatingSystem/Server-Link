@@ -43,15 +43,15 @@ class Container(worker.Vm):
         return 1 if self.running() else None
     def start(self, cores, ram_gb, seed=None):
         os.makedirs(self.base, exist_ok=True)
-        subprocess.run(["docker", "rm", "-f", self.name()], capture_output=True)
-        subprocess.run(["docker", "run", "-d", "--privileged", "--name", self.name(), "--init", *os.environ.get("KINDS_DOCKER", "").split(), {IMAGE!r}, "sleep", "infinity"],
+        subprocess.run(["docker", "rm", "-fv", self.name()], capture_output=True)
+        subprocess.run(["docker", "run", "-d", "--privileged", "--name", self.name(), "--init", "-v", "/var/lib/containers", *os.environ.get("KINDS_DOCKER", "").split(), {IMAGE!r}, "sleep", "infinity"],
                        check=True, capture_output=True)
     def wait_ssh(self, timeout=300, check="true"):
         pass
     def ssh_argv(self, command):
         return ["docker", "exec", "-i", "-u", "ai", self.name(), "bash", "-c", command]
     def kill(self):
-        subprocess.run(["docker", "rm", "-f", self.name()], capture_output=True)
+        subprocess.run(["docker", "rm", "-fv", self.name()], capture_output=True)
     stop = kill
 
 worker.Vm = Container
@@ -342,4 +342,4 @@ finally:
         m.proc.kill()
     if mode == "containers":
         for n in subprocess.run(["docker", "ps", "-aq", "--filter", "name=slk-"], capture_output=True, text=True).stdout.split():
-            subprocess.run(["docker", "rm", "-f", n], capture_output=True)
+            subprocess.run(["docker", "rm", "-fv", n], capture_output=True)

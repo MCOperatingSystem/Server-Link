@@ -22,6 +22,7 @@ Work for all computers is done one after another, small builds next to it. Jobs 
 and a restart of the service. For this
 computer's own programs (compute.LocalServer):
   GET  /work                      {"jobs": […], "places": […]}
+  GET  /work/ID                   one of them
   POST /work/look {"path"}        what this would be: {"kind", "command", "packages", "note", …}
   POST /work {"path", …}          a new job (see new())
   POST /work/ID/stop | delete | again"""
@@ -502,6 +503,9 @@ class Job:
     def fits(self, place):
         return self.app in (place.get("work") or [])
 
+    def alone(self):
+        """All computers are taken: it makes do with one, if it can."""
+
     def gather(self):
         """Puts every computer that chips in to work, also ones that turn up later, until it's done."""
         nobody = time.time()
@@ -606,7 +610,7 @@ class Job:
     def folder(self):
         """Where the result goes (made once)."""
         if not self.cfg.get("out") or not os.path.isdir(self.cfg["out"]):
-            out = os.path.join(self.base, "made") if self.cfg.get("by") else _free_name(os.path.join(finished_folder(), re.sub(r'[\\/:*?"<>|]', "_", self.cfg["name"])))
+            out = os.path.join(self.base, "made") if self.cfg.get("by") and not self.cfg.get("finished") else _free_name(os.path.join(finished_folder(), re.sub(r'[\\/:*?"<>|]', "_", self.cfg["name"])))
             os.makedirs(out, exist_ok=True)
             self.save(out=out)
         return self.cfg["out"]
@@ -907,6 +911,7 @@ class Build(Job):
         self.hosts = {}           # helper number -> cores
         self.log = os.path.join(self.base, "log.txt")
         self.outs = {}
+        self.broken = False
         self.parts = []           # a mod's versions, when they're shared out
 
     def fits(self, place):
@@ -920,6 +925,10 @@ class Build(Job):
         others = [p for p in compute.places() if super(Build, self).fits(p) and (p.get("arch") == self.arch or self.app == "mac") and
                   not (p["device"] in self.hands and self.hands[p["device"]].gone)]
         return not others or place["device"] == max(others, key=self.worth)["device"]
+
+    def alone(self):
+        if len(self.commands) == 1:
+            self.spread = self.versions = self.wide = False
 
     def worth(self, place):
         """How good a computer is for this build. (One that has built it before only compiles what changed.)"""
@@ -977,15 +986,18 @@ class Build(Job):
             return self.head is hand
 
     def help(self, hand):
-        while self.versions:
-            if self.over() or self.biggest(hand):
-                self.split(hand)
-                break
-            self.check()
-            hand.note = "Waiting"
-            time.sleep(0.5)
-            if self.head and self.head.gone:
-                self.head = None
+        if self.versions:      # (all get ready at the same time, and the first one looks which versions there are)
+            self.setup(hand)
+            while self.versions:
+                with self.wire_lock:
+                    if self.head is None or self.head.gone:
+                        self.head = hand
+                if self.head is hand:
+                    self.split(hand)
+                    break
+                self.check()
+                hand.note = "Waiting"
+                time.sleep(0.5)
         if self.share.all > 1:
             return super().help(hand)
         try:
@@ -1047,7 +1059,6 @@ class Build(Job):
         """A mod for many versions of Minecraft: each version is a piece, and every computer takes some."""
         projects = []
         if len(self.places_for()) > 1:
-            self.setup(hand)
             hand.note = "Looking which versions there are…"
             for tries in range(3):
                 code, out = hand.run_(". ./env.sh; cd source/ && chmod +x gradlew && ./gradlew -I ~/tools/list.gradle help")
@@ -1072,6 +1083,8 @@ class Build(Job):
         return max(1, min(-(-left // (2 * max(1, helpers))), max(2, hand.cores)))
 
     def do(self, hand, tasks):
+        if self.broken:      # (it doesn't build: nobody has to try again, and the log stays the one that says why)
+            raise Stopped()
         self.setup(hand)
         n = tasks[0]
         command = self.commands[n] if not self.parts else \
@@ -1089,7 +1102,8 @@ class Build(Job):
         started = time.time()
 
         def heard(_, out):
-            self.keep_log(out, n)
+            if not self.broken:
+                self.keep_log(out, n)
             p = progress(out)
             if p and self.share.all == 1:
                 self.step(p * 0.98, 1)
@@ -1098,14 +1112,15 @@ class Build(Job):
         script = (("" if self.key and first else "python3 collect.py before source/ before.json\n") + f"rm -rf out\n. ./env.sh\n{path}export JOBS={jobs}\n"
                   f"export MAKEFLAGS=-j$JOBS\ncd source/ || exit 1\n( {command}\n)\ncode=$?\ncd {self.inside}\n"
                   "[ $code = 0 ] && python3 collect.py after source/ before.json out\nexit $code")
-        for tries in range(4):
+        for tries in range(6):
             code, out = hand.run_(script, heard)
             self.keep_log(out, n)
-            if not code or tries == 3 or not NETWORK.search(out):
+            if not code or tries == 5 or not NETWORK.search(out):
                 break
             hand.note = "A download didn't work: trying again…"
             time.sleep(15 * (tries + 1))
         if code:
+            self.broken = True
             raise PieceFailed(f"The build ended with an error: {mistake(out)}")
         got = hand.fetch("out")
         with self.lock:
@@ -1333,6 +1348,8 @@ def _work():
                          key=lambda j: j.cfg.get("made", 0))
         for j in waiting:
             now = list(_running.values())
+            if j.wide and any(x.wide for x in now) and sum(not x.wide for x in now) < _room():
+                j.alone()      # (better on one computer now than on all of them later)
             if j.wide and any(x.wide for x in now) or not j.wide and now and sum(not x.wide for x in now) >= _room():
                 continue
             _running[j.id] = j
@@ -1379,8 +1396,9 @@ def new(d):
     """A job from what the window or the command line asks: {"path", for a .blend: "what": "picture" |
     "animation", "frame" | "first", "last"; for code: "command" (several lines), "each" (every line is a
     build of its own, on its own computer), "packages", "tools", "spread", "target" (one of look()'s "targets"),
-    "keep" (true: the machine keeps a copy, so building it again only compiles what changed), "by" (who asked, when
-    it wasn't the person: the result stays with the job then)}."""
+    "keep" (true: the machine keeps a copy, so building it again only compiles what changed; or a name for the project
+    when its folder isn't always the same), "by" (who asked, when it wasn't the person: the result stays with the job
+    then, unless "finished" is true)}."""
     if not state.network():
         raise WorkerError("This computer isn't in a network. Make one or join one first.")
     _load()
@@ -1409,7 +1427,8 @@ def new(d):
                    packages=str(info["packages"] if d.get("packages") is None else d["packages"]).replace(",", " "),
                    tools=[str(x) for x in (info["tools"] if d.get("tools") is None else d["tools"])],
                    target=info["target"], versions=own and bool(info.get("versions")), by=str(d.get("by") or "")[:60],
-                   keep=hashlib.sha256(f"{info['path']}|{info['target']}".encode()).hexdigest()[:16] if d.get("keep") and os.path.isdir(info["path"]) else "",
+                   keep=hashlib.sha256(f"{info['path'] if d.get('keep') is True else d.get('keep')}|{info['target']}".encode()).hexdigest()[:16]
+                   if d.get("keep") and os.path.isdir(info["path"]) else "", finished=bool(d.get("finished")),
                    spread=bool(info["spread"] or command != info["command"] and re.search(r"make|ninja|meson|\bg?cc\b|g\+\+", command))
                    if spread is None else bool(spread))
         os.makedirs(base)
@@ -1464,6 +1483,8 @@ def serve(h, method, path):
         _load()
         return _send_json(h, 200, {"jobs": [j.shown() for j in sorted(_jobs.values(), key=lambda j: -j.cfg.get("made", 0))],
                                    "places": compute.places()})
+    if path.count("/") == 2 and method == "GET":
+        return _send_json(h, 200, _find(path.rsplit("/", 1)[1]).shown())
     if method == "POST":
         d = h.read_json(1 << 20)
         if path == "/work":
