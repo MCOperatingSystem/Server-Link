@@ -203,7 +203,7 @@ def _node(p):
     if "electron" in needs:
         def pack(what):
             return f"{install}{run}\n{x} electron-builder {what} --publish never"
-        return "Electron", {"linux": t(pack("--linux"), f"{native} rpm libarchive-tools", tools), "windows": t(pack("--win --x64"), f"{native} wine wine64", tools),
+        return "Electron", {"linux": t(pack("--linux"), f"{native} rpm libarchive-tools", tools), "windows": t(pack("--win --x64"), native, [*tools, "wine"]),
                             "linux-arm64": t(pack("--linux --arm64"), f"{native} rpm libarchive-tools", tools),
                             "mac": t("export CSC_IDENTITY_AUTO_DISCOVERY=false\n" + pack("--mac"))}
     phone = "expo" in needs or "react-native" in needs or "@capacitor/core" in needs
@@ -286,7 +286,10 @@ def _platformio(p):
 
 
 def _arduino(p):
-    return "Arduino", {"device": t('arduino-cli compile -b "${BOARD:-arduino:avr:uno}" --output-dir out .', "", ["arduino"],
+    return "Arduino", {"device": t(
+        # (the folder has to have the main file's name, and here it's called something else)
+        's=$(grep -lE "void +setup *\\(" *.ino | head -1); d=$(mktemp -d) && ln -s "$(pwd -P)" "$d/${s%.ino}" && '
+        'arduino-cli compile -b "${BOARD:-arduino:avr:uno}" --output-dir out "$d/${s%.ino}"', "", ["arduino"],
                                    note="For an Arduino Uno. For another board put BOARD=… in front (BOARD=esp32:esp32:esp32).")}
 
 

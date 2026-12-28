@@ -375,6 +375,19 @@ exec {cli} "$@\"""")
 PRESETS = {"linux": ("Linux", "Linux/X11", "x86_64"), "windows": ("Windows Desktop", "Windows Desktop", "exe"), "web": ("Web", "HTML5", "html")}
 
 
+def wine(_=""):
+    """Runs the small Windows programs that make installers. They have 32 bits."""
+    if ARM:
+        raise SystemExit("error: installers for Windows can't be made on an ARM computer. Another computer has to build this.")
+    if "i386" not in run("dpkg", "--print-foreign-architectures"):
+        with lock("apt"):
+            run("sudo", "dpkg", "--add-architecture", "i386")
+    apt("wine", "wine64", "wine32:i386")
+    if not os.path.isdir(os.path.expanduser("~/.wine/drive_c")):      # (its first start takes a minute, and builders don't wait that long)
+        subprocess.run(["wine", "wineboot", "-i"], env={**os.environ, "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=;mshtml="},
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+
+
 def godot(version="4"):
     """Godot with its export templates, and "godot-export linux | windows | web"."""
     mono = version.endswith("-mono")
@@ -479,7 +492,7 @@ def basics():
     with open(os.path.join(TOOLS, "list.gradle"), "w") as f:
         f.write(LIST)
     # contain IMAGE 'commands': in another Linux (a container inside this machine), with this folder
-    script(os.path.join(BIN, "contain"), 'sudo podman run --rm --network=host -v "$PWD":/project -w /project "docker.io/library/$1" bash -c "$2"\ncode=$?\n'
+    script(os.path.join(BIN, "contain"), 'sudo podman run --rm --network=host --cgroups=disabled -v "$PWD":/project -w /project "docker.io/library/$1" bash -c "$2"\ncode=$?\n'
                                          'sudo chown -R "$(id -u):$(id -g)" .\nexit $code')
 
 
@@ -504,7 +517,7 @@ def room(keep):
 
 
 ALL = {"java": java, "gradle": gradle, "sbt": sbt, "android": android, "flutter": flutter, "rust": rust, "go": go, "node": node, "dotnet": dotnet,
-       "zig": zig, "platformio": platformio, "arduino": arduino, "godot": godot, "build-dep": build_dep}
+       "zig": zig, "platformio": platformio, "arduino": arduino, "godot": godot, "wine": wine, "build-dep": build_dep}
 
 if __name__ == "__main__":
     if sys.argv[1] == "--godot-export":

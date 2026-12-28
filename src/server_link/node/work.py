@@ -1275,7 +1275,9 @@ def mistakes(out):
     """The lines of a build's output that say what's wrong, the first ones first."""
     lines = [x.strip() for x in out.splitlines()]
     sure = [x for x in lines if re.search(r"(?:^|[\s:])(?:fatal )?error(?:\[\w+\]|\s+\w+\d+)?:|^e: |: error |^E: |not found$|No such file|undefined reference|^SyntaxError|cannot find symbol", x, re.I)
-            and not re.search(r"^warning|0 error", x, re.I)]
+            and not re.search(r"^warning|level=warning|0 error", x, re.I)]
+    mine = [x[1:].strip() for x in lines if x.startswith("⨯")]      # (electron-builder; the programs it runs say a lot)
+    sure = mine or sure
     if not sure and "* What went wrong:" in lines:      # (Gradle)
         i = lines.index("* What went wrong:")
         sure = [" ".join(x for x in lines[i + 1:i + 5] if x and not x.startswith("*"))]
