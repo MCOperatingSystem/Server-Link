@@ -131,7 +131,8 @@ SAMPLES = {
                  "gradle/wrapper/gradle-wrapper.properties": "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.3-bin.zip\n",
                  "app/src/main/AndroidManifest.xml": MANIFEST, "app/src/main/java/org/example/hello/Main.java":
                  "package org.example.hello;\npublic class Main extends android.app.Activity {}\n"}, "android", "app/build/outputs/apk/debug/app-debug.apk",
-                {"command": "gradle wrapper --gradle-version 8.14.3 --no-validate-url && ./gradlew assembleDebug", "tools": ["java", "android", "gradle"]}),
+                {"command": "mkdir -p /tmp/w && (cd /tmp/w && touch settings.gradle && gradle wrapper --gradle-version 8.14.3) && "
+                            "cp -r /tmp/w/gradle /tmp/w/gradlew . && ./gradlew assembleDebug", "tools": ["java", "android", "gradle"]}),
     "flutter": ({"pubspec.yaml": "name: hello\nenvironment:\n  sdk: ^3.5.0\ndependencies:\n  flutter:\n    sdk: flutter\n",
                  "lib/main.dart": "import 'package:flutter/widgets.dart';\nvoid main() => runApp(const Text('hello', textDirection: TextDirection.ltr));\n"}, "android",
                 "build/app/outputs/flutter-apk/app-release.apk", {"command": "flutter create --platforms=android . && flutter build apk --release"}),
