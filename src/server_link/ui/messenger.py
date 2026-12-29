@@ -71,6 +71,9 @@ class Messenger(QWidget):
         head.addWidget(self.head, 1)
         self.rename_button = QPushButton("Rename…")
         self.rename_button.clicked.connect(self.rename)
+        self.call_button = QPushButton("📞 Call")
+        self.call_button.clicked.connect(self.call)
+        head.addWidget(self.call_button)
         head.addWidget(self.rename_button)
         right.addLayout(head)
         self.info = QLabel("")
@@ -195,6 +198,8 @@ class Messenger(QWidget):
         self.info.setVisible(bool(text))
         for w in (self.input, self.send_button, self.attach, self.rename_button):
             w.setEnabled(can_send)
+        members = net["plan"].get("members", {}) if net else {}
+        self.call_button.setVisible(can_send and (members.get(self.current) or {}).get("kind") != "server")
 
     def fill_chat(self, people, msgs):
         while self.bubbles.count():
@@ -311,6 +316,13 @@ class Messenger(QWidget):
 
     def dropEvent(self, event):
         self.send_paths([u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()])
+
+    def call(self):
+        from ..node import calls
+        try:
+            calls.tell(do="start", device=self.current)
+        except calls.CallError as e:
+            self.warn(str(e))
 
     def rename(self):
         c = self.contact()

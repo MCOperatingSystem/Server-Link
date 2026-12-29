@@ -251,6 +251,10 @@ class HomePage(QWidget):
                               + (" · " + " · ".join(tags) if tags else "")
                               + (f"<br>⚡ Files go over {_html(self.cables[did])}" + (" at the same time" if "+" in self.cables[did] else "")
                                  if did in self.cables else "") + "</span>"), 1)
+            if did != me and m.get("kind") != "server":
+                b = QPushButton("📞 Call")
+                b.clicked.connect(lambda _, d=did: call(self.page, d))
+                h.addWidget(b)
             acts = self.actions(did, m, plan, me, is_admin, i)
             if acts:
                 b = QToolButton()
@@ -308,6 +312,15 @@ class HomePage(QWidget):
         if QMessageBox.question(self, "Server Link", f"Take {name} out of the network? It needs the code to come "
                                 "back.") == QMessageBox.StandardButton.Yes:
             self.page.change(admin.remove, did)
+
+
+def call(page, device):
+    """Rings DEVICE; the call window opens by itself."""
+    from ..node import calls
+    try:
+        calls.tell(do="start", device=device)
+    except calls.CallError as e:
+        page.status.setText(str(e))
 
 
 def _brief(v):
