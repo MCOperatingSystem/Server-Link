@@ -130,6 +130,16 @@ def tap(*words, **kw):
     adb("shell", "input", "tap", str(x), str(y))
 
 
+def network(pc):
+    """Wait until the phone reaches this PC: right after it started, its network isn't always up."""
+    end = time.time() + 90
+    while time.time() < end:
+        if b"reached" in adb("shell", f"nc -z -w 3 10.0.2.2 {pc.port} && echo reached", ok=False):
+            return
+        time.sleep(2)
+    print("The phone didn't reach this PC in 90 seconds", file=sys.stderr)
+
+
 def ask(text):
     tap("Ask MCOS*")
     for _ in range(5):
@@ -155,6 +165,7 @@ def flow(pc):
     code = pc.cli("create", "Home").stdout.rsplit(" ", 1)[1].strip()
     pc.py("from server_link.node import ai; ai.set_here(True)")
     link = "serverlink://join?" + urllib.parse.urlencode({"c": code, "n": "Home", "a": "10.0.2.2", "p": pc.port})
+    network(pc)
     adb("shell", f"am start -W -a android.intent.action.VIEW -d '{link}' {LINK}")
     see("Messenger")
     shot("1-joined")
