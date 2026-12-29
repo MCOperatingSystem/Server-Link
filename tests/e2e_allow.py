@@ -21,7 +21,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_network import Machine  # noqa: E402
+from test_network import Machine, wait  # noqa: E402
 
 APKS, SHOTS = (os.path.abspath(p) for p in sys.argv[1:3])
 LINK, MCOS = "org.mcos.serverlink", "org.mcos.localai"
@@ -177,6 +177,8 @@ def flow(pc):
     see("Let MCOS*")
     shot("3-question")
     tap("No")
+    # (the question has an "Allow" too: only MCOS's own is meant, once the question is really gone)
+    wait(lambda: (lambda now: "Allow" in now and not any(w.startswith("Let MCOS") for w in now))([w for w, _ in screen()]), 30)
     tap("Allow")
     see("Let MCOS*")
     tap("Allow")

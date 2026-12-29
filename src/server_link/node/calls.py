@@ -334,6 +334,10 @@ def start(device):
         raise CallError("That machine isn't in the network.")
     if members[device].get("kind") == "server":
         raise CallError("Nobody sits at a server, so it can't be called.")
+    now = _now["call"]
+    if now and now.kind == "call" and not now.out and now.device == device and now.state == "ringing":
+        now.answer()  # (calling somebody who's calling here right now: that's the answer)
+        return now
     c = Call(device, True)
     if not take(c):
         raise CallError("You're in a call already. Hang up first.")
@@ -352,6 +356,10 @@ def serve(h, who):
     cid = str(h.headers.get("X-Call") or "")[:32]
     c = Call(who, False, cid)
     if not _meet(c, who):
+        # (both called at once and this computer's call is the one that stays: it has to get there before this no does)
+        mine, until = _now["call"], time.monotonic() + 5
+        while mine and mine.out and mine.device == who and mine.state == "calling" and time.monotonic() < until:
+            time.sleep(0.05)
         return h.error(409, f"{name} is in another call.")
     wire = accept_wire(h)
     _ring(c)

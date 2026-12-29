@@ -43,6 +43,10 @@ class OwnUiTest(unittest.TestCase):
         from server_link.node import state
         from server_link.qt import STYLE
         APP.setStyleSheet(STYLE)
+        # (together with the other tests, those have made a network in the same folder)
+        before = os.environ["XDG_STATE_HOME"]
+        os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp(prefix="server-link-ownui-")
+        cls.addClassCleanup(os.environ.__setitem__, "XDG_STATE_HOME", before)
         net = state.create("Home")
         plan = dict(net["plan"])
         plan["members"] = dict(plan["members"], **{PHONE: {"name": "Phone", "kind": "phone"}, LAPTOP: {"name": "Laptop", "kind": "pc"},

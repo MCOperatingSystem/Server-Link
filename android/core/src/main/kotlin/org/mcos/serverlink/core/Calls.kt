@@ -217,6 +217,11 @@ class Calls(private val node: Node) {
         val m = node.plan()["members"].asMap()[device].asMap()
         if (m.isEmpty() || device == node.device) throw PeerError("That machine isn't in the network.")
         if (m["kind"] == "server") throw PeerError("Nobody sits at a server, so it can't be called.")
+        // (calling somebody who's calling here right now: that's the answer)
+        current?.takeIf { !it.out && it.device == device && it.state == State.RINGING }?.let { ringing ->
+            thread(isDaemon = true) { ringing.answer() }
+            return ringing
+        }
         val c = Call(device, true, Crypto.nonce().take(16))
         if (!take(c)) throw PeerError("You're in a call already. Hang up first.")
         node.events.call(c)
@@ -244,7 +249,13 @@ class Calls(private val node: Node) {
             val me = node.nameOf(node.device)
             if (!canRing()) return Http.respond(out, 409, mapOf("error" to "$me doesn't take calls."))
             c = Call(who, false, head.headers["x-call"].orEmpty().take(32))
-            if (!meet(c)) return Http.respond(out, 409, mapOf("error" to "$me is in another call."))
+            if (!meet(c)) {
+                // (both called at once and this phone's call is the one that stays: it has to get there before this no does)
+                val mine = current?.takeIf { it.out && it.device == who }
+                val until = System.currentTimeMillis() + 5000
+                while (mine?.state == State.CALLING && System.currentTimeMillis() < until) Thread.sleep(50)
+                return Http.respond(out, 409, mapOf("error" to "$me is in another call."))
+            }
         } else {
             c = synchronized(wants) { wants[who]?.takeIf { it.id == path.removePrefix("/callback/") }?.also { wants.remove(who) } }
                 ?: return Http.respond(out, 409, mapOf("error" to "That call is over."))
