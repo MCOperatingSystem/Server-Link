@@ -103,21 +103,16 @@ def main():
         network(pc)
         sh(f"am start -W -a android.intent.action.VIEW -d '{link}' {LINK}")
         see("Messenger")
-        # (the emulator's own address isn't reachable from here: the computer goes through adb's)
-        adb("forward", "tcp:47999", "tcp:47820")
+        # (the emulator can't be reached from here. It comes from 127.0.0.1 and says its port is 47820: that leads back to it now)
+        adb("forward", "tcp:47820", "tcp:47820")
         members = pc.state("state.network()['plan']['members']")
         phone = next(d for d, m in members.items() if m["kind"] == "phone")
-        path = os.path.join(pc.env["XDG_STATE_HOME"], "server-link", "found.json")
-
-        def reach():
-            with open(path, "w") as f:
-                json.dump({phone: {"addresses": ["127.0.0.1"], "port": 47999, "seen": time.time() + 3600}}, f)
-        reach()
+        with open(os.path.join(pc.env["XDG_STATE_HOME"], "server-link", "found.json"), "w") as f:
+            json.dump({phone: {"addresses": ["127.0.0.1"], "port": 47820, "seen": time.time()}}, f)
         name = members[phone]["name"]
         call_through(pc, name, api)
         print("The phone rings and talks", flush=True)
 
-        reach()
         asked = json.loads(pc.py(f"import json; from server_link.node import own; print(json.dumps(own.ask({phone!r}, 'Alex')))"))
         pc.py(f"from server_link.node import own; own.confirm({asked!r})")
         sh("am", "start", "-W", "-n", f"{LINK}/.MainActivity", "--es", "tab", "Devices")
@@ -126,7 +121,6 @@ def main():
         tap("Yes, it's mine")
         wait(lambda: "My devices:" in pc.cli("own").stdout, 40)
         sh("echo sand > /sdcard/DCIM/beach.txt")
-        reach()  # (the phone was in touch since, and that put its real address back)
         got = pc.py(f"from server_link.node import ownfiles; print(ownfiles.Device({phone!r}).listing('Phone storage/DCIM'))")
         assert "beach.txt" in got, got
         time.sleep(2)
@@ -136,7 +130,6 @@ def main():
         adb("emu", "gsm", "call", "5551234")
         wait(lambda: status(pc).get("kind") == "line" and status(pc)["state"] == "ringing" and "5551234" in status(pc)["number"], 40)
         shot("calls-5-real-call")
-        reach()
         pc.cli("hangup")
         wait(lambda: "mCallState=0" in sh("dumpsys", "telephony.registry"), 30)
         print("The phone's own call rings on the computer and is declined there", flush=True)
