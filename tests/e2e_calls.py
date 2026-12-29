@@ -17,7 +17,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import urllib.parse  # noqa: E402
 
-from e2e_allow import LINK, SHOTS, adb, network, see, shot, tap  # noqa: E402
+from e2e_allow import LINK, SHOTS, adb, network, no_hangs, see, shot, tap  # noqa: E402
 from test_network import Machine, wait  # noqa: E402
 from test_own import RATE, sound  # noqa: E402
 
@@ -135,6 +135,7 @@ def main():
         print("The phone's own call rings on the computer and is declined there", flush=True)
         crash = adb("logcat", "-b", "crash", "-d").decode(errors="replace")
         assert LINK not in crash, crash
+        no_hangs()
     except BaseException:
         shot("calls-failed")
         with open(os.path.join(SHOTS, "calls-log.txt"), "wb") as f:
