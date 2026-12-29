@@ -11,6 +11,17 @@ A few clicks for everything, no wiring:
 - **NAS** (one click on a computer): it keeps the shared folder. Every NAS computer has a
   full copy, so the files survive one of them breaking (RAID-1 style: newest copy wins, a
   computer that was off catches up, deleted files wait 30 days in `.server-link-deleted`).
+- **Calls**: call any computer or phone of the network from any other (the 📞 button, or `server-link call NAME`).
+  The sound goes straight between the two, encrypted like everything else. A phone rings loudly also in Do Not
+  Disturb and on silent; Settings has a switch against being called.
+- **My devices**: put your own computers and phones in a group (`server-link own add NAME`). Both devices show the
+  same number and both have to say yes, and every other device of the group asks too. They then open each other's
+  files (deleted ones go to the trash), and nobody else can, not even the network's admin.
+- **The phone's own calls on the computer**: when somebody calls your phone, your computers show who it is, and one
+  click picks up or declines. Android lets no app hear a phone call, so the voice goes over Bluetooth: pair the phone
+  once with one of your Linux computers (PipeWire 1.4 or newer), and that one passes it on to your others. Without it
+  the computers can only show and decline the call. How it works: `src/server_link/node/phoneline.py`, `line.py`.
+  **Not tested yet with a real phone over Bluetooth.**
 - **Connected AI** (one click on a computer, or an admin's click for a server): the other
   computers' MCOS AI uses that computer's AI by itself, with no pairing. Each
   computer's Server Link answers on `127.0.0.1:11436` like an Ollama and passes the calls,
@@ -60,7 +71,7 @@ A few clicks for everything, no wiring:
   and on Wayland the desktop also asks them once.
 
 - **Tabs**: **Network** (opens first: what this computer is, one click each, and the machines
-  in the network), **Messenger**, **NAS** and **Settings**.
+  in the network), **Messenger**, **NAS**, **My devices** and **Settings**.
 - **USB cable and Wi-Fi at the same time**: files (Messenger, the NAS, agents' machines) go over every
   connection two machines have at once, and the speeds add up. Pull the cable out or plug it in in the
   middle of a file and it carries on. It also goes through a machine in the middle: PC, cable, laptop,
@@ -124,6 +135,9 @@ download at: https://github.com/MCOperatingSystem/Server-Link/releases (or the M
   join through a phone admin only while its Server Link app is open.
   The MCOS AI's phone app uses the network's connected AI through Server Link: the phone
   asks once whether it may (`AiProvider.kt`).
+  **My devices** lists what the phone may allow: its files for your other devices, its phone calls on your
+  computers, ringing in Do Not Disturb and calls on the lock screen. On Android 15 and newer, "total silence" (where even
+  alarms are off) can't be lifted by an app: use the priority setting there.
 
 ## Packages
 

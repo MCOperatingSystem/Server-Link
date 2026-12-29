@@ -83,7 +83,9 @@ def delete_here(rel):
     if keep.startswith(os.path.realpath(p) + os.sep):
         raise NasError("Server Link's own files are in there, so it can't be deleted from here.")
     try:
-        from PyQt6.QtCore import QFile
+        from PyQt6.QtCore import QFile, QStandardPaths
+        # (without this folder Qt would move the file into the folder it runs in, and call that a success)
+        os.makedirs(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation), exist_ok=True)
         ok = QFile.moveToTrash(p)
         ok = ok[0] if isinstance(ok, tuple) else ok
     except ImportError:  # (a server without a screen may not have it)

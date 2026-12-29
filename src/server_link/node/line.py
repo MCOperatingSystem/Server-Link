@@ -223,6 +223,8 @@ def rings(phone, data):
                 mine.number, mine.caller = number or mine.number, name or mine.caller
                 mine.save()
             return
+        if mine and mine.state == "ringing":  # (it never said that the call before stopped)
+            mine.end("You missed this call.")
         if not calls.can_ring():
             return
         c = LineCall(phone, False, ref, number, name)

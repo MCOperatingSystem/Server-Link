@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
@@ -344,6 +345,7 @@ private fun MachineSheet(node: Node, m: Machine, close: () -> Unit) {
     var renaming by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
     val state = node.peerState(m.id)
+    val context = LocalContext.current
     val c = MaterialTheme.colorScheme
     ModalBottomSheet(onDismissRequest = close, containerColor = c.surfaceContainerLow) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
@@ -364,6 +366,8 @@ private fun MachineSheet(node: Node, m: Machine, close: () -> Unit) {
             Group {
                 val over = if (m.me || !m.online) "" else node.waysText(m.id)
                 if (over.isNotEmpty()) Item("Files go over", over + if ("+" in over) ", at the same time" else "", icon = Icons.Rounded.Usb, tint = Mint)
+                if (!m.me && m.kind != "server") Item("Call", "Rings there, also in Do Not Disturb on a phone", icon = Icons.Rounded.Call, tint = Mint,
+                    onClick = { close(); CallActivity.call(context, m.id) })
                 Item("Messenger", "Can message everyone", icon = Icons.Rounded.Forum, tint = Sky)
                 if (m.kind != "phone") Item("NAS", if (m.nas) "Keeps a copy of the shared folder" else "Off (turned on in Server Link there)",
                     icon = Icons.Rounded.Storage, tint = if (m.nas) Mint else c.onSurfaceVariant)

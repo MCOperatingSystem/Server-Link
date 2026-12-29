@@ -130,7 +130,7 @@ net, key = state.network(), crypto.new_key()
 ca = x509.load_pem_x509_certificate(net['ca'].encode())
 old = x509.load_pem_x509_certificate(net['cert'].encode())
 b = x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, {laptop.device!r})])).issuer_name(ca.subject)
-b = b.public_key(key.public_key()).serial_number(7).not_valid_before(old.not_valid_before_utc).not_valid_after(old.not_valid_after_utc)
+b = b.public_key(key.public_key()).serial_number(7).not_valid_before(old.not_valid_before).not_valid_after(old.not_valid_after)
 for e in old.extensions:
     b = b.add_extension(e.value, e.critical)
 cert = b.sign(crypto.load_key(net['ca_key']), hashes.SHA256())

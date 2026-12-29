@@ -59,9 +59,11 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Schedule
+import org.mcos.serverlink.core.asMap
 import org.mcos.serverlink.core.asStr
 import java.io.File
 import java.text.DateFormat
@@ -218,7 +220,10 @@ fun ChatScreen(device: String?, channel: String?, back: () -> Unit) {
                     }
                 }
             },
-            actions = { if (device != null) IconButton(onClick = { renaming = true }) { Icon(Icons.Filled.Edit, contentDescription = "Rename (only on this phone)") } })
+            actions = {
+                if (device != null && node.plan()["members"].asMap()[device].asMap()["kind"] != "server")
+                    IconButton(onClick = { CallActivity.call(App.app, device) }) { Icon(Icons.Rounded.Call, contentDescription = "Call") }
+                if (device != null) IconButton(onClick = { renaming = true }) { Icon(Icons.Filled.Edit, contentDescription = "Rename (only on this phone)") } })
     }, bottomBar = {
         Surface(tonalElevation = 3.dp) {
             Row(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
