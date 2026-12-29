@@ -75,9 +75,11 @@ if ($asset) {
 if ($LASTEXITCODE -ne 0) { throw "server-link.exe --help failed" }
 & "$app\tools\ffmpeg.exe" -hide_banner -version | Select-Object -First 1
 
+if ($env:MCOS_SIGN) { & $env:MCOS_SIGN "dist\Server Link" }
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
 $archs = if ($arm) { "/DArm64" } else { "/DX64" }
-& $iscc "/DAppVersion=$Version" $archs packaging\windows\server-link.iss
+$sign = if ($env:MCOS_ISCC) { @("/DSign", $env:MCOS_ISCC) } else { @() }
+& $iscc @sign "/DAppVersion=$Version" $archs packaging\windows\server-link.iss
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
 Get-ChildItem out

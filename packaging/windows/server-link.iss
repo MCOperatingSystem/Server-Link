@@ -36,6 +36,9 @@ WizardStyle=modern
 UninstallDisplayName=Server Link
 CloseApplications=force
 RestartApplications=no
+#ifdef Sign
+SignTool=mcos
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "Put Server Link on the desktop"; Flags: unchecked
