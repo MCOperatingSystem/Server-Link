@@ -96,11 +96,12 @@ class PhonePullTest(unittest.TestCase):
             phone.do(f"found {me.device} 127.0.0.1 {DEAD}")
             phone.stop()
             phone.run()
-            # (again: a request the computer had under way a moment ago may have told it the good port)
-            phone.do(f"found {me.device} 127.0.0.1 {DEAD}")
             cid = phone.do("status")["contacts"][me.device]["text"]
             r = phone.do(f"send {cid} through the back door")
-            self.assertEqual(r.get("how"), "waiting", r)
+            # ("sent" when the computer happened to look in the moment the phone waits for that)
+            self.assertIn(r.get("how"), ("waiting", "sent"), r)
+            with open(os.path.join(phone.dir, "found.json")) as f:
+                self.assertEqual(json.load(f)[me.device]["port"], DEAD)  # (so it didn't go the direct way)
             inbox = "import json\nfrom server_link.node import channels\nprint(json.dumps([m['text'] for m in channels.messages()]))"
             wait(lambda: "through the back door" in json.loads(me.py(inbox)), 60)
         finally:
