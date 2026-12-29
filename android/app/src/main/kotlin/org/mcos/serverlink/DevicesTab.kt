@@ -106,8 +106,9 @@ fun DevicesTab(open: (String) -> Unit) {
             Group {
                 if (mine.isEmpty() && waiting.isEmpty()) Item("No other devices yet", "Your devices reach each other's files, and your phone's calls " +
                     "ring on your computers.", icon = Icons.Rounded.Devices, tint = c.onSurfaceVariant)
-                for (d in mine) {
-                    val m = all[d] ?: continue
+                // (no "continue" in here: skipping part of a drawn block breaks Compose)
+                for (m in mine.mapNotNull { all[it] }) {
+                    val d = m.id
                     Item(m.name, if (m.online) "Tap to see its files" else "Not seen lately", lead = {
                         Box {
                             Avatar(m.name, 44, icon = kindIcon(m.kind))
@@ -186,11 +187,6 @@ fun Allowances(context: Context) {
     }
     val pkg = Uri.parse("package:${context.packageName}")
 
-    @Composable
-    fun GroupScope.Allow(title: String, on: Boolean, yes: String, no: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, turnOn: () -> Unit) =
-        Item(title, if (on) yes else no, icon = icon, tint = tint, onClick = if (on) null else turnOn) {
-            if (on) Icon(Icons.Rounded.CheckCircle, contentDescription = "Allowed", tint = c.primary) else TextButton(onClick = turnOn) { Text("Allow") }
-        }
     Group {
         Allow("All files on this phone", PhoneFiles.allowed(context), "Your own devices can open them", "Your other devices can't open them yet",
             Icons.Rounded.Folder, Color(0xFFF0A23B)) {
@@ -204,6 +200,14 @@ fun Allowances(context: Context) {
             Icons.Rounded.DoNotDisturbOn, c.tertiary) { go(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
         if (Build.VERSION.SDK_INT >= 34) Allow("Calls on the lock screen", nm.canUseFullScreenIntent(), "A call fills the screen", "A call is only a small notification",
             Icons.Rounded.Fullscreen, c.primary) { go(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)) }
+    }
+}
+
+@Composable
+private fun GroupScope.Allow(title: String, on: Boolean, yes: String, no: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, turnOn: () -> Unit) {
+    Item(title, if (on) yes else no, icon = icon, tint = tint, onClick = if (on) null else turnOn) {
+        if (on) Icon(Icons.Rounded.CheckCircle, contentDescription = "Allowed", tint = MaterialTheme.colorScheme.primary)
+        else TextButton(onClick = turnOn) { Text("Allow") }
     }
 }
 
