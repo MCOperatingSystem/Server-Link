@@ -84,7 +84,7 @@ class PhoneLine : BroadcastReceiver() {
 /** What this phone shows its owner's other devices, once that's allowed: its storage and memory cards. */
 object PhoneFiles {
     fun allowed(context: Context): Boolean =
-        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+        if (Build.VERSION.SDK_INT >= 30) try { Environment.isExternalStorageManager() } catch (e: RuntimeException) { false }  // (no storage there)
         else context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
     @Suppress("DEPRECATION")

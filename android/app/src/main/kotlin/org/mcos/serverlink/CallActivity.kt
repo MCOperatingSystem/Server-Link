@@ -71,8 +71,7 @@ class CallActivity : ComponentActivity() {
         if (savedInstanceState == null) take(intent)
         setContent {
             ServerLinkTheme(dark = true) {
-                App.app.version.intValue  // (looked at again on every change)
-                CallScreen(CallCenter.call, problem.value, answer = { answer() }, close = { if (after == null) finish() })
+                CallScreen(problem.value, answer = { answer() }, close = { if (after == null) finish() })
             }
         }
     }
@@ -132,7 +131,9 @@ class CallActivity : ComponentActivity() {
 data class CallLook(val name: String, val text: String, val incoming: Boolean, val active: Boolean, val ended: Boolean, val muted: Boolean)
 
 @Composable
-fun CallScreen(c: Calls.Call?, problem: String?, answer: () -> Unit, close: () -> Unit) {
+fun CallScreen(problem: String?, answer: () -> Unit, close: () -> Unit) {
+    App.app.version.intValue  // (looked at again on every change of the call; it has to be in here: handed the same call, Compose wouldn't draw this again)
+    val c = CallCenter.call
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(500); now = System.currentTimeMillis() } }
     val ended = c == null || c.state == Calls.State.ENDED
