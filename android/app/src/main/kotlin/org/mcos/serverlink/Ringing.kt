@@ -54,7 +54,7 @@ class Ringer(private val context: Context) {
         val filter = nm.currentInterruptionFilter
         try { put.writeText("$volume $filter") } catch (e: Exception) { }
         if (nm.isNotificationPolicyAccessGranted && Build.VERSION.SDK_INT < 35 && !alarmsHeard(filter)) try {
-            nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALARMS)
+            nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)  // ("alarms only" would keep the call screen away)
         } catch (e: Exception) { }
         val loud = (audio.getStreamMaxVolume(AudioManager.STREAM_ALARM) * 0.7).toInt().coerceAtLeast(1)
         if (volume < loud) try { audio.setStreamVolume(AudioManager.STREAM_ALARM, loud, 0) } catch (e: Exception) { }

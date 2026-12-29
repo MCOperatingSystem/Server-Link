@@ -193,7 +193,7 @@ fun Allowances(context: Context) {
             if (Build.VERSION.SDK_INT >= 30) go(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkg), Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
             else storage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
-        Allow("Phone calls on my computers", PhoneLine.PERMISSIONS.all { PhoneLine.allowed(context, it) },
+        Allow("Calls on my computers", PhoneLine.PERMISSIONS.all { PhoneLine.allowed(context, it) },
             "They show who calls. To talk there, connect this phone with the computer over Bluetooth", "Your computers don't ring when someone calls this phone",
             Icons.Rounded.PhoneInTalk, c.secondary) { line.launch(PhoneLine.PERMISSIONS) }
         Allow("Ring in Do Not Disturb", nm.isNotificationPolicyAccessGranted, "Server Link calls always ring", "Calls ring like an alarm; allow this so they also show up",
