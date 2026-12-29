@@ -184,6 +184,9 @@ class LocalHandler(socketserver.StreamRequestHandler):
             head = {}
         if not isinstance(head, dict) or not _token_ok(head.get("token")):
             return self.say({"error": "Wrong or missing token (it's in ~/.local/state/server-link/local-token)."})
+        if isinstance(head.get("call"), dict):  # (the call window's buttons)
+            from . import calls
+            return self.say(calls.command(head["call"]))
         cid, direction = str(head.get("channel") or ""), head.get("dir")
         if direction not in ("send", "receive"):
             return self.say({"error": "\"dir\" is \"send\" or \"receive\"."})
