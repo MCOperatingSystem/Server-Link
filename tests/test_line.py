@@ -4,6 +4,7 @@ the sound goes through a real PipeWire. The living room PC is the one the phone 
 laptop isn't: it takes the call through the living room PC."""
 
 import json
+import importlib.util
 import os
 import shutil
 import struct
@@ -19,11 +20,7 @@ from test_network import Machine, wait  # noqa: E402
 from test_own import pitch, sound  # noqa: E402
 
 TOOLS = ("pipewire", "pipewire-pulse", "wireplumber", "pactl", "pacat", "busctl", "dbus-daemon")
-try:
-    import dbus  # noqa: F401
-    HAVE = all(map(shutil.which, TOOLS))
-except ImportError:
-    HAVE = False
+HAVE = all(map(shutil.which, TOOLS)) and importlib.util.find_spec("dbus") is not None
 NUMBER = "+43 660 1234567"
 
 
