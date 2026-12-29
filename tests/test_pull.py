@@ -96,6 +96,8 @@ class PhonePullTest(unittest.TestCase):
             phone.do(f"found {me.device} 127.0.0.1 {DEAD}")
             phone.stop()
             phone.run()
+            # (again: a request the computer had under way a moment ago may have told it the good port)
+            phone.do(f"found {me.device} 127.0.0.1 {DEAD}")
             cid = phone.do("status")["contacts"][me.device]["text"]
             r = phone.do(f"send {cid} through the back door")
             self.assertEqual(r.get("how"), "waiting", r)
