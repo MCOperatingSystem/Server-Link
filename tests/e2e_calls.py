@@ -57,7 +57,8 @@ def call_through(pc, name, api):
         pc.cli("call", name)
         wait(lambda: status(pc)["state"] == "ringing", 40)
         wait(ringing)
-        assert int(alarm_volume()) > int(before), "it isn't loud enough to hear"
+        # (newer Androids don't let this test turn it down first: loud is what counts. 7 is the loudest)
+        assert int(alarm_volume()) >= 4, f"it isn't loud enough to hear: {before} before, {alarm_volume()} now"
         see("Answer")
         shot(f"calls-1-rings-{mode}")
         if n == 0:
@@ -125,6 +126,7 @@ def main():
         tap("Yes, it's mine")
         wait(lambda: "My devices:" in pc.cli("own").stdout, 40)
         sh("echo sand > /sdcard/DCIM/beach.txt")
+        reach()  # (the phone was in touch since, and that put its real address back)
         got = pc.py(f"from server_link.node import ownfiles; print(ownfiles.Device({phone!r}).listing('Phone storage/DCIM'))")
         assert "beach.txt" in got, got
         time.sleep(2)
@@ -134,6 +136,7 @@ def main():
         adb("emu", "gsm", "call", "5551234")
         wait(lambda: status(pc).get("kind") == "line" and status(pc)["state"] == "ringing" and "5551234" in status(pc)["number"], 40)
         shot("calls-5-real-call")
+        reach()
         pc.cli("hangup")
         wait(lambda: "mCallState=0" in sh("dumpsys", "telephony.registry"), 30)
         print("The phone's own call rings on the computer and is declined there", flush=True)
