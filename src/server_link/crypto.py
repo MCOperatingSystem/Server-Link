@@ -11,6 +11,7 @@ the plan on to the others and nobody can change it on the way."""
 
 import base64
 import datetime
+import functools
 import hashlib
 import json
 import os
@@ -207,20 +208,27 @@ def is_aes256(sslsock):
 
 
 def peer_device(sslsock):
-    """The device id in a verified peer certificate, or None."""
+    """The device id in a verified peer certificate, or None. The id has to be the one of the key the
+    other side showed: whoever holds the network's keys can't sign a certificate in another machine's name."""
     if getattr(sslsock, "bond_device", None):  # (inside a bond: each of its connections showed it, see bond.py)
         return sslsock.bond_device
     try:
         cert = sslsock.getpeercert()
+        der = sslsock.getpeercert(binary_form=True) if cert else None
     except (ValueError, OSError):
         return None
-    if not cert:
+    if not cert or not der:
         return None
     for rdn in cert.get("subject", ()):
         for k, v in rdn:
             if k == "commonName":
-                return v
+                return v if v == _key_device(der) else None
     return None
+
+
+@functools.lru_cache(maxsize=256)
+def _key_device(der):
+    return device_id(x509.load_der_x509_certificate(der).public_key())
 
 
 def cert_device(cert_pem):

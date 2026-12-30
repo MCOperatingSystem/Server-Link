@@ -40,9 +40,24 @@ class App : Application() {
     /** A join QR code / serverlink:// link opened from outside, for the Join screen to use. */
     val pendingJoin = androidx.compose.runtime.mutableStateOf<String?>(null)
 
+    /** How many of the app's screens are in front now (a call opens its screen by itself then). */
+    @Volatile var visible = 0
+        private set
+
     override fun onCreate() {
         super.onCreate()
         app = this
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(a: android.app.Activity) { visible++ }
+            override fun onActivityStopped(a: android.app.Activity) { visible-- }
+            override fun onActivityResumed(a: android.app.Activity) { CallCenter.setUp() }  // (Do Not Disturb may be allowed since)
+            override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) {}
+            override fun onActivityPaused(a: android.app.Activity) {}
+            override fun onActivitySaveInstanceState(a: android.app.Activity, b: android.os.Bundle) {}
+            override fun onActivityDestroyed(a: android.app.Activity) {}
+        })
+        CallCenter.setUp()
+        CallCenter.tidy()
         current = try { File(filesDir, "current-network").readText().trim() } catch (e: Exception) { "" }
         if (current !in slots()) current = ""
         for (slot in slots()) nodeOf(slot)
@@ -72,12 +87,20 @@ class App : Application() {
             }
             override fun changed() = this@App.changed()
             override fun asked(name: String, check: String) = askedToJoin(slot, name, check)
+            override fun ownAsked(name: String, number: String?, via: String?) = askedToOwn(slot, name, number, via)
+            override fun call(c: org.mcos.serverlink.core.Calls.Call) { main.post { CallCenter.changed(c) } }
+            override fun lineDo(what: String): String? = PhoneLine.decline(this@App)
+            override fun fileArrived(f: File) = android.media.MediaScannerConnection.scanFile(this@App, arrayOf(f.path), null, null)
             override fun left(why: String) {
                 leftWhy = why
                 if (slot.isNotEmpty()) forget(slot)
                 LinkService.restart(this@App)
             }
         })
+        n.own.places = { PhoneFiles.places(this) }
+        n.own.closed = listOf(filesDir)
+        n.calls.voice = { mic -> PhoneVoice(this, mic) }
+        n.calls.canRing = { n.settings()["calls"] != false }
         n.settings().let { if (it["received"] == null) n.saveSettings(it.also { s -> s["received"] = File(getExternalFilesDir(null) ?: filesDir, "Received").path }) }
         return n
     }
@@ -148,6 +171,21 @@ class App : Application() {
             .build()
         try {
             getSystemService(NotificationManager::class.java).notify(who.hashCode(), n)
+        } catch (e: SecurityException) {
+        }
+    }
+
+    /** Another machine says it belongs to this phone's owner: a notification that opens the question. */
+    private fun askedToOwn(slot: String, name: String, number: String?, via: String?) {
+        val open = Intent(this, MainActivity::class.java).putExtra("slot", slot).putExtra("tab", Tab.Devices.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pi = PendingIntent.getActivity(this, ("own" + slot).hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val text = if (number != null) "$name wants to be one of your devices. Tap and compare the number $number."
+            else "$name was added to your devices on $via. Tap to say yes on this phone too."
+        try {
+            getSystemService(NotificationManager::class.java).notify(("own$slot$name").hashCode(), Notification.Builder(this, CH_MESSAGES)
+                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Is this device yours?").setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(pi).setAutoCancel(true).build())
         } catch (e: SecurityException) {
         }
     }

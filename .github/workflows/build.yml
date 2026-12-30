@@ -56,7 +56,8 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pyqt6 python3-zeroconf python3-cryptography python3-qrcode ffmpeg libegl1 libxkbcommon0 qemu-system-x86 qemu-system-arm qemu-efi-aarch64 qemu-utils espeak-ng
+          sudo apt-get install -y python3-pyqt6 python3-zeroconf python3-cryptography python3-qrcode ffmpeg libegl1 libxkbcommon0 qemu-system-x86 qemu-system-arm qemu-efi-aarch64 qemu-utils espeak-ng \
+            dbus python3-dbus python3-gi pipewire pipewire-pulse wireplumber pulseaudio-utils libglib2.0-bin
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -439,7 +440,7 @@ jobs:
           target: google_apis
           profile: pixel_5
           disable-animations: true
-          script: /usr/bin/python3 tests/e2e_allow.py apks shots
+          script: /usr/bin/python3 tests/e2e_allow.py apks shots && /usr/bin/python3 tests/e2e_calls.py apks shots
       - name: Keep the pictures on the emulator-screenshots branch
         if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
         continue-on-error: true

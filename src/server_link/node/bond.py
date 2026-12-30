@@ -35,7 +35,7 @@ GIVE_UP = 20               # seconds without any way to the other machine
 EXTRA_AFTER = 1 << 20      # bytes before the other ways are opened (a small file doesn't need them)
 MAX_LEGS = 6
 # what may be asked inside a bond (joining and the like need the real connection)
-INSIDE = ("/chan/", "/pull/", "/nas/", "/compute")
+INSIDE = ("/chan/", "/pull/", "/nas/", "/own/files/", "/compute")
 
 _WANT = (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError, InterruptedError)
 

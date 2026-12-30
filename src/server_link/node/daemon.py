@@ -13,6 +13,8 @@ sides show a certificate the network's admin signed):
   GET  /net/setup                    this machine's inside setup (the admin may look)
   POST /net/leave                    a member leaves (admin only)
   POST /chan/ID                      a stream into a channel (Upgrade: server-link-channel)
+  /own/…                             between one person's devices: groups, files, phone calls (see own.py)
+  POST /call, /callback/ID           a call between two machines (see calls.py)
   /compute, /compute/ID/…            machines for AI agents on this computer (see compute.py)
   POST /bond/SID                     one more connection for a stream over several (see bond.py)
   POST /relay/DEVICE                 on to another member next to this machine (see bond.py)
@@ -212,6 +214,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path.startswith("/nas/"):
                 from . import nasfiles
                 return nasfiles.serve(self, method, path)
+            if path.startswith("/own/"):
+                from . import own
+                return own.serve(self, method, path, who)
+            if path == "/call" and method == "POST":
+                from . import calls
+                return calls.serve(self, who)
+            if path.startswith("/callback/") and method == "POST":
+                from . import calls
+                return calls.serve_back(self, who, path[len("/callback/"):])
             if path == "/compute" or path.startswith("/compute/"):
                 from . import compute
                 return compute.serve(self, method, path, who)
@@ -332,7 +343,10 @@ def _drain(h):
 
 def describe(net, who=None):
     """This machine as the others see it."""
+    from . import calls
     pull = {"pull": _pulls_for(who)} if who else {}
+    if who and calls.wants(who):
+        pull["call"] = calls.wants(who)
     return {**pull, "device": state.identity()["device"], "version": net["plan"].get("version", 0),
             "order": list(state.plan_order(net["plan"], net.get("signature", ""))),
             "app_version": paths.version(), "kind": state.kind(), "suggestion": state.suggestion_state(net),
@@ -520,6 +534,9 @@ def sync_plans():
             compute.seen(did, got.get("compute"))
             ways.seen(did, got)
             start_pulls(did, got.get("pull"))
+            if got.get("call"):
+                from . import calls
+                calls.fetch(did, got["call"])
             theirs = state.order_of(got)
             cur = state.network()
             mine = state.plan_order(cur["plan"], cur.get("signature", "")) if cur else (0, 0, "")
@@ -677,7 +694,8 @@ def main(host="0.0.0.0", announce=None):
         ai_proxy.start()
     except OSError as e:
         print(f"Server Link: the network's AI can't be offered to this computer's apps ({e})", flush=True)
-    from . import compute
+    from . import calls, compute, own
+    store.save(calls.status_path(), {})  # (a call doesn't outlive the service)
     agents = None
     if not os.environ.get("SERVER_LINK_VM") and not os.environ.get("SERVER_LINK_EXTRA"):
         agents = compute.Keeper()
@@ -726,6 +744,7 @@ def main(host="0.0.0.0", announce=None):
                     supervisor.step()
                 if n % 5 == 0:
                     sync_plans()
+                    threading.Thread(target=own.sync, daemon=True).start()
                     ai.keep_link(ai_proxy)
                     ai_computers.keep()
                     if ai.here_on():
@@ -743,6 +762,8 @@ def main(host="0.0.0.0", announce=None):
     finally:
         from . import flow
         flow.FLOW.stop()
+        if calls.current():
+            calls.current().hangup()
         media.stop()
         vms.stop()
         if agents:

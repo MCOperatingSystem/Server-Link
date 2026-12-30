@@ -30,7 +30,20 @@ class Node(val dir: File, val events: Events = Events()) {
         open fun left(why: String) {}
         /** A machine asks to join without the code (this phone is an admin). */
         open fun asked(name: String, check: String) {}
+        /** Is this machine one of this person's own? NUMBER to compare, or VIA: another own device says so. */
+        open fun ownAsked(name: String, number: String?, via: String?) {}
+        /** A call in the network rings, is talked on, or ended (Calls.kt). */
+        open fun call(c: Calls.Call) {}
+        /** An own computer wants the phone's own call declined: null when done, else why not. */
+        open fun lineDo(what: String): String? = "This phone can't do that."
+        /** A file was put here, or taken away, by another own device. */
+        open fun fileArrived(f: File) {}
     }
+
+    /** This person's own devices: their files and calls. */
+    val own by lazy { Own(this) }
+    /** Calls between the machines of the network. */
+    val calls by lazy { Calls(this) }
 
     companion object {
         const val PORT = 47820
@@ -618,6 +631,7 @@ class Node(val dir: File, val events: Events = Events()) {
                 Spares.seen(this, did, got["claim"])
                 heardFrom(did, got)
                 startPulls(did, got["pull"])
+                calls.fetch(did, got["call"])
                 val theirs = orderOf(got)
                 val net = network() ?: return
                 val mine = order(net["plan"].asMap(), net["signature"].asStr())
@@ -635,6 +649,7 @@ class Node(val dir: File, val events: Events = Events()) {
         try { messengerSync() } catch (e: PeerError) { }
         try { nasSync() } catch (e: PeerError) { }
         flushOutbox()
+        own.sync()
     }
 
     private fun orderOf(got: Map<String, Any?>): Triple<Long, Long, String> {
@@ -1445,7 +1460,7 @@ class Node(val dir: File, val events: Events = Events()) {
                     val o = b.app.getOutputStream()
                     b.app.soTimeout = 30000
                     val h = Http.readHead(i)
-                    if (h.path.startsWith("/chan/") || h.path.startsWith("/pull/")) route(b.app, i, o, h, who, network() ?: throw PeerError("left"))
+                    if (h.path.startsWith("/chan/") || h.path.startsWith("/pull/") || h.path.startsWith("/own/files/")) route(b.app, i, o, h, who, network() ?: throw PeerError("left"))
                     else Http.respond(o, 404, mapOf("error" to "Not here."))
                 } catch (e: Exception) {
                 } finally {
@@ -1678,12 +1693,19 @@ class Node(val dir: File, val events: Events = Events()) {
 
     fun nasMkdir(path: String) { onNas { d -> call(d, "POST", "/nas/mkdir", mapOf("path" to path)) } }
 
-    /** A raw request to a NAS computer: the head is sent, then body(out), then the answer comes back to answer(head, input). */
-    private fun <T> nasRaw(d: String, head: String, body: ((OutputStream) -> Unit)?, answer: (Http.Head, InputStream) -> T): T {
+    private fun <T> nasRaw(d: String, head: String, body: ((OutputStream) -> Unit)?, answer: (Http.Head, InputStream) -> T): T =
+        raw(d, head, 30000, head.contains(" /nas/file"), body) { h, inp ->
+            if (h.status >= 400) throw PeerError(errorText(Http.readBody(inp, h), "The NAS said no (${h.status})."))
+            answer(h, inp)
+        }
+
+    /** A raw request to another machine: the head is sent, then body(out), then the answer comes back to answer(head, input).
+     * bulk: over every way there at once (Bond.kt). */
+    internal fun <T> raw(d: String, head: String, timeout: Int, bulk: Boolean, body: ((OutputStream) -> Unit)?, answer: (Http.Head, InputStream) -> T): T {
         var lastPeer: PeerError? = null
-        val bonded = if (head.contains(" /nas/file")) bonded(d) else null
-        for (dial in bonded?.let { b -> listOf<() -> Socket> { b } } ?: dials(d, 30000)) {
-            val s = try { dial().also { it.soTimeout = 30000 } } catch (e: PeerError) { lastPeer = e; continue } catch (e: Exception) { continue }
+        val bonded = if (bulk) bonded(d) else null
+        for (dial in bonded?.let { b -> listOf<() -> Socket> { b } } ?: dials(d, timeout)) {
+            val s = try { dial().also { it.soTimeout = timeout } } catch (e: PeerError) { lastPeer = e; continue } catch (e: Exception) { continue }
             s.use {
                 val out = java.io.BufferedOutputStream(it.getOutputStream(), 65536)
                 val extra = myPort().entries.joinToString("") { (k, v) -> "$k: $v\r\n" }
@@ -1691,12 +1713,33 @@ class Node(val dir: File, val events: Events = Events()) {
                 body?.invoke(out)
                 out.flush()
                 val inp = java.io.BufferedInputStream(it.getInputStream(), 65536)
-                val h = Http.readHead(inp)
-                if (h.status >= 400) throw PeerError(errorText(Http.readBody(inp, h), "The NAS said no (${h.status})."))
-                return answer(h, inp)
+                return try { answer(Http.readHead(inp), inp) } catch (e: java.io.IOException) {
+                    throw PeerError("The connection to ${nameOf(d)} was lost. Try again.")
+                }
             }
         }
-        throw lastPeer ?: PeerError("${nameOf(d)} can't be reached right now.")
+        throw lastPeer ?: PeerError("${nameOf(d)} can't be reached right now. Check that it's switched on and on this network.")
+    }
+
+    /** A two-way connection to PATH of another machine after "101 Switching Protocols" (a call). REFUSED(status, why) must throw. */
+    internal fun upgrade(d: String, path: String, protocol: String, extra: String, refused: (Int, String) -> Nothing): Pair<Socket, InputStream> {
+        for (dial in dials(d, 10000)) {
+            val s = try { dial() } catch (e: Exception) { continue }
+            try {
+                s.outputStream.write(("POST $path HTTP/1.1\r\nHost: server-link\r\nUpgrade: $protocol\r\nConnection: Upgrade\r\n" +
+                    "Content-Length: 0\r\n$extra" + myPort().entries.joinToString("") { "${it.key}: ${it.value}\r\n" } + "\r\n").toByteArray())
+                s.outputStream.flush()
+                val inp = BufferedInputStream(s.inputStream)
+                val h = Http.readHead(inp)
+                if (h.status == 101) return s to inp
+                val why = errorText(Http.readBody(inp, h), "${nameOf(d)} said no (${h.status}).")
+                s.close()
+                refused(h.status, why)
+            } catch (e: java.io.IOException) {
+                s.close()
+            }
+        }
+        throw PeerError("${nameOf(d)} can't be reached right now. Check that it's switched on and on this network.")
     }
 
     /** Copies the NAS file PATH into OUT; progress(bytes so far, all bytes). */
@@ -1845,6 +1888,7 @@ class Node(val dir: File, val events: Events = Events()) {
                         "suggestion" to "none", "auto_accept" to false, "nas" to false)
                     Spares.myClaim(this)?.let { st["claim"] = it }
                     st["pull"] = wants().filter { myChannels()[it]?.get("other") == who }
+                    calls.wants(who)?.let { st["call"] = it }
                     st["bond"] = 1
                     st["addrs"] = Ways.adapters().map { listOf(it.ip, it.kind) }
                     Http.respond(out, 200, st)
@@ -1881,6 +1925,8 @@ class Node(val dir: File, val events: Events = Events()) {
                         "locks" to listOf<Any?>(), "phone" to true))
                 head.method == "POST" && path.startsWith("/chan/") -> channel(sock, inp, out, head, who, path.removePrefix("/chan/"))
                 head.method == "POST" && path.startsWith("/pull/") -> pull(sock, inp, out, head, who, path.removePrefix("/pull/"))
+                path.startsWith("/own/") -> own.serve(sock, inp, out, head, who)
+                head.method == "POST" && (path == "/call" || path.startsWith("/callback/")) -> calls.serve(sock, inp, out, head, who)
                 else -> Http.respond(out, 404, mapOf("error" to "A phone doesn't answer that."))
             }
     }

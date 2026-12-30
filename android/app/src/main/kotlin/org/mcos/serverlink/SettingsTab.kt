@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
@@ -99,6 +100,11 @@ fun SettingsTab() {
                         context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                             .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
                     }) { Text("Turn on") }
+                }
+                val rings = node.settings()["calls"] != false
+                Item("Ring for calls", if (rings) "Also in Do Not Disturb and on silent" else "Off: nobody can call this phone in Server Link",
+                    icon = Icons.Rounded.Call, tint = c.secondary) {
+                    Switch(checked = rings, onCheckedChange = { on -> node.saveSettings(node.settings().also { it["calls"] = on }); app.changed() })
                 }
                 Item("Received files", "Downloads/Server Link", icon = Icons.Rounded.Folder, tint = Color(0xFFF0A23B))
             }

@@ -20,8 +20,35 @@ fun main(args: Array<String>) {
     fun say(vararg kv: Pair<String, Any?>) = synchronized(System.out) { println(Json.dumps(linkedMapOf(*kv))); System.out.flush() }
     val node = Node(dir, object : Node.Events() {
         override fun message(m: Map<String, Any?>) = say("event" to "message", "message" to m)
+        override fun ownAsked(name: String, number: String?, via: String?) = say("event" to "own-asked", "name" to name, "number" to number, "via" to via)
+        override fun call(c: Calls.Call) = say("event" to "call", "state" to c.state.name.lowercase(), "name" to c.name, "reason" to c.reason, "out" to c.out)
+        override fun lineDo(what: String): String? { say("event" to "line-do", "do" to what); return null }
         override fun left(why: String) = say("event" to "left", "why" to why)
     })
+    node.own.places = { mapOf("Phone storage" to File(dir, "storage").apply { mkdirs() }) }
+    // calls: the microphone is a file played over and over, what's heard goes into another file
+    node.calls.voice = { mic ->
+        object : Calls.Voice {
+            @Volatile var on = true
+            val heard = File(dir, "heard").outputStream()
+            init {
+                val pcm = File(dir, "mic").readBytes()
+                thread(isDaemon = true) {
+                    val start = System.nanoTime()
+                    var n = 0
+                    while (on) {
+                        val at = (n * Calls.PIECE) % (pcm.size - Calls.PIECE + 1)
+                        mic(pcm.copyOfRange(at, at + Calls.PIECE))
+                        n++
+                        val wait = n * 20L - (System.nanoTime() - start) / 1_000_000
+                        if (wait > 0) Thread.sleep(wait)
+                    }
+                }
+            }
+            override fun play(pcm: ByteArray) = synchronized(heard) { heard.write(pcm) }
+            override fun close() { on = false }
+        }
+    }
     when (args.getOrNull(1)) {
         "join" -> {
             val (host, port) = args[3].split(":").let { it[0] to (it.getOrNull(1)?.toInt() ?: Node.PORT) }
@@ -132,6 +159,18 @@ fun main(args: Array<String>) {
                         "admin" -> { val q = line.split(" "); node.setAdmin(q[1], q[2] == "on"); say("ok" to true) }
                         "remove" -> { node.removeMember(p[1]); say("ok" to true) }
                         "delete" -> { node.deleteNetwork(); say("ok" to true) }
+                        "own" -> say("devices" to node.own.devices().map { node.nameOf(it) }, "waiting" to node.own.waiting().map { node.nameOf(it) },
+                            "asks" to node.own.asks().mapKeys { node.nameOf(it.key) }.mapValues { it.value["number"] ?: "" }, "owner" to node.own.owner)
+                        "own-add" -> node.own.ask(p[1], "Alex").let { a -> say("number" to a.number); node.own.confirm(a) }
+                        "own-yes" -> { node.own.answer(p[1], true); say("ok" to true) }
+                        "own-remove" -> { node.own.remove(p[1]); say("ok" to true) }
+                        "own-list" -> say("list" to node.own.list(p[1], p.getOrElse(2) { "" })["entries"].asList().map { it.asMap()["name"] })
+                        "own-get" -> { File(dir, "got").outputStream().use { node.own.download(p[1], p[2], it) }; say("ok" to true) }
+                        "own-put" -> { val f = File(dir, "put"); node.own.upload(p[1], p[2], f.length()) { f.inputStream() }; say("ok" to true) }
+                        "line" -> { node.own.line(p[1], "id" + p[2].takeLast(3), "Mom", p[2]); say("ok" to true) }  // line ringing|active|idle NUMBER
+                        "call" -> { node.calls.start(p[1]); say("ok" to true) }
+                        "answer" -> { node.calls.current?.answer(); say("ok" to true) }
+                        "hangup" -> { node.calls.current?.hangup(); say("ok" to true) }
                         "ways" -> say("ways" to node.ways(p[1]).map { (it.via?.second ?: it).kind + (it.via?.let { v -> " through " + node.nameOf(v.first) } ?: "") })
                         "ais" -> say("ais" to node.networkAis())
                         "ai" -> node.openAi(p[1]).use { s ->  // ai DEVICE PATH: one GET through that computer's AI runner

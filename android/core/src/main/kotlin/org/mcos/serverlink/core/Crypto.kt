@@ -222,13 +222,18 @@ object Crypto {
         return tls13().apply { init(keyManagers(ks), arrayOf<TrustManager>(any), random) }
     }
 
+    /** The device id in a certificate, only when it's the one of its key (nobody, not even an admin, can take
+     * another machine's name that way). */
+    private fun nameOfKey(c: X509Certificate): String? =
+        commonName(c)?.takeIf { it == sha256hex(c.publicKey.encoded).substring(0, 24) }
+
     /** The caller's device id, when the certificate it showed was signed by the network. */
     fun memberOf(s: SSLSocket, caPem: String): String? = try {
         val c = s.session.peerCertificates.firstOrNull() as? X509Certificate
         if (c == null) null else {
             c.verify(cert(caPem).publicKey)
             c.checkValidity()
-            commonName(c)
+            nameOfKey(c)
         }
     } catch (e: Exception) {
         null
@@ -264,7 +269,7 @@ object Crypto {
     }
 
     fun peerDevice(s: SSLSocket): String? = try {
-        (s.session.peerCertificates.firstOrNull() as? X509Certificate)?.let { commonName(it) }
+        (s.session.peerCertificates.firstOrNull() as? X509Certificate)?.let { nameOfKey(it) }
     } catch (e: Exception) {
         null
     }

@@ -88,6 +88,10 @@ class Screenshots {
             linkedMapOf("id" to "m6", "channel" to "c6", "from" to null, "text" to "See you tomorrow", "sent" to true, "time" to now - 60,
                 "waiting" to true, "why" to "Mia's phone can't be reached right now."))
         File(app.dirOf(""), "messages.json").writeText(Json.dumps(msgs))
+        File(app.dirOf(""), "own.json").writeText(Json.dumps(linkedMapOf("owner" to "Anna", "master" to "x", "removed" to linkedMapOf<String, Any?>(),
+            "peers" to linkedMapOf("pc2" to linkedMapOf("yes" to true, "theirs" to true, "secrets" to linkedMapOf("direct" to "x"), "t" to now),
+                "srv" to linkedMapOf("yes" to true, "theirs" to false, "secrets" to linkedMapOf("direct" to "x"), "t" to now)),
+            "asks" to linkedMapOf("pc1" to linkedMapOf("number" to "123 456", "secrets" to linkedMapOf("direct" to "y"), "t" to now)))))
         app.changed()
     }
 
@@ -105,6 +109,9 @@ class Screenshots {
                         "network" -> Root(chat, Tab.Network)
                         "messenger" -> Root(chat, Tab.Messenger)
                         "nas" -> Root(chat, Tab.Nas)
+                        "devices" -> Root(chat, Tab.Devices)
+                        "call-rings" -> CallView(CallLook("Dad's PC", "is calling you", true, false, false, false), {}, {}, {})
+                        "call-active" -> CallView(CallLook("Dad's PC", "1:05", false, true, false, true), {}, {}, {})
                         "settings" -> Root(chat, Tab.Settings)
                         "chat" -> ChatScreen("pc1", null) {}
                         "qr" -> androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
@@ -117,12 +124,12 @@ class Screenshots {
         }
         shot("1-join")
         rule.runOnUiThread { demo() }
-        for ((i, s) in listOf("network", "messenger", "chat", "nas", "settings").withIndex()) {
+        for ((i, s) in listOf("network", "messenger", "chat", "nas", "settings", "devices", "call-rings", "call-active").withIndex()) {
             rule.runOnUiThread { screen = s }
             shot("${i + 2}-$s")
         }
         rule.runOnUiThread { dark = false }
-        for ((i, s) in listOf("network", "messenger", "join").withIndex()) {
+        for ((i, s) in listOf("network", "messenger", "join", "devices").withIndex()) {
             rule.runOnUiThread { screen = s }
             shot("light-${i + 1}-$s")
         }

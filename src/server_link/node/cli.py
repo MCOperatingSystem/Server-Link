@@ -49,6 +49,35 @@ def _read_setup(path):
     return setup.clean(json.loads(text))
 
 
+def _own(rest):
+    """own [add|yes|no|remove MACHINE]"""
+    from . import own
+    if not rest:
+        for title, names in (("My devices", own.devices()), ("Say yes there too", own.waiting())):
+            for x in names:
+                print(f"{title}: {peers.name_of(x)}")
+        for x, a in own.asks().items():
+            print(f"Is this yours? {peers.name_of(x)} " + (f"(number {a['number']})" if a.get("number") else
+                                                           f"(added on {peers.name_of(a['via'])})"))
+        return 0
+    device = admin.find_member(" ".join(rest[1:]))
+    if rest[0] == "add":
+        a = own.ask(device)
+        print(f"{peers.name_of(device)} asks now whether this computer is yours. It has to show the number {a['number']}.")
+        if input("Is it the same number? (yes/no) ").strip().lower() not in ("y", "yes"):
+            print("Nothing was added.")
+            return 1
+        own.confirm(a)
+        print(f"Say yes on {peers.name_of(device)} too, then it's done.")
+    elif rest[0] in ("yes", "no"):
+        own.answer(device, rest[0] == "yes")
+    elif rest[0] == "remove":
+        own.remove(device)
+    else:
+        raise ValueError("own add|yes|no|remove MACHINE")
+    return 0
+
+
 def _work(cmd, rest):
     """render FILE.blend [frame=N | animation [first=N last=N]] | build FOLDER [COMMAND] [packages=…]
     [for=linux|windows|android|web|linux-arm64|device|mac|ios] |
@@ -329,6 +358,19 @@ def main(args):
         if cmd == "send-files":
             from . import channels
             channels.send_files(admin.find_channel(rest[0]), rest[1:])
+            return 0
+        if cmd == "own":
+            return _own(rest)
+        if cmd in ("call", "answer", "hangup", "dial"):
+            from . import calls
+            if cmd == "call" and rest:
+                calls.tell(do="start", device=admin.find_member(" ".join(rest)))
+            elif cmd == "dial":
+                calls.tell(do="dial", number=" ".join(rest))
+            elif cmd != "call":
+                calls.tell(do=cmd)
+            s = calls.status()
+            print(f"{s['name']}: {s['state']} {s.get('problem') or s['reason']}".strip() if s else "No call.")
             return 0
         if cmd == "vm":
             return _vm(rest)

@@ -156,7 +156,17 @@ def ask(text):
     see(f"The big PC heard {text}*")
 
 
+def no_hangs():
+    """None of our apps hung (their windows about that are switched off: see flow())."""
+    log = adb("logcat", "-b", "all", "-d", "-s", "ActivityManager").decode(errors="replace")
+    hung = [x for x in log.splitlines() if "ANR in " + LINK in x or "ANR in " + MCOS in x]
+    assert not hung, hung
+
+
 def flow(pc):
+    # (a slow emulator's home screen can hang for good, and its window about that comes back every few
+    # seconds and takes the taps meant for the app: no such windows, no_hangs() looks for ours instead)
+    adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
     for apk in sorted(glob.glob(os.path.join(APKS, "*.apk"))):
         adb("install", "-r", apk)
     adb("shell", "pm", "grant", LINK, "android.permission.POST_NOTIFICATIONS", ok=False)  # (Android 13 and newer)
@@ -177,6 +187,7 @@ def flow(pc):
     see("Let MCOS*")
     shot("3-question")
     tap("No")
+    see("Use the AI on*")  # (the question has an "Allow" too: only MCOS's own is meant, once the question is gone)
     tap("Allow")
     see("Let MCOS*")
     tap("Allow")
@@ -203,6 +214,7 @@ def main():
     try:
         pc.ready()
         flow(pc)
+        no_hangs()
         print("Allow and chat work")
     except BaseException:
         shot("failed")

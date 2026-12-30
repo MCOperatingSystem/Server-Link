@@ -185,6 +185,9 @@ class SettingsPage(QWidget):
         self.ai = QCheckBox("Answer Messenger messages here with AI (this computer becomes an AI contact)")
         self.ai.toggled.connect(lambda on: self.safe(messenger.set_ai, on))
         c.addWidget(self.ai)
+        self.calls = QCheckBox("Ring this computer when someone calls (and when your own phone gets a call)")
+        self.calls.toggled.connect(lambda on: self.safe(state.save_settings, {"calls": on}))
+        c.addWidget(self.calls)
         self.firewall = QPushButton("Let Server Link through the firewall")
         self.firewall.clicked.connect(system.open_firewall)
         c.addWidget(self.firewall)
@@ -258,6 +261,8 @@ class SettingsPage(QWidget):
                           + ("." if is_admin else " (the admin can rename it)."))
         _set(self.ai, messenger.ai_settings().get("ai") == "1")
         self.ai.setVisible(messenger.on_for_network(plan) and messenger.here_on())
+        _set(self.calls, state.settings()["calls"])
+        self.calls.setVisible(state.kind() == "pc")
         self.firewall.setVisible(system.firewall_blocks_known())
         code = protocol.format_code(net["code"]) if is_admin and net.get("code") else ""
         self.net.setText(f"<b>{html(plan['network']['name'])}</b>" + (f": code <b>{code}</b>" if code else "")

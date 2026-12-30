@@ -29,6 +29,9 @@ channels are plugged into (the inside setup).
   server-link build FOLDER [COMMAND] [packages="A B"]   compile on every computer that chips in
   server-link jobs [stop|again|delete ID]   renders and builds
   server-link machines             the machines agents work in, in the whole network
+  server-link own                  your own devices (a PC, a laptop, a phone): they reach each other's files and calls
+  server-link own add MACHINE | yes MACHINE | no MACHINE | remove MACHINE
+  server-link call MACHINE | answer | hangup | dial NUMBER   calls in the network, and real ones through your phone
   server-link --messenger           MCOS Messenger (message anyone in the network)
   server-link --daemon             the background service itself (server-link.service)
 
@@ -70,6 +73,9 @@ def main(argv):
     if cmd == "--messenger":  # (MCOS Messenger: Server Link's window, on its Messenger tab)
         from server_link.ui.app import main as window
         return window(argv[:1], start="messenger")
+    if cmd == "--call-window":
+        from server_link.ui import callwindow
+        return callwindow.main(argv[2:])
     if cmd == "--vm-window":
         from server_link.ui import vmwindow
         return vmwindow.main(argv[2:])

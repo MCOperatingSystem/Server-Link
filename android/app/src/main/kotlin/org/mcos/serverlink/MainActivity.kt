@@ -12,8 +12,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Settings
@@ -37,13 +39,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
-/** The tabs, like Server Link on a computer: Network first, then Messenger, NAS and Settings. */
-enum class Tab(val label: String) { Network("Network"), Messenger("Messenger"), Nas("NAS"), Settings("Settings") }
+/** The tabs, like Server Link on a computer: Network first, then Messenger, NAS, My devices and Settings. */
+enum class Tab(val label: String) { Network("Network"), Messenger("Messenger"), Nas("NAS"), Devices("My devices"), Settings("Settings") }
 
 class MainActivity : ComponentActivity() {
     private val app get() = App.app
     /** A chat to open (from a notification): device or channel id. */
     private val openChat = mutableStateOf<String?>(null)
+    private val openTab = mutableStateOf<Tab?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -51,7 +54,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         take(intent)
-        setContent { ServerLinkTheme { Root(openChat) } }
+        setContent { ServerLinkTheme { Root(openChat, openTab = openTab) } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -61,6 +64,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun take(intent: Intent?) {
+        intent?.getStringExtra("tab")?.let { t -> openTab.value = Tab.entries.firstOrNull { it.name == t }; intent.removeExtra("tab") }
         intent?.getStringExtra("slot")?.let { if (it != app.current) app.switchTo(it); intent.removeExtra("slot") }
         intent?.getStringExtra("device")?.let { openChat.value = "device:$it"; intent.removeExtra("device") }
         intent?.data?.takeIf { it.scheme == "serverlink" }?.let { uri ->  // (a join QR code read by the camera app)
@@ -86,7 +90,7 @@ fun work(job: () -> Unit, done: () -> Unit = {}) {
 }
 
 @Composable
-fun Root(openChat: androidx.compose.runtime.MutableState<String?>, start: Tab = Tab.Network) {
+fun Root(openChat: androidx.compose.runtime.MutableState<String?>, start: Tab = Tab.Network, openTab: androidx.compose.runtime.MutableState<Tab?>? = null) {
     val node = liveNode()
     // the "online" dots and the waiting messages change without a file changing: look again now and then
     LaunchedEffect(Unit) {
@@ -101,8 +105,15 @@ fun Root(openChat: androidx.compose.runtime.MutableState<String?>, start: Tab = 
     }
     var tab by rememberSaveable { mutableStateOf(start) }
     var chat by rememberSaveable { mutableStateOf<String?>(null) }
+    openTab?.value?.let { tab = it; chat = null; openTab.value = null }
     openChat.value?.let { chat = it; tab = Tab.Messenger; openChat.value = null }
     val shown = chat
+    if (shown != null && shown.startsWith("files:")) {
+        val d = shown.removePrefix("files:")
+        val src = androidx.compose.runtime.remember(d, node) { filesOf(node, d) }
+        androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) { FileBrowser(src) { chat = null } }
+        return
+    }
     if (shown != null) {
         BackHandler { chat = null }
         ChatScreen(device = shown.removePrefix("device:").takeIf { shown.startsWith("device:") },
@@ -110,6 +121,7 @@ fun Root(openChat: androidx.compose.runtime.MutableState<String?>, start: Tab = 
         return
     }
     BackHandler(enabled = tab != Tab.Network) { tab = Tab.Network }
+    val questions = node.own.asks().size
     val waiting = node.messages().count { it["waiting"] == true }
     Scaffold(containerColor = MaterialTheme.colorScheme.surface, bottomBar = {
         NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
@@ -117,16 +129,18 @@ fun Root(openChat: androidx.compose.runtime.MutableState<String?>, start: Tab = 
                 colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                     selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer),
                 icon = {
-                    BadgedBox(badge = { if (t == Tab.Messenger && waiting > 0) Badge { Text("$waiting") } }) {
+                    BadgedBox(badge = { if (t == Tab.Messenger && waiting > 0) Badge { Text("$waiting") }
+                        else if (t == Tab.Devices && questions > 0) Badge { Text("$questions") } }) {
                         Icon(when (t) {
                             Tab.Network -> Icons.Rounded.Hub
                             Tab.Messenger -> Icons.Rounded.Forum
                             Tab.Nas -> Icons.Rounded.Storage
+                            Tab.Devices -> Icons.Rounded.Devices
                             Tab.Settings -> Icons.Rounded.Settings
                         }, contentDescription = null)
                     }
                 },
-                label = { Text(t.label) })
+                label = { Text(t.label, maxLines = 1, softWrap = false) })
         }
     }) { pad ->
         Box(Modifier.padding(pad)) {
@@ -140,6 +154,7 @@ fun Root(openChat: androidx.compose.runtime.MutableState<String?>, start: Tab = 
                 })
                 Tab.Messenger -> MessengerTab(open = { chat = it })
                 Tab.Nas -> NasTab()
+                Tab.Devices -> DevicesTab(open = { chat = it })
                 Tab.Settings -> SettingsTab()
             }
         }

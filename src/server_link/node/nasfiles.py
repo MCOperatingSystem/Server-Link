@@ -74,7 +74,10 @@ def write_local(rel, stream, size):
     """Writes SIZE bytes from STREAM into the shared folder (half-written files never show)."""
     if not clean(rel):
         raise NasError("Give the file a name.")
-    dest = local_path(rel)
+    write_file(local_path(rel), stream, size)
+
+
+def write_file(dest, stream, size):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     tmp = dest + ".part"  # (the mirror leaves .part files alone)
     left = size
@@ -86,6 +89,43 @@ def write_local(rel, stream, size):
                     raise NasError("The file didn't arrive whole. Try again.")
                 f.write(block)
                 left -= len(block)
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def send_file(h, p):
+    size = os.path.getsize(p)
+    h.send_response(200)
+    h.send_header("Content-Type", "application/octet-stream")
+    h.send_header("Content-Length", str(size))
+    h.end_headers()
+    with open(p, "rb") as f:
+        left = size  # (exactly as much as it said, also when the file grows meanwhile)
+        while left > 0:
+            block = f.read(min(1 << 20, left))
+            if not block:
+                h.close_connection = True
+                raise ConnectionError("the file got shorter")
+            h.wfile.write(block)
+            left -= len(block)
+
+
+def save_stream(r, dest, progress=None):
+    """Writes an answer's body as the file DEST (a half one never shows)."""
+    tmp = dest + ".partial"
+    want = int(r.headers.get("Content-Length") or -1)
+    done = 0
+    try:
+        with open(tmp, "wb") as f:
+            while block := r.read(1 << 20):
+                f.write(block)
+                done += len(block)
+                if progress:
+                    progress(done)
+        if want >= 0 and done != want:
+            raise NasError("The file didn't arrive whole. Try again.")
         os.replace(tmp, dest)
     finally:
         if os.path.exists(tmp):
@@ -109,14 +149,7 @@ def serve(h, method, path):
             p = local_path(rel)
             if not clean(rel) or not os.path.isfile(p):
                 return h.error(404, "That file isn't there (any more).")
-            size = os.path.getsize(p)
-            h.send_response(200)
-            h.send_header("Content-Type", "application/octet-stream")
-            h.send_header("Content-Length", str(size))
-            h.end_headers()
-            with open(p, "rb") as f:
-                shutil.copyfileobj(f, h.wfile, 1 << 20)
-            return None
+            return send_file(h, p)
         if path == "/nas/file" and method == "PUT":
             n = int(h.headers.get("Content-Length") or -1)
             if n < 0:
@@ -181,15 +214,7 @@ def download(rel, dest, progress=None):
         try:
             if r.status >= 400:
                 raise peers.PeerError(peers._error_text(r.read(), "The NAS said no."))
-            tmp = dest + ".partial"
-            with open(tmp, "wb") as f:
-                done = 0
-                while block := r.read(1 << 20):
-                    f.write(block)
-                    done += len(block)
-                    if progress:
-                        progress(done)
-            os.replace(tmp, dest)
+            save_stream(r, dest, progress)
             return dest
         finally:
             conn.close()

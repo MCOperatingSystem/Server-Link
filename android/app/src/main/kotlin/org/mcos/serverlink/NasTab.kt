@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
@@ -87,9 +88,20 @@ private fun ago(t: Double): String {
     }
 }
 
+/** Files somewhere else: in the NAS, or on another device of one's own. */
+class FileSource(val name: String, val nas: Boolean, val list: (String) -> Map<String, Any?>, val delete: (String) -> Unit, val mkdir: (String) -> Unit,
+                 val download: (String, java.io.OutputStream) -> Unit, val upload: (String, Long, () -> java.io.InputStream) -> Unit)
+
 /** The NAS's files: everyone in the network can look, put files in, download and delete. */
 @Composable
 fun NasTab() {
+    val node = liveNode()
+    FileBrowser(remember(node) { FileSource("NAS", true, { node.nasList(it) }, { node.nasDelete(it) }, { node.nasMkdir(it) },
+        { path, out -> node.nasDownload(path, out) }, { path, size, open -> node.nasUpload(path, size, open) }) })
+}
+
+@Composable
+fun FileBrowser(src: FileSource, leave: (() -> Unit)? = null) {
     val node = liveNode()
     val context = LocalContext.current
     var path by remember { mutableStateOf("") }
@@ -100,17 +112,18 @@ fun NasTab() {
     var ask by remember { mutableStateOf<Map<String, Any?>?>(null) }
     var newFolder by remember { mutableStateOf<String?>(null) }
     var showInfo by remember { mutableStateOf(false) }
+    if (leave != null) androidx.activity.compose.BackHandler { if (path.isEmpty()) leave() else path = path.substringBeforeLast('/', "") }
     fun rel(name: String) = if (path.isEmpty()) name else "$path/$name"
-    LaunchedEffect(path, reload) {
+    LaunchedEffect(src, path, reload) {
         var got: List<Map<String, Any?>> = emptyList()
         App.app.background({
-            got = node.nasList(path)["entries"].asList().map { it.asMap() }
+            got = src.list(path)["entries"].asList().map { it.asMap() }
         }) { e -> if (e != null) { problem = e; entries = null } else { entries = got; problem = null } }
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val here = path
-        busy = "Putting ${uris.size} file${if (uris.size == 1) "" else "s"} in the NAS…"
+        busy = "Putting ${uris.size} file${if (uris.size == 1) "" else "s"} ${if (src.nas) "in the NAS" else "on ${src.name}"}…"
         App.app.background({
             for (uri in uris) {
                 var name = "file"
@@ -122,13 +135,13 @@ fun NasTab() {
                     }
                 }
                 if (size < 0) size = context.contentResolver.openInputStream(uri)?.use { var n = 0L; val b = ByteArray(65536); while (true) { val r = it.read(b); if (r < 0) break; n += r }; n } ?: 0L
-                node.nasUpload(if (here.isEmpty()) name else "$here/$name", size) {
+                src.upload(if (here.isEmpty()) name else "$here/$name", size) {
                     context.contentResolver.openInputStream(uri) ?: throw java.io.IOException("Can't read $name.")
                 }
             }
         }) { e ->
             busy = null
-            Toast.makeText(context, e ?: "In the NAS. Everyone in the network can get it now.", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, e ?: if (src.nas) "In the NAS. Everyone in the network can get it now." else "It's on ${src.name} now.", Toast.LENGTH_LONG).show()
             reload++
         }
     }
@@ -139,13 +152,13 @@ fun NasTab() {
         App.app.background({
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Server Link/NAS")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Server Link/" + org.mcos.serverlink.core.safeName(src.name, "machine"))
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val r = context.contentResolver
             val u = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw java.io.IOException("The phone has no room in Downloads.")
             try {
-                r.openOutputStream(u)!!.use { out -> node.nasDownload(from, out) }
+                r.openOutputStream(u)!!.use { out -> src.download(from, out) }
             } catch (e: Exception) {
                 r.delete(u, null, null); throw e
             }
@@ -158,22 +171,22 @@ fun NasTab() {
                 val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "*/*"
                 context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
             } catch (x: Exception) {
-                Toast.makeText(context, "Saved in Downloads/Server Link/NAS.", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "Saved in Downloads/Server Link/${src.name}.", Toast.LENGTH_LONG).show()
             }
         }
     }
     ask?.let { e ->
         val name = e["name"].asStr()
         AlertDialog(onDismissRequest = { ask = null }, title = { Text(name) },
-            text = { Text(if (e["dir"] == true) "A folder in the NAS." else "${size(e["size"].asDouble(0.0))} · ${ago(e["time"].asDouble(0.0))}") },
+            text = { Text(if (e["dir"] == true) if (src.nas) "A folder in the NAS." else "A folder." else "${size(e["size"].asDouble(0.0))} · ${ago(e["time"].asDouble(0.0))}") },
             confirmButton = { if (e["dir"] != true) Button(onClick = { ask = null; download(name) }) { Text("Download & open") } },
             dismissButton = {
                 TextButton(onClick = {
                     ask = null
                     busy = "Deleting $name…"
-                    App.app.background({ node.nasDelete(rel(name)) }) { err ->
+                    App.app.background({ src.delete(rel(name)) }) { err ->
                         busy = null
-                        Toast.makeText(context, err ?: "Deleted for everyone. The NAS keeps it in .server-link-deleted for 30 days.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, err ?: if (src.nas) "Deleted for everyone. The NAS keeps it in .server-link-deleted for 30 days." else "Deleted on ${src.name}.", Toast.LENGTH_LONG).show()
                         reload++
                     }
                 }) { Icon(Icons.Rounded.Delete, null); Spacer(Modifier.size(6.dp)); Text("Delete") }
@@ -186,19 +199,20 @@ fun NasTab() {
                 Button(enabled = text.isNotBlank(), onClick = {
                     val n = text.trim()
                     newFolder = null
-                    work({ node.nasMkdir(rel(n)) }) { reload++ }
+                    work({ src.mkdir(rel(n)) }) { reload++ }
                 }) { Text("Make it") }
             }, dismissButton = { TextButton(onClick = { newFolder = null }) { Text("Cancel") } })
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenHeader("NAS", if (path.isEmpty()) "Files everyone in the network can get" else "NAS › " + path.replace("/", " › ")) {
+        ScreenHeader(src.name, if (path.isNotEmpty()) "${src.name} › " + path.replace("/", " › ") else if (src.nas) "Files everyone in the network can get" else "All its files") {
+            if (leave != null) IconButton(onClick = leave) { Icon(Icons.Rounded.Close, "Close") }
             IconButton(onClick = { newFolder = "" }) { Icon(Icons.Rounded.CreateNewFolder, "New folder") }
             IconButton(onClick = { reload++ }) { Icon(Icons.Rounded.Refresh, "Look again") }
         }
         Column(Modifier.padding(horizontal = 16.dp)) {
-            Button(onClick = { pick.launch(arrayOf("*/*")) }, enabled = busy == null && problem == null,
+            Button(onClick = { pick.launch(arrayOf("*/*")) }, enabled = busy == null && problem == null && (src.nas || path.isNotEmpty()),
                 modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(18.dp)) {
-                Icon(Icons.Rounded.Upload, null); Spacer(Modifier.size(8.dp)); Text("Put files in the NAS")
+                Icon(Icons.Rounded.Upload, null); Spacer(Modifier.size(8.dp)); Text(if (src.nas) "Put files in the NAS" else "Put files here")
             }
             busy?.let {
                 Spacer(Modifier.height(10.dp))
@@ -208,13 +222,13 @@ fun NasTab() {
             Spacer(Modifier.height(12.dp))
             val list = entries
             when {
-                problem != null -> Group { Item("Can't open the NAS", problem, icon = Icons.Rounded.Storage, tint = Color(0xFFF0A23B)) }
+                problem != null -> Group { Item(if (src.nas) "Can't open the NAS" else "Can't open ${src.name}", problem, icon = Icons.Rounded.Storage, tint = Color(0xFFF0A23B)) }
                 list == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 else -> Group {
                     if (path.isNotEmpty()) Item("Back", null, icon = Icons.Rounded.ArrowBack, onClick = {
                         path = path.substringBeforeLast('/', "")
                     })
-                    if (list.isEmpty()) Item("Empty", "Put files in, and everyone in the network can get them.", icon = Icons.Rounded.Folder,
+                    if (list.isEmpty()) Item("Empty", if (src.nas) "Put files in, and everyone in the network can get them." else null, icon = Icons.Rounded.Folder,
                         tint = MaterialTheme.colorScheme.outline)
                     for (e in list) {
                         val dir = e["dir"] == true
@@ -230,7 +244,7 @@ fun NasTab() {
                 }
             }
             Spacer(Modifier.height(16.dp))
-            TextButton(onClick = { showInfo = !showInfo }) { Text(if (showInfo) "Hide NAS computers ▾" else "NAS computers ▸") }
+            if (src.nas) TextButton(onClick = { showInfo = !showInfo }) { Text(if (showInfo) "Hide NAS computers ▾" else "NAS computers ▸") }
         }
         if (showInfo) NasInfo(node)
     }
