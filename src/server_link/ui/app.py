@@ -572,7 +572,9 @@ class Window(QWidget):
         super().__init__()
         self.start = start
         self.setWindowTitle(APP_NAME)
-        self.setWindowIcon(QIcon.fromTheme("network-server"))
+        # (servers show the server icon the MC OS maintainer drew; computers keep the stand-in for now)
+        self.setWindowIcon(QIcon.fromTheme("server-link-server" if paths.is_server() else "network-server",
+                                           QIcon.fromTheme("network-server")))
         self.resize(1180, 760)
         self.stack = QStackedWidget()
         outer = QVBoxLayout(self)
