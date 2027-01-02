@@ -50,13 +50,18 @@ def nice_hostname():
 
 def identity():
     """{"key", "cert", "device"} of this machine, made the first time."""
-    ident = store.load(_p("identity.json"), {})
-    if not ident.get("key"):
+    path = _p("identity.json")
+
+    def read():
+        ident = store.load(path, {})
+        return ident if ident.get("key") else None
+
+    def write(new):
         key = crypto.new_key()
-        ident = {"key": crypto.key_pem(key), "cert": crypto.cert_pem(crypto.self_signed(key)),
-                 "device": crypto.device_id(key.public_key())}
-        store.save(_p("identity.json"), ident, private=True)
-    return ident
+        store.save(new, {"key": crypto.key_pem(key), "cert": crypto.cert_pem(crypto.self_signed(key)),
+                         "device": crypto.device_id(key.public_key())}, private=True)
+
+    return read() or store.first(path, read, write)
 
 
 def kind():
@@ -80,16 +85,15 @@ def save_settings(new):
 def local_token():
     """What this machine's own apps show to plug into channels (only this user can read it)."""
     path = _p("local-token")
-    try:
-        with open(path) as f:
-            tok = f.read().strip()
-        if tok:
-            return tok
-    except OSError:
-        pass
-    tok = secrets.token_hex(24)
-    store.save_text(path, tok, private=True)
-    return tok
+
+    def read():
+        try:
+            with open(path) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+    return read() or store.first(path, read, lambda new: store.save_text(new, secrets.token_hex(24), private=True))
 
 
 # ------------------------------------------------------------------ the network
