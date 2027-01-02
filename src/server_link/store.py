@@ -51,6 +51,32 @@ def save(path, data, private=False):
     _replace(tmp, path)
 
 
+_FIRST = threading.Lock()
+
+
+def first(path, read, write):
+    """What read() finds in a file made only once. If there's nothing yet, write(tmp) makes it, and when several
+    programs do that at the same moment (the service and a command on a fresh install), all of them use the same one."""
+    with _FIRST:
+        if found := read():
+            return found
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        new = f"{path}.{os.getpid()}.new"
+        write(new)
+        try:
+            os.link(new, path)  # (unlike a replace, it fails when another one was faster)
+        except OSError:
+            if found := read():
+                return found
+            _replace(new, path)  # (it was empty or damaged, or this disk or phone has no links)
+        finally:
+            try:
+                os.remove(new)
+            except OSError:
+                pass
+        return read()
+
+
 def mtime(path):
     try:
         return os.stat(path).st_mtime_ns
