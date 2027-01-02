@@ -40,6 +40,7 @@ case $which in
     server)
         install -dm755 "$dest/usr/share/server-link"
         echo "This machine is a server: its network's admin decides its setup." > "$dest/usr/share/server-link/server"
+        install -Dm644 "$src/data/server-link-server.svg" "$dest/usr/share/icons/hicolor/scalable/apps/server-link-server.svg"
         ;;
     *) echo "app or server, not '$which'" >&2; exit 2 ;;
 esac

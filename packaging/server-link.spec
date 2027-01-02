@@ -102,3 +102,4 @@ nmcli connection reload >/dev/null 2>&1 || :
 
 %files server
 %{_datadir}/server-link/server
+%{_datadir}/icons/hicolor/scalable/apps/server-link-server.svg
